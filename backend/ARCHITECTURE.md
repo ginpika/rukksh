@@ -1,4 +1,4 @@
-# 后端架构总览（Round 3 统一架构）
+# 后端架构总览
 
 Rukksh 是一款**单人本地优先（Single-Owner Local-First）的 AI 伙伴系统**，采用按能力域组织的 Spring Boot 模块化单体 + SQLite（WAL + `transaction_mode=IMMEDIATE` + `busy_timeout=15000`）持久化正本。模型调用完全无状态，运行态通过显式参数、上下文工程、任务检查点与持久化存储传递。
 
@@ -52,17 +52,18 @@ flowchart TD
 
 ### 2. Memory v7 个人记忆与 Document KG 物理分离（`ai/memory` ↔ `ai/knowledge`）
 - **物理隔离、联邦召回**：个人长期记忆（`graph_claim` / `USER` & `AGENT` & `PROJECT`）与文档知识图谱（`graph_entity` / `graph_relation`，`namespace='knowledge'`）物理分离；知识图谱实体不再向 `graph_claim` 写入 JSON 镜像，清空个人记忆（`MemoryItemStore.clearAll(true)`）绝不误删文档知识图谱。
-- **诚实审计与单人自编辑**：`MemoryItemStore.insertPersonal(...)` 如实记录 `actor_kind=AGENT` 与 `turn_id`；`MemoryEditService` 在个人模式下允许 Agent 按用户明确要求更新/遗忘 `USER` 画像与 `PROJECT × L1` 结论。
-- **时间演化与预算护栏**：`MemoryItemRecall` 结合作用域差异化时间衰减、`access_count` 强化与 `salience` 综合排序；`MemorySnapshotBuilder` 将非指令/非置顶 `USER` 画像预算封顶在总记忆预算的 35%，防止挤压项目记忆与工作集；`MemoryProvider` 将 `directive` 放入 `Layer.TASK / Trust.AUTHORITATIVE_STATE`，其余动态记忆放入 `Layer.EVIDENCE / Trust.DATA`。
-- **KV-Cache 友好的中轮刷新与夜间整理**：`MemoryLiveContext` 先用 O(1) 水印短路，仅在有变动时以尾部 `<context-reminder source="memory_delta">` 追加；`MemoryMaintenanceService` 定期清理过期快照并归档长期未访问的低显著度情节。
+- **证据与写入权限**。自动提炼按条核对服务端标记的用户原话。个人模式可写入最长有效期为 30 天的软偏好，并记录 Agent 执行与原话引用。全局规则由用户在记忆管理中创建、批准、编辑或撤回。
+- **时间演化与预算护栏**。`MemoryItemRecall` 按作用域结合时间衰减、`access_count` 与 `salience` 排序。`MemorySnapshotBuilder` 为普通 `USER` 画像设置独立预算。确认过的全局规则进入 `Layer.TASK / Trust.AUTHORITATIVE_STATE`，早期自动写入的规则和动态召回进入 `Layer.EVIDENCE / Trust.DATA`。
+- **出站前复核与夜间整理**。单聊、Coding 与原本会注入记忆的后台运行在每次模型尝试前按当前作用域复核已入选的条目。复核跟随同一范围内仍获授权的取代链。`MemoryMaintenanceService` 定期清理过期快照并归档长期未访问的低显著度情节。
 
 ### 3. Context Engine v3（`agent/context` + `agent/chat`）
-- **KV-Cache 零击穿不变量**：
+- **稳定缓存前缀**。
   - `tools` 顺序恒定为 `[core..., read_context_source, sticky_deferred...]`，粘性延迟工具持久化在 `hub_session.loaded_tools_json` 中；
-  - `ChatSteering` 与 `CodingMemory` 绝不原地改写 `messages[0]` / `messages[1]`，所有中轮补充与记忆增量均以尾部 `<context-reminder>` 追加；
+  - `ChatSteering` 以尾部提醒追加轮内补充。单聊和 Coding 原位更新或移除过时的记忆片段，其余内容保持稳定。规则继续走权威任务层，召回资料走证据层。
   - `CalibratedTokenEstimator` 基于供应商真实 `prompt_tokens` 做在线 EWMA 校准，多模态图片固定成本核算，彻底消除 Base64 图像导致的错误溢出与压缩风暴。
 - **保留 R1 Role-Play Scene Fork，移除 R2/R3 历史包袱**：完整保留 `hub_session.scene_fork_enabled` 与 `ChatScenes` 副本分叉/合并/丢弃能力；移除跨分支关联失忆（R2）与派生回复级联隐藏（R3），分支会话独立演进。
-- **SQL 切片与完整压缩覆盖**：`ContextProvider.fragmentsAfter(req, cutoff)` 在 SQL 层按压缩水位切片加载历史；`ChatCompactionService` 与 `ContextPlan` 完整纳入 `scene_summary`、`KIND_SUBAGENT`、`KIND_SUBAGENT_BATCH`。
+- **SQL 切片与条件结算**。`ContextProvider.fragmentsAfter(req, cutoff)` 按压缩水位取历史。`ChatCompactionService` 按轮次关联场景插话，并核验授权版本、工作段与旧快照后提交摘要。结束普通任务段时清理上一普通段摘要。支线结算返回原主线。改绑会话时结束旧活动场景并使其压缩快照失效。
+- **Coding 重复压缩**。将用户目标、实时记忆与已有摘要分开处理。压缩模型接收历史交接与历史对话，实时记忆在压缩后附回已有的用户输入位置。
 - **Anthropic 缓存写入全链路计费**：完整采集并计价 `cache_creation_input_tokens`（默认 `1.25×` 或显式 `cache_write_per_million`）。
 
 ### 4. 五大多智能体协同场景与统一 SubAgent 内核

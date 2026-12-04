@@ -55,6 +55,7 @@ public class HubSessionStore {
     /** 绑定 / 解绑会话所属项目：项目变更时同步重置压缩检查点与活动任务段，避免跨项目残留 */
     @Transactional
     public int setProject(String hubId, String projectId) {
+        long revision = contextScopeRevision(hubId);
         int updated = jdbc.update("""
                 UPDATE hub_session SET project_id = ?, updated_at = ?,
                     context_scope_revision = CASE WHEN NULLIF(project_id, '') IS NOT NULLIF(?, '')
@@ -64,8 +65,7 @@ public class HubSessionStore {
                 WHERE id = ?
                 """, projectId, System.currentTimeMillis(), projectId, projectId, projectId, hubId);
         if (updated > 0) {
-            jdbc.update("UPDATE chat_scene SET stage = NULL WHERE session_id = ? AND EXISTS ("
-                    + "SELECT 1 FROM hub_session WHERE id = ? AND active_scene_id IS NULL)", hubId, hubId);
+            closeScenesAfterRebinding(hubId, revision);
         }
         return updated;
     }
@@ -137,6 +137,7 @@ public class HubSessionStore {
     @Transactional
     public void updateConfig(String hubId, String modelId, String promptId, String agentId, Boolean showCot,
                              Boolean contextTrace, Integer maxRounds, Boolean showRounds) {
+        long revision = agentId == null ? 0 : contextScopeRevision(hubId);
         List<String> sets = new ArrayList<>();
         List<Object> args = new ArrayList<>();
         if (modelId != null) {
@@ -189,9 +190,19 @@ public class HubSessionStore {
         int updated = jdbc.update("UPDATE hub_session SET " + String.join(", ", sets) + " WHERE id = ?",
                 args.toArray());
         if (agentId != null && updated > 0) {
-            jdbc.update("UPDATE chat_scene SET stage = NULL WHERE session_id = ? AND EXISTS ("
-                    + "SELECT 1 FROM hub_session WHERE id = ? AND active_scene_id IS NULL)", hubId, hubId);
+            closeScenesAfterRebinding(hubId, revision);
         }
+    }
+
+    private void closeScenesAfterRebinding(String hubId, long revision) {
+        jdbc.update("""
+                UPDATE chat_scene SET stage = NULL,
+                    updated_at = CASE WHEN status = 'active' THEN ? ELSE updated_at END,
+                    status = CASE WHEN status = 'active' THEN 'ended' ELSE status END
+                WHERE session_id = ? AND (stage IS NOT NULL OR status = 'active') AND EXISTS (
+                    SELECT 1 FROM hub_session h WHERE h.id = chat_scene.session_id
+                        AND h.active_scene_id IS NULL AND COALESCE(h.context_scope_revision, 0) <> ?)
+                """, System.currentTimeMillis(), hubId, revision);
     }
 
     public Optional<HubRow> findById(String hubId) {
@@ -218,9 +229,10 @@ public class HubSessionStore {
                 HubSessionStore::map);
     }
 
-    /** 删除会话行；返回受影响行数（0 = 不存在）。消息正本须由调用方先行清理 */
+    /** 删除会话与旧圆桌关联；返回会话行数（0 = 不存在）。消息与轮次由调用方先行清理。 */
     @Transactional
     public int delete(String hubId) {
+        LegacySessionCleanup.deleteForSession(jdbc, hubId);
         return jdbc.update("DELETE FROM hub_session WHERE id = ?", hubId);
     }
 

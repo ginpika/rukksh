@@ -2,6 +2,7 @@ package cc.ginpika.rukksh.ai.memory;
 
 import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.core.MemoryIdentity;
+import cc.ginpika.rukksh.ai.core.MemoryScopeCtx;
 import cc.ginpika.rukksh.ai.memory.store.MemoryCandidateStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryCandidateStore.CandidateRow;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
@@ -17,7 +18,7 @@ import org.springframework.stereotype.Service;
  *
  * <p>它不是普通 Agent 随时可写的信息库，而是需要证据与规则才能更新的数据域：
  * <ul>
- *   <li>普通 Agent / 自动提炼**只能提交候选**（{@link #submit}），不得直写正式画像；</li>
+ *   <li>真实对话的自动提炼可学习有期限的软偏好。跨会话指令从候选进入用户审批；</li>
  *   <li>候选经审批（{@link #approve}）方由本服务落为 {@code owner=USER × USER_PROFILE × L1} 的 active 条目；</li>
  *   <li>拒绝（{@link #reject}）与撤销（{@link #revoke}）都写**墓碑**，同指纹不再自动重建。</li>
  * </ul>
@@ -62,6 +63,9 @@ public class UserProfileService {
         if (!MemoryVocabulary.PROFILE_SCOPES.contains(scope)) {
             return null;
         }
+        if (MemoryVocabulary.SCOPE_DIRECTIVE.equals(scope) && !MemoryEvidence.hasUserQuote(evidenceRefs)) {
+            return null;
+        }
         boolean narrative = exec == null || exec.narrative()
                 || exec.identityOrInferred() == MemoryIdentity.PROJECT_PREF;
         String sourceKind = exec != null && exec.identityOrInferred() == MemoryIdentity.REAL
@@ -88,78 +92,44 @@ public class UserProfileService {
         return id;
     }
 
-    /**
-     * 面向个人模式的画像/指令直写生效（带虚构防火墙、遗忘墓碑、版本审计与同名自动取代）：
-     * 避免个人用户在对话中明确说明偏好/指令后被卡在后台待审批池导致跨会话失忆；
-     * 用户仍可随时在记忆/图谱页查看修订历史、编辑或显式遗忘（写墓碑）。
-     *
-     * @return 生效的条目 id；被防火墙/墓碑拦截返回 null
-     */
+    /** Learn a short-lived observation from a verified user quote in personal mode. */
     @org.springframework.transaction.annotation.Transactional
-    public Long applyPersonal(MemoryExec exec, String scope, String title, String body,
-                              String evidenceLevel, String evidenceRefs, Long validUntil,
-                              com.fasterxml.jackson.databind.JsonNode relations, Long supersedeId) {
-        return applyPersonal(exec, scope, title, body, evidenceLevel, evidenceRefs, validUntil, relations, supersedeId, true);
-    }
+    public Long learnPreference(MemoryExec exec, String title, String body, String evidenceRefs, Long validUntil) {
+        if (exec == null || exec.identityOrInferred() != MemoryIdentity.REAL || body == null || body.isBlank()
+                || !MemoryEvidence.hasUserQuote(evidenceRefs)) {
+            return null;
+        }
+        long now = System.currentTimeMillis();
+        long observedAt = MemoryEvidence.latestObservation(evidenceRefs);
+        long sourceTime = observedAt > 0 ? Math.min(now, observedAt) : now;
+        long softExpiry = sourceTime + java.time.Duration.ofDays(30).toMillis();
+        long expires = validUntil == null ? softExpiry : Math.min(softExpiry, validUntil);
+        if (expires <= now) { return null; }
 
-    @org.springframework.transaction.annotation.Transactional
-    public Long applyPersonal(MemoryExec exec, String scope, String title, String body,
-                              String evidenceLevel, String evidenceRefs, Long validUntil,
-                              com.fasterxml.jackson.databind.JsonNode relations, Long supersedeId,
-                              boolean allowSameTitleSupersede) {
-        if (!MemoryVocabulary.PROFILE_SCOPES.contains(scope) || body == null || body.isBlank()) {
-            return null;
-        }
-        boolean narrative = exec == null || exec.narrative()
-                || exec.identityOrInferred() == MemoryIdentity.PROJECT_PREF;
-        if (narrative) {
-            MemoryMetrics.crossDomainBlocked();
-            log.debug("个人画像直写拒收（创作/项目偏好来源）：{}", body);
-            return null;
-        }
-        String userId = exec.userId();
-        String fp = MemoryVocabulary.fingerprint(MemoryVocabulary.OWNER_USER, null, null,
+        String scope = MemoryVocabulary.SCOPE_PROFILE;
+        String fingerprint = MemoryVocabulary.fingerprint(MemoryVocabulary.OWNER_USER, null, null,
                 MemoryVocabulary.DOMAIN_USER_PROFILE, scope, body);
-        if (revocations.blocked(fp)) {
-            log.debug("个人画像直写拒收（存在未解除墓碑）：{}", body);
-            return null;
-        }
-        Optional<MemoryItemStore.ItemRow> existing = items.findByFingerprint(fp);
-        if (existing.isPresent()) {
-            items.attachEvidence(existing.get().id(), evidenceRefs);
-            items.attachTriples(existing.get().id(), relations);
-            return existing.get().id();
-        }
-        String sourceKind = exec.identityOrInferred() == MemoryIdentity.REAL
-                ? MemoryVocabulary.SRC_REAL : MemoryVocabulary.SRC_INFERRED;
-        String level = (evidenceLevel == null || evidenceLevel.isBlank())
-                ? (MemoryEvidence.count(evidenceRefs) > 0 ? MemoryVocabulary.EVIDENCE_EXPLICIT : MemoryVocabulary.EVIDENCE_INFERRED)
-                : evidenceLevel;
-        // Memory v7：在真实 Agent 作用域下调用 insertPersonal，诚实记录 actor_kind=AGENT 与 turn_id（不再假冒 human=true）
-        long itemId = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.run(exec, () -> {
+        if (revocations.blocked(fingerprint)) { return null; }
+        return MemoryScopeCtx.run(exec, () -> {
+            var existing = items.findByFingerprint(fingerprint).orElse(null);
+            if (existing != null) {
+                if (!MemoryItemStore.SOURCE_AUTO.equals(existing.source())
+                        || !MemoryVocabulary.SRC_INFERRED.equals(existing.sourceKind())
+                        || existing.validUntil() == null || existing.validUntil() > now) {
+                    return existing.id();
+                }
+                items.setStatus(existing.id(), MemoryVocabulary.STATUS_EXPIRED);
+            }
             long id = items.insertPersonal(
-                    new MemoryItemStore.Ownership(userId, MemoryVocabulary.OWNER_USER,
+                    new MemoryItemStore.Ownership(exec.userId(), MemoryVocabulary.OWNER_USER,
                             MemoryVocabulary.DOMAIN_USER_PROFILE, MemoryVocabulary.LAYER_L1,
                             null, null, null, null),
-                    new MemoryItemStore.Governance(exec.agentOrBuiltin(), sourceKind, level,
-                            MemoryVocabulary.RETENTION_LONG, MemoryIdentity.REAL),
-                    scope, title, body, 0.9, MemoryItemStore.SOURCE_AUTO, validUntil, evidenceRefs);
-            items.attachTriples(id, relations);
-            if (supersedeId != null && supersedeId > 0 && supersedeId != id) {
-                items.supersede(supersedeId, id);
-            } else if (allowSameTitleSupersede && title != null && !title.isBlank()) {
-                for (var old : items.activeByScope(scope, 100)) {
-                    if (old.id() != id && MemoryVocabulary.OWNER_USER.equals(old.owner())
-                            && title.equals(old.title())) {
-                        items.supersede(old.id(), id);
-                    }
-                }
-            }
+                    new MemoryItemStore.Governance(exec.agentOrBuiltin(), MemoryVocabulary.SRC_INFERRED,
+                            MemoryVocabulary.EVIDENCE_INFERRED, MemoryVocabulary.RETENTION_NORMAL, MemoryIdentity.REAL),
+                    scope, title, body, 0.9, MemoryItemStore.SOURCE_AUTO, expires, evidenceRefs);
+            embeddings.complementAsync(id);
             return id;
         });
-        embeddings.complementAsync(itemId);
-        log.debug("个人画像已直接生效：item={} scope={} supersede={}", itemId, scope, supersedeId);
-        return itemId;
     }
 
     /**
@@ -170,6 +140,11 @@ public class UserProfileService {
     public long approve(long candidateId) {
         CandidateRow c = candidates.findById(candidateId)
                 .orElseThrow(() -> new IllegalArgumentException("候选不存在：" + candidateId));
+        boolean directive = MemoryVocabulary.SCOPE_DIRECTIVE.equals(c.scope());
+        MemoryExec actor = MemoryScopeCtx.get();
+        if (directive && (actor == null || !actor.human() || actor.identityOrInferred() != MemoryIdentity.REAL)) {
+            throw new IllegalStateException("全局规则须由用户在记忆管理中确认");
+        }
         if (!"pending".equals(c.status())) {
             throw new IllegalStateException("候选状态非 pending：" + c.status());
         }
@@ -181,6 +156,16 @@ public class UserProfileService {
                 || (c.validUntil() != null && c.validUntil() <= System.currentTimeMillis())
                 || revocations.blocked(c.fingerprint())) {
             throw new IllegalStateException("证据不足（inferred），不可升级为正式画像");
+        }
+        if (directive) {
+            var existing = items.findByFingerprint(c.fingerprint()).orElse(null);
+            if (existing != null) {
+                if (existing.isConfirmedDirective()) {
+                    candidates.setStatus(candidateId, "approved");
+                    return existing.id();
+                }
+                items.setStatus(existing.id(), MemoryVocabulary.STATUS_ARCHIVED);
+            }
         }
         long itemId = items.insert(
                 new MemoryItemStore.Ownership(c.userId(), MemoryVocabulary.OWNER_USER,

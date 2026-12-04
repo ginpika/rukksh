@@ -44,7 +44,7 @@ public class SchemaMigrations {
 
     private static final Logger log = LoggerFactory.getLogger(SchemaMigrations.class);
 
-    private static final int TARGET = 8;
+    private static final int TARGET = 9;
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
@@ -123,6 +123,22 @@ public class SchemaMigrations {
                 WHERE id = ? AND name = '助手'
                   AND NOT EXISTS (SELECT 1 FROM agent WHERE name = 'rukksh' AND id <> ?)
                 """, System.currentTimeMillis(), BuiltinAgents.CORE, BuiltinAgents.CODING));
+        m.put(9, () -> {
+            // v2 recorded hand-authored rules as inferred; the 'explicit' label was also used by extraction.
+            int restored = jdbc.update("""
+                    UPDATE graph_claim SET source_kind = 'real'
+                    WHERE scope = 'directive' AND owner = 'USER' AND domain = 'USER_PROFILE' AND layer = 'L1'
+                      AND source = 'manual' AND source_kind = 'inferred'
+                      AND evidence_level = 'explicit' AND identity = 'REAL'
+                    """);
+            int closed = jdbc.update("""
+                    UPDATE chat_scene SET status = 'ended', stage = NULL, updated_at = ?
+                    WHERE status = 'active' AND NOT EXISTS (
+                        SELECT 1 FROM hub_session h WHERE h.id = chat_scene.session_id
+                            AND h.active_scene_id = chat_scene.id)
+                    """, System.currentTimeMillis());
+            log.info("迁移 v9：恢复人工规则 {} 条，修复无活动指针的场景 {} 个", restored, closed);
+        });
         return m;
     }
 

@@ -5,10 +5,10 @@ import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.core.MemoryScopeCtx;
 import cc.ginpika.rukksh.ai.core.MemorySurface;
 import cc.ginpika.rukksh.ai.knowledge.recall.RagRecallRecorder;
+import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
 import cc.ginpika.rukksh.ai.memory.MemorySnapshot;
 import cc.ginpika.rukksh.ai.memory.MemorySnapshotBuilder;
 import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
-import cc.ginpika.rukksh.ai.memory.store.MemoryWorkStore;
 import cc.ginpika.rukksh.config.ContextProps;
 import cc.ginpika.rukksh.config.MemoryProps;
 import java.util.List;
@@ -61,7 +61,7 @@ public class MemoryProvider implements ContextProvider {
 
     /**
      * Memory v7 Prefix-Stable 双层注入：
-     * 1) 全局指令/规则（scope=directive）→ Layer.TASK + Trust.AUTHORITATIVE_STATE（紧缩预算绝不丢弃、不降级为普通资料）；
+     * 1) 用户确认的全局指令 → Layer.TASK + Trust.AUTHORITATIVE_STATE；
      * 2) 其余动态召回记忆/画像/工作集/项目摘录 → Layer.EVIDENCE + Trust.DATA（尾部提醒资料，不污染静态 system 前缀）。
      */
     @Override
@@ -84,25 +84,15 @@ public class MemoryProvider implements ContextProvider {
         if (snapshot.items().isEmpty() && snapshot.work().isEmpty() && snapshot.progress().isEmpty()) {
             return List.of();
         }
-        // 仅单聊路径捕获快照供 AgentRuntime 消费，消除 Heartbeat / Subagent / GroupChat 线程池 ThreadLocal 泄漏
-        if (!req.preview() && req.surface() == ContextRequest.Surface.CHAT) {
-            cc.ginpika.rukksh.ai.memory.MemoryLiveContext.capture(snapshot);
-        }
         int maxChars = Math.max(120, memoryProps.getBodyMaxChars());
-        var directives = snapshot.items().stream().filter(it -> "directive".equals(it.scope())).toList();
-        var others = snapshot.items().stream().filter(it -> !"directive".equals(it.scope())).toList();
+        var directives = snapshot.items().stream().filter(it -> it.isConfirmedDirective()).toList();
         List<ContextFragment> out = new java.util.ArrayList<>(2);
         if (!directives.isEmpty()) {
-            String dirText = directives.stream()
-                    .map(it -> MemoryItemRecall.oneLine(it, maxChars))
-                    .collect(java.util.stream.Collectors.joining("\n"));
-            out.add(ContextFragment.reminder(ContextFragment.Layer.TASK, "memory_directives",
+            out.add(new ContextFragment(ContextFragment.Layer.TASK, MemoryLiveContext.DIRECTIVES,
                     ContextFragment.Trust.AUTHORITATIVE_STATE,
-                    "【用户全局规则与指令】以下规则持续生效，回复时请优先遵守：\n" + dirText));
+                    List.of(), List.of(MemoryLiveContext.chatReminder(MemoryLiveContext.DIRECTIVES, snapshot, maxChars))));
         }
-        MemorySnapshot dynamicSnap = new MemorySnapshot(snapshot.turnId(), snapshot.exec(), snapshot.watermark(),
-                others, snapshot.work(), snapshot.builtAt(), snapshot.ttlMs(), snapshot.progress());
-        String text = render(dynamicSnap, maxChars);
+        String text = MemoryLiveContext.renderEvidence(snapshot, maxChars, false);
         if (!text.isBlank()) {
             String suffix = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.START + "\n"
                     + header(surface, exec) + text + "\n" + cc.ginpika.rukksh.ai.memory.MemoryLiveContext.END;
@@ -110,24 +100,31 @@ public class MemoryProvider implements ContextProvider {
                 ragRecalls.recordMemoryInject(query == null ? "" : query, suffix,
                         surface.name().toLowerCase(), exec.agentOrBuiltin());
             }
-            out.add(ContextFragment.reminder(ContextFragment.Layer.EVIDENCE, "memory",
-                    ContextFragment.Trust.DATA, suffix));
+            out.add(new ContextFragment(ContextFragment.Layer.EVIDENCE, MemoryLiveContext.EVIDENCE,
+                    ContextFragment.Trust.DATA, List.of(),
+                    List.of(MemoryLiveContext.chatReminder(MemoryLiveContext.EVIDENCE, snapshot, maxChars))));
         } else if (!directives.isEmpty() && !req.preview()) {
             ragRecalls.recordMemoryInject(query == null ? "" : query,
                     directives.stream().map(it -> MemoryItemRecall.oneLine(it, maxChars)).collect(java.util.stream.Collectors.joining("\n")),
                     surface.name().toLowerCase(), exec.agentOrBuiltin());
+        }
+        if (!req.preview() && !out.isEmpty()) {
+            MemoryLiveContext.attach((com.fasterxml.jackson.databind.node.ObjectNode) out.getFirst().messages().getFirst(),
+                    snapshot);
         }
         return out;
     }
 
     @Override
     public String systemSuffix(ContextRequest req) {
+        return renderSuffix(req).text();
+    }
+
+    @Override
+    public Suffix renderSuffix(ContextRequest req) {
         MemorySurface surface = surfaceOf(req.surface());
-        if (surface == null) {
-            return "";
-        }
-        if (req.memoryOff() || !props.isInjectMemory() || !memoryProps.isEnabled()) {
-            return "";
+        if (surface == null || req.memoryOff() || !props.isInjectMemory() || !memoryProps.isEnabled()) {
+            return new Suffix("", null);
         }
         String query = req.userQuery();
         MemoryExec exec = execOf(req, surface);
@@ -138,17 +135,14 @@ public class MemoryProvider implements ContextProvider {
                     : snapshots.build(exec, query, exec.turnId());
         } catch (RuntimeException e) {
             log.warn("记忆注入失败（本轮不注入）：{}", e.getMessage());
-            return "";
+            return new Suffix("", null);
         }
         if (snapshot.items().isEmpty() && snapshot.work().isEmpty() && snapshot.progress().isEmpty()) {
-            return "";
+            return new Suffix("", null);
         }
-        if (!req.preview() && req.surface() == ContextRequest.Surface.CHAT) {
-            cc.ginpika.rukksh.ai.memory.MemoryLiveContext.capture(snapshot);
-        }
-        String text = render(snapshot, Math.max(120, memoryProps.getBodyMaxChars()));
+        String text = MemoryLiveContext.renderEvidence(snapshot, Math.max(120, memoryProps.getBodyMaxChars()), true);
         if (text.isBlank()) {
-            return "";
+            return new Suffix("", null);
         }
         String suffix = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.START + "\n"
                 + header(surface, exec) + text + "\n" + cc.ginpika.rukksh.ai.memory.MemoryLiveContext.END;
@@ -157,27 +151,7 @@ public class MemoryProvider implements ContextProvider {
             ragRecalls.recordMemoryInject(query == null ? "" : query, suffix,
                     surface.name().toLowerCase(), exec.agentOrBuiltin());
         }
-        return suffix;
-    }
-
-    /** 渲染快照：长期记忆条目（按层标注） + 本会话工作集（L3）——两类分开呈现，模型据此区分「记得」与「在做」 */
-    private static String render(MemorySnapshot snapshot, int maxChars) {
-        StringBuilder sb = new StringBuilder(snapshot.items().stream()
-                .map(it -> MemoryItemRecall.oneLine(it, maxChars)).collect(java.util.stream.Collectors.joining("\n")));
-        List<MemoryWorkStore.WorkRow> work = snapshot.work();
-        if (work != null && !work.isEmpty()) {
-            if (sb.length() > 0) {
-                sb.append('\n');
-            }
-            sb.append("【本会话工作集 · L3】\n");
-            for (MemoryWorkStore.WorkRow w : work) {
-                sb.append(MemorySnapshotBuilder.workLine(w, maxChars)).append('\n');
-            }
-        }
-        for (var p : snapshot.progress()) {
-            sb.append('\n').append(cc.ginpika.rukksh.project.ProjectProgressStore.render(p)).append('\n');
-        }
-        return sb.toString().stripTrailing();
+        return new Suffix(suffix, req.preview() ? null : snapshot);
     }
 
     /** 注入头：按面说明这段记忆的来路，并标注创作身份下的可信度（memory-v6 §8.4 / §11） */

@@ -338,9 +338,8 @@ public class GraphStore {
         int graph_relation = jdbc.update("DELETE FROM graph_relation");
         jdbc.update("DELETE FROM graph_chunk_entity");
         jdbc.update("DELETE FROM graph_entity_embedding");
-        jdbc.update("DELETE FROM graph_support WHERE claim_id IN (SELECT id FROM graph_claim WHERE owner='KNOWLEDGE')");
         int entities = jdbc.update("DELETE FROM graph_entity");
-        jdbc.update("DELETE FROM graph_claim WHERE owner='KNOWLEDGE'");
+        memoryGraph.claims().clearKnowledgeClaims();
         return new Cleared(entities, graph_relation);
     }
 

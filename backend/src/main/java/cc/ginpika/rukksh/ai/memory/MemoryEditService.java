@@ -148,6 +148,9 @@ public class MemoryEditService {
         if (exec.human()) {
             return true;
         }
+        if (MemoryVocabulary.SCOPE_DIRECTIVE.equals(it.scope())) {
+            return false;
+        }
         String owner = it.owner() == null ? "" : it.owner();
         if (MemoryVocabulary.LAYER_L4.equals(it.layer())) {
             return false;

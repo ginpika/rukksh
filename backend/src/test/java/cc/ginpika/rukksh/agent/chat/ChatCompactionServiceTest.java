@@ -67,6 +67,7 @@ class ChatCompactionServiceTest {
         when(prompts.builtinSystem(any())).thenReturn("固定系统指令");
         var history = new ChatHistoryProvider(messages, turns, new ChatLiveStore(), om, props);
         var sources = new ChatContextSources(jdbc, om);
+        compaction.setSources(sources);
         contextService = new ChatContextService(sessions, messages, om, settings, prompts,
                 new ToolRegistry(List.of(), om), mock(ProjectStore.class),
                 new ContextBuilder(om, List.of(history)), props, history, sources, turns, scenes);
@@ -138,5 +139,87 @@ class ChatCompactionServiceTest {
         assertNotNull(cp);
         assertNotNull(compaction.load(SESSION, scene.id()));
         assertNull(compaction.load(SESSION, null));
+    }
+
+    @Test
+    void rewindAndRebindingInvalidateAnInFlightCompactionEvenWithoutAnExistingStage() {
+        addCompletedTurn(null);
+        addCompletedTurn(null);
+        when(llm.chat(any(), anyList(), anyString())).thenAnswer(invocation -> {
+            sessions.invalidateContextStage(SESSION);
+            return new OpenAiChatClient.Completion("已撤回的旧摘要", null, null);
+        });
+        assertNull(compaction.compact(SESSION, 1));
+        assertNull(compaction.load(SESSION, null));
+
+        when(llm.chat(any(), anyList(), anyString())).thenAnswer(invocation -> {
+            sessions.setProject(SESSION, "other-project");
+            sessions.setProject(SESSION, null);
+            return new OpenAiChatClient.Completion("旧绑定的摘要", null, null);
+        });
+        assertNull(compaction.compact(SESSION, 1));
+        assertNull(compaction.load(SESSION, null));
+    }
+
+    @Test
+    void endingAnOrdinaryTaskStartsAContextWithNoPreviousMainlineSummary() {
+        addCompletedTurn(null);
+        addCompletedTurn(null);
+        when(llm.chat(any(), anyList(), anyString())).thenReturn(
+                new OpenAiChatClient.Completion("旧普通段的摘要", null, null));
+        assertNotNull(compaction.compact(SESSION, 1));
+        var scene = scenes.start(SESSION, "临时工作", null, null);
+        addCompletedTurn(scene.id());
+        scenes.end(SESSION, scene.id());
+        assertNull(compaction.load(SESSION, null));
+        assertNull(compaction.compact(SESSION, 1));
+    }
+
+    @Test
+    void sceneCompactionKeepsOnlyInterjectionsOfTheSelectedTurns() {
+        var scene = scenes.start(SESSION, "调试", null, null);
+        String key = ChatMessageStore.STEER_TURN_PREFIX + "selected";
+        long user = messages.insert(SESSION, "user", "初始问题", null, null, null, null, key);
+        messages.insert(SESSION, "user", "场景插话", null, null, null, ChatMessageStore.KIND_STEER, key);
+        messages.insert(SESSION, "assistant", "插话回复", null, null, null, ChatMessageStore.KIND_STEER_REPLY, key);
+        messages.insert(SESSION, "user", "无关插话", null, null, null, ChatMessageStore.KIND_STEER,
+                ChatMessageStore.STEER_TURN_PREFIX + "other");
+        long reply = messages.insert(SESSION, "assistant", "结论", null, null, null, null, key);
+        long turn = turns.begin(SESSION, TurnTrigger.Source.USER_INPUT, user, null, scene.id());
+        turns.complete(turn, reply);
+        addCompletedTurn(scene.id());
+        when(llm.chat(any(), anyList(), anyString())).thenAnswer(call -> {
+            List<OpenAiChatClient.ChatMessage> prompt = call.getArgument(1);
+            assertTrue(prompt.getLast().content().contains("场景插话"));
+            assertTrue(prompt.getLast().content().contains("插话回复"));
+            assertFalse(prompt.getLast().content().contains("无关插话"));
+            return new OpenAiChatClient.Completion("场景交接", null, null);
+        });
+        var result = compaction.compact(SESSION, 1);
+        assertEquals(4, result.compactedCount());
+        assertEquals(reply, result.cutoffMessageId());
+    }
+
+    @Test
+    void bothRebindingPathsEndTheActiveSceneAndAllowAnother() {
+        var first = scenes.start(SESSION, "项目场景", null, null);
+        sessions.setProject(SESSION, null);
+        assertEquals(first.id(), scenes.active(SESSION).id(), "同一绑定不应关闭场景");
+        sessions.setProject(SESSION, "project-b");
+        assertEquals("ended", scenes.find(SESSION, first.id()).status());
+        assertNull(scenes.state(SESSION).active());
+
+        var second = scenes.start(SESSION, "Agent 场景", null, null);
+        sessions.updateConfig(SESSION, null, null, "agent-b", null, null, null, null);
+        assertEquals("ended", scenes.find(SESSION, second.id()).status());
+        assertNull(scenes.activeSceneId(SESSION));
+        assertNotNull(scenes.fork(SESSION, "新场景", null, null, 0));
+    }
+
+    private void addCompletedTurn(Long sceneId) {
+        long user = messages.insert(SESSION, "user", "问题", null, null, null, null, null);
+        long assistant = messages.insert(SESSION, "assistant", "回答", null, null, null, null, null);
+        long turn = turns.begin(SESSION, TurnTrigger.Source.USER_INPUT, user, null, sceneId);
+        turns.complete(turn, assistant);
     }
 }

@@ -35,17 +35,21 @@ class MemoryArchitectureRegressionTest {
         }
         long item(String owner, String layer, String project, String agent, String session,
                   String scope, String body, String retention) {
-            return items.insert(new MemoryItemStore.Ownership(null, owner,
+            java.util.function.Supplier<Long> write = () -> items.insert(new MemoryItemStore.Ownership(null, owner,
                             owner.equals("USER") ? "USER_PROFILE" : owner.equals("TASK") ? "TASK_EPISODIC" : owner,
                             layer, project, session, null, agent),
                     new MemoryItemStore.Governance(agent, "real", "explicit", retention, MemoryIdentity.REAL),
                     scope, body, body, 0.9, "manual", null,
                     MemoryEvidence.ref("chat_message", 1, body));
+            return "directive".equals(scope) ? MemoryScopeCtx.run(human(), write) : write.get();
         }
-        public void close() { ds.destroy(); MemoryLiveContext.clear(); MemoryLiveContext.takeCaptured(); }
+        public void close() { ds.destroy(); MemoryLiveContext.clear(); }
     }
     static MemoryExec exec(String agent, String project, String session) {
         return MemoryExec.chat(agent, project, session, 10L, "turn", MemoryIdentity.REAL);
+    }
+    static MemoryExec human() {
+        return new MemoryExec("owner", null, null, null, null, MemorySurface.SYSTEM, true, null, MemoryIdentity.REAL);
     }
 
     @Test void projectLayersDoNotBypassIsolationOrPublication() throws Exception {
@@ -175,7 +179,8 @@ class MemoryArchitectureRegressionTest {
             var scope = exec("a",null,"s1");
             var snapshot = new MemorySnapshot("turn",scope,1,List.of(f.items.findById(id).orElseThrow()),List.of(),System.currentTimeMillis(),1000);
             var snapshots = new MemorySnapshotStore(f.jdbc); snapshots.save(snapshot,10);
-            f.items.updateContentCas(id,null,"新规则",0);
+            assertThrows(IllegalArgumentException.class, () -> f.items.updateContentCas(id, null, "未授权改写", 0));
+            MemoryScopeCtx.run(human(), () -> f.items.updateContentCas(id, null, "新规则", 0));
             assertTrue(snapshots.find("turn").orElseThrow().contentJson().contains("旧规则"));
             var om = new ObjectMapper(); var messages = om.createArrayNode();
             messages.addObject().put("role","system").put("content",MemoryLiveContext.START+"旧规则"+MemoryLiveContext.END)
@@ -187,7 +192,7 @@ class MemoryArchitectureRegressionTest {
             f.items.setStatus(id,"revoked");
             MemoryScopeCtx.runVoid(scope, () -> live.refresh(messages));
             assertFalse(messages.toString().contains("新规则"));
-            assertFalse(messages.toString().contains("_rukksh_memory"));
+            assertFalse(messages.get(0).has("_rukksh_memory"));
         }
     }
     @Test void failedDistillationLeavesWorkAvailableForRetry() throws Exception {
@@ -252,25 +257,85 @@ class MemoryArchitectureRegressionTest {
                     new MemoryRetractionStore(f.jdbc, f.items, candidates));
             var scope = exec("a",null,"s1");
             revocations.add(null,MemoryVocabulary.fingerprint("AGENT",null,"a","AGENT","method","应忘掉的方法"),"忘掉",false);
-            assertTrue(strictExtractor.extractConversationAsync(scope,"我使用Java",true,MemoryEvidence.ref("chat_message",1,"我使用Java")).join());
+            assertTrue(strictExtractor.extractConversationAsync(scope, "我使用Java", true,
+                    MemoryEvidence.userInput(1, "我使用Java", System.currentTimeMillis())).join());
             var candidate = candidates.listByStatus("pending").get(0);
             assertEquals("explicit",candidate.evidenceLevel());
             assertEquals(0,f.items.listAll().size(),"已遗忘的方法没有被重建，严格模式下画像尚未批准");
             assertEquals("USER",f.items.findById(profiles.approve(candidate.id())).orElseThrow().owner());
 
-            // 2) 面向个人模式（默认 personalMode=true）：真实偏好直接生效跨会话可见，且依然遵守墓碑拦截
+            // 2) 个人模式可以跨会话召回有限期的软偏好，同时遵守墓碑拦截。
             var personalExtractor = new MemoryExtractor(new MemoryProps(),settings,client,new ObjectMapper(),f.items,vectors,profiles,revocations,
                     new MemoryRetractionStore(f.jdbc, f.items, candidates));
             when(client.chat(any(),anyList(),anyString())).thenReturn(
                     new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.Completion(
                             "[{\"scope\":\"profile\",\"title\":\"回答语言\",\"body\":\"偏好简洁中文回答\",\"confidence\":0.9,\"evidence_quote\":\"简洁中文\"},"
                             + "{\"scope\":\"method\",\"body\":\"应忘掉的方法\",\"confidence\":0.9}]", null, null));
-            assertTrue(personalExtractor.extractConversationAsync(scope,"简洁中文",true,MemoryEvidence.ref("chat_message",2,"简洁中文")).join());
-            assertTrue(f.items.visible(exec("a", null, "s2"), null, 20).stream()
-                    .anyMatch(it -> "USER".equals(it.owner()) && it.body().contains("偏好简洁中文回答")),
-                    "面向个人模式下，真实偏好应在新会话 s2 自动可见");
+            long now = System.currentTimeMillis();
+            assertTrue(personalExtractor.extractConversationAsync(scope, "简洁中文", true,
+                    MemoryEvidence.userInput(2, "简洁中文", now)).join());
+            var preference = f.items.visible(exec("a", null, "s2"), null, 20).stream()
+                    .filter(it -> "USER".equals(it.owner()) && it.body().contains("偏好简洁中文回答"))
+                    .findFirst().orElseThrow();
+            assertEquals("inferred", preference.evidenceLevel());
+            assertEquals(now + java.time.Duration.ofDays(30).toMillis(), preference.validUntil());
             assertTrue(f.items.listAll().stream().noneMatch(it -> it.body().contains("应忘掉的方法")),
                     "面向个人模式依然严格遵守显式遗忘墓碑");
+        }
+    }
+
+    @Test void extractionRequiresPerClaimUserEvidenceAndHumanApproval() throws Exception {
+        try (var f = new Fixture()) {
+            var settings = mock(cc.ginpika.rukksh.config.SettingsService.class);
+            when(settings.chatModel()).thenReturn(new cc.ginpika.rukksh.config.ModelTarget("local", "test", "fixture"));
+            var client = mock(cc.ginpika.rukksh.ai.llm.OpenAiChatClient.class);
+            when(client.chat(any(), anyList(), eq("memory-extract"))).thenReturn(
+                    new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.Completion("""
+                            [
+                              {"scope":"directive","title":"单位","body":"使用摄氏度","confidence":0.99,
+                               "evidence_quote":"以后固定用摄氏度"},
+                              {"scope":"directive","body":"使用华氏度","confidence":0.99,
+                               "evidence_quote":"只能使用华氏度"},
+                              {"scope":"directive","body":"始终用表格","confidence":0.99,"evidence_quote":""},
+                              {"scope":"profile","body":"爱吃甜食","confidence":0.99,"evidence_quote":""}
+                            ]
+                            """, null, null));
+            var candidates = new MemoryCandidateStore(f.jdbc);
+            var revocations = new MemoryRevocationStore(f.jdbc);
+            var embeddings = mock(MemoryItemEmbeddingWriter.class);
+            var profiles = new UserProfileService(candidates, revocations, f.items, embeddings);
+            var extractor = new MemoryExtractor(new MemoryProps(), settings, client, new ObjectMapper(), f.items,
+                    embeddings, profiles, revocations, new MemoryRetractionStore(f.jdbc, f.items, candidates));
+            var scope = exec("a", null, "s1");
+            long now = System.currentTimeMillis();
+            String refs = MemoryEvidence.merge(MemoryEvidence.userInput(11, "记住，以后固定用摄氏度。", now),
+                    MemoryEvidence.ref("chat_message", 12, "只能使用华氏度", now));
+            assertTrue(extractor.extractConversationAsync(scope, "记住，以后固定用摄氏度。", true, refs).join());
+            assertTrue(f.items.listAll().isEmpty());
+            var pending = candidates.listByStatus("pending");
+            assertEquals(1, pending.size());
+            var candidate = pending.getFirst();
+            assertEquals("使用摄氏度", candidate.body());
+            assertEquals(java.util.Set.of("chat_message:11"), MemoryEvidence.references(candidate.evidenceRefs()));
+            assertThrows(IllegalStateException.class,
+                    () -> MemoryScopeCtx.run(scope, () -> profiles.approve(candidate.id())));
+
+            var ownership = new MemoryItemStore.Ownership(null, "USER", "USER_PROFILE", "L1", null, null, null, null);
+            var governance = new MemoryItemStore.Governance("a", "real", "explicit", "long", MemoryIdentity.REAL);
+            assertThrows(IllegalArgumentException.class, () -> f.items.insert(
+                    ownership, governance, "directive", "单位", "使用摄氏度", 0.9, "manual", null, null));
+            long oldRuleId = MemoryScopeCtx.run(human(), () -> f.items.insert(
+                    ownership, governance, "directive", "单位", "使用摄氏度", 0.9, "manual", null, null));
+            f.jdbc.update("UPDATE graph_claim SET source = 'auto' WHERE id = ?", oldRuleId);
+            assertFalse(f.items.findById(oldRuleId).orElseThrow().isConfirmedDirective());
+            long id = MemoryScopeCtx.run(human(), () -> profiles.approve(candidate.id()));
+            var confirmed = f.items.findById(id).orElseThrow();
+            assertTrue(confirmed.isConfirmedDirective());
+            assertEquals("archived", f.items.findById(oldRuleId).orElseThrow().status());
+            assertEquals("USER", f.revisions.byItem(id, 10).getFirst().actorKind());
+            assertFalse(MemoryEditService.canEdit(scope, confirmed, true));
+            assertThrows(IllegalArgumentException.class, () -> MemoryScopeCtx.run(scope,
+                    () -> f.items.updateContentCas(id, confirmed.title(), "旧版复写", confirmed.version())));
         }
     }
 

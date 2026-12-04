@@ -97,6 +97,8 @@ public class ChunkStore {
         jdbc.update("DELETE FROM chunks_fts_cn WHERE rowid = ?", id);
         jdbc.update("DELETE FROM chunk_embedding WHERE chunk_id = ?", id);
         jdbc.update("DELETE FROM graph_chunk_entity WHERE chunk_id = ?", id);
+        jdbc.update("DELETE FROM chunk_entity WHERE chunk_id = ?", id);
+        jdbc.update("UPDATE relations SET source_chunk = NULL WHERE source_chunk = ?", id);
         jdbc.update("DELETE FROM chunk_extraction WHERE chunk_id = ?", id);
         jdbc.update("DELETE FROM chunks WHERE id = ?", id);
     }
@@ -109,6 +111,8 @@ public class ChunkStore {
         jdbc.update("DELETE FROM chunks_fts_cn");
         jdbc.update("DELETE FROM chunk_embedding");
         jdbc.update("DELETE FROM graph_chunk_entity");
+        jdbc.update("DELETE FROM chunk_entity");
+        jdbc.update("UPDATE relations SET source_chunk = NULL WHERE source_chunk IS NOT NULL");
         jdbc.update("DELETE FROM chunk_extraction");
         return jdbc.update("DELETE FROM chunks");
     }

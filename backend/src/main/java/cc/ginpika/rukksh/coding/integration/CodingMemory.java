@@ -5,7 +5,6 @@ import cc.ginpika.rukksh.ai.memory.*;
 import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
 import cc.ginpika.rukksh.coding.dto.CodingDtos.*;
 import cc.ginpika.rukksh.config.*;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
@@ -20,17 +19,18 @@ public class CodingMemory {
     private final MemoryIngest ingest;
     private final MemoryProps props;
     private final ContextProps context;
-    private final ObjectMapper json;
-    /** 记录每次编码运行最近一次成功注入时的记忆修订水位（LRU 淘汰，避免清空全部 256 个活跃运行）。 */
-    private final java.util.Map<String, Long> lastWatermarks =
-            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(java.util.Map.Entry<String, Long> eldest) {
-                    return size() > 256;
-                }
-            });
-    public CodingMemory(MemorySnapshotBuilder snapshots,MemoryIngest ingest,MemoryProps props,ContextProps context,ObjectMapper json) {
-        this.snapshots=snapshots;this.ingest=ingest;this.props=props;this.context=context;this.json=json;
+    private final MemoryLiveContext live;
+    private static final String OPEN = MemoryLiveContext.START
+            + "\n<context-reminder source=\"coding-memory\" trust=\"data\">\n";
+    private static final String CLOSE = "\n</context-reminder>\n" + MemoryLiveContext.END;
+
+    public CodingMemory(MemorySnapshotBuilder snapshots, MemoryIngest ingest, MemoryProps props,
+                        ContextProps context, MemoryLiveContext live) {
+        this.snapshots = snapshots;
+        this.ingest = ingest;
+        this.props = props;
+        this.context = context;
+        this.live = live;
     }
     private MemoryExec scope(Run run,Repository repo,int round) {
         String project=repo.projectId()==null?"coding-repository:"+repo.id():repo.projectId();
@@ -38,76 +38,97 @@ public class CodingMemory {
         return new MemoryExec(userId,BuiltinAgents.CORE,project,run.sessionId()==null?"coding-run:"+run.id():run.sessionId(),run.taskId(),
                 MemorySurface.PLAN,false,"coding:"+run.id()+":"+run.attempt()+":"+round,MemoryIdentity.REAL);
     }
-    /**
-     * Context Engine v3 Prefix-Stable 记忆注入：
-     * - 绝不改写 messages[0] (system)，绝不在 messages[1] 原位回改导致 20 轮 Coding 前缀缓存全部击穿；
-     * - Round 0 尾部挂载（或与首轮提醒合并）；后续轮次若水位不变 0 开销跳过，水位变化仅在尾部追加增量提醒。
-     */
-    public void refresh(Run run,Repository repo,ArrayNode messages,int round) {
-        if(!props.isEnabled() || !context.isInjectMemory() || messages.isEmpty()) return;
-        try {
-            int existingIndex=findReminderIndex(messages);
-            long watermark=snapshots.currentWatermark();
-            Long previous=run.id()==null?null:lastWatermarks.get(run.id());
-            if(round>0 && existingIndex>=0 && previous!=null && previous==watermark) {
-                return; // 记忆修订水位未变：0 开销复用已有前缀，完全保护 Coding KV Cache
-            }
-            var exec=scope(run,repo,round);
-            var snapshot=snapshots.build(exec,run.prompt(),exec.turnId());
-            if(run.id()!=null) {
-                lastWatermarks.put(run.id(),snapshot.watermark());
-            }
-            String rendered=renderReminder(snapshot);
-            if(existingIndex>=0) {
-                String current=messages.get(existingIndex).path("content").asText("");
-                if(current.equals(rendered)) {
-                    return; // Prefix unchanged: preserve KV cache completely.
+    /** Keep one current memory block, including when resuming a checkpoint written by an older run. */
+    public MemorySnapshot refresh(Run run, Repository repo, ArrayNode messages, int round, MemorySnapshot previous) {
+        MemorySnapshot selected = previous;
+        String reminder = "";
+        if (props.isEnabled() && context.isInjectMemory()) {
+            try {
+                MemoryExec exec = scope(run, repo, round);
+                if (selected == null) {
+                    selected = snapshots.build(exec, run.prompt(), exec.turnId());
                 }
-                if(rendered.isEmpty()) {
-                    // 仅在全部记忆被显式撤回清空时移除旧块，保证被遗忘信息彻底退出模型视野
-                    messages.remove(existingIndex);
-                } else if (round > 0 && messages.size() >= 3) {
-                    // 轮中记忆更新：严格尾部追加，绝不回改前置消息破坏前 N 轮工具往返的 KV-Cache！
-                    messages.addObject().put("role","user").put("content",rendered);
-                } else {
-                    ((ObjectNode)messages.get(existingIndex)).put("content",rendered);
+                if (selected != null) {
+                    selected = live.revalidate(selected, exec);
+                    reminder = renderReminder(selected);
                 }
-                return;
+            } catch (RuntimeException error) {
+                log.warn("编码记忆核验失败，本次请求省略记忆：{}", error.getMessage());
             }
-            if(rendered.isEmpty()) return;
-            // Round 0 挂载在尾部（位于静态 system 与首轮 prompt 之后），绝不插入 index 1 污染前缀或产生前置连续 user 冲突
-            ObjectNode reminder=json.createObjectNode().put("role","user").put("content",rendered);
-            messages.add(reminder);
-        } catch(RuntimeException e) { log.warn("编码记忆召回失败，本轮继续：{}",e.getMessage()); }
+        }
+        replaceReminders(messages, reminder);
+        return selected;
     }
 
     private String renderReminder(MemorySnapshot snapshot) {
-        if(snapshot==null || (snapshot.items().isEmpty() && snapshot.work().isEmpty())) return "";
-        int maxChars=Math.max(120,props.getBodyMaxChars());
-        StringBuilder body=new StringBuilder();
-        for(var item:snapshot.items()) {
-            if(!body.isEmpty()) body.append('\n');
-            body.append(MemoryItemRecall.oneLine(item,maxChars));
+        int maxChars = Math.max(120, props.getBodyMaxChars());
+        StringBuilder body = new StringBuilder();
+        for (var item : snapshot.items()) {
+            if (!body.isEmpty()) { body.append('\n'); }
+            body.append(MemoryItemRecall.oneLine(item, maxChars));
         }
-        for(var work:snapshot.work()) {
-            if(!body.isEmpty()) body.append('\n');
-            body.append(MemorySnapshotBuilder.workLine(work,maxChars));
+        for (var work : snapshot.work()) {
+            if (!body.isEmpty()) { body.append('\n'); }
+            body.append(MemorySnapshotBuilder.workLine(work, maxChars));
         }
-        if(body.isEmpty()) return "";
-        return MemoryLiveContext.START
-                +"\n<context-reminder source=\"coding-memory\" trust=\"data\">\n"
-                +"项目与 Agent 的已授权记忆（仅供参考数据，历史结果只代表当时版本，修改前重新核对代码与验证证据）：\n"
-                +body+"\n</context-reminder>\n"+MemoryLiveContext.END;
+        return body.isEmpty() ? "" : OPEN
+                + "项目与 Agent 的已授权记忆（仅供参考数据，历史结果只代表当时版本，修改前重新核对代码与验证证据）：\n"
+                + body.toString().replace(MemoryLiveContext.START, "&lt;rukksh-memory&gt;")
+                        .replace(MemoryLiveContext.END, "&lt;/rukksh-memory&gt;")
+                + CLOSE;
     }
 
-    private static int findReminderIndex(ArrayNode messages) {
-        for(int i=0;i<messages.size();i++) {
-            String content=messages.get(i).path("content").asText("");
-            if(content.contains(MemoryLiveContext.START) && content.contains(MemoryLiveContext.END)) {
-                return i;
+    private static void replaceReminders(ArrayNode messages, String reminder) {
+        ObjectNode firstInput = null;
+        for (int i = 0; i < messages.size(); i++) {
+            if (!(messages.get(i) instanceof ObjectNode message) || !"user".equals(message.path("role").asText())) {
+                continue;
+            }
+            if (message.get("content") instanceof ArrayNode parts) {
+                for (int j = 0; j < parts.size(); j++) {
+                    if (parts.get(j) instanceof ObjectNode part && "text".equals(part.path("type").asText())) {
+                        String text = withoutReminders(part.path("text").asText(""));
+                        if (text.isBlank()) { parts.remove(j--); }
+                        else { part.put("text", text); }
+                    }
+                }
+                if (parts.isEmpty()) { messages.remove(i--); }
+                else if (firstInput == null) { firstInput = message; }
+                continue;
+            }
+            if (!message.path("content").isTextual()) { continue; }
+            String original = message.path("content").textValue();
+            String updated = withoutReminders(original);
+            if (!original.equals(updated) && updated.isBlank()) {
+                messages.remove(i--);
+                continue;
+            }
+            if (!original.equals(updated)) { message.put("content", updated); }
+            if (firstInput == null && !updated.isBlank()) { firstInput = message; }
+        }
+        if (firstInput != null && !reminder.isEmpty()) {
+            if (firstInput.get("content") instanceof ArrayNode parts) {
+                parts.addObject().put("type", "text").put("text", reminder);
+            } else {
+                firstInput.put("content", firstInput.path("content").textValue() + "\n\n" + reminder);
             }
         }
-        return -1;
+    }
+
+    private static String withoutReminders(String text) {
+        int start = text.indexOf(OPEN);
+        if (start < 0) { return text; }
+        StringBuilder clean = new StringBuilder();
+        int offset = 0;
+        while (start >= 0) {
+            int boundary = start >= offset + 2 && text.startsWith("\n\n", start - 2) ? start - 2 : start;
+            clean.append(text, offset, boundary);
+            int end = text.indexOf(CLOSE, start + OPEN.length());
+            if (end < 0) { return clean.toString(); }
+            offset = end + CLOSE.length();
+            start = text.indexOf(OPEN, offset);
+        }
+        return clean.append(text, offset, text.length()).toString();
     }
     public void completed(Run run,Repository repo,String answer) {
         if(!props.isEnabled() || answer==null || answer.isBlank()) return;

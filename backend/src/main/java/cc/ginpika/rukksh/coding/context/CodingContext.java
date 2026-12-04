@@ -86,6 +86,10 @@ public class CodingContext {
     }
 
     public void compact(Run run,ObjectNode body,int window,ModelTarget target) {
+        compact(run, body, window, target, null);
+    }
+
+    public void compact(Run run, ObjectNode body, int window, ModelTarget target, Runnable afterCompaction) {
         var outcome = cc.ginpika.rukksh.ai.runtime.ContextWindowManager.compactInPlace(
                 json, body, window, props.getResponseReserveTokens(), compactor, target);
         if (outcome.overflow()) {
@@ -94,6 +98,15 @@ public class CodingContext {
                     : "当前请求超过模型上下文窗口，检查点已保存");
         }
         if (outcome.compacted()) {
+            if (afterCompaction != null) {
+                afterCompaction.run();
+                String provider = target == null ? "" : cc.ginpika.rukksh.stats.TokenUsageService.providerOf(target.baseUrl());
+                String model = target == null ? body.path("model").asText("") : target.model();
+                if (cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.estimateRequest(provider, model, body)
+                        > outcome.budgetTokens()) {
+                    throw new ContextOverflow("记忆刷新后请求超过模型上下文窗口，请缩小任务范围");
+                }
+            }
             store.event(run.id(), "context.compacted", Map.of(
                     "remainingMessages", outcome.remainingMessages(),
                     "budgetTokens", outcome.budgetTokens(),

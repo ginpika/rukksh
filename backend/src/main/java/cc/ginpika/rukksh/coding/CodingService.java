@@ -253,17 +253,24 @@ public class CodingService {
             if(active.containsKey(id) || !Set.of("REVIEWABLE","PAUSED","INTERRUPTED","FAILED","CANCELLED").contains(run.status())){throw new DomainException(DomainException.ErrorKind.CONFLICT,"当前状态不能继续执行");}
             if(!Files.isRegularFile(files.task(id).resolve("baseline.json"))){throw bad("仓库快照尚未建立完成，请创建新任务");}
             if(Files.exists(files.task(id).resolve("accept-journal.json"))){throw bad("上次接受修改中断，请先检查接受日志与原仓库，不能自动继续");}
-            if(store.unknownOperations(id)){
-                if(request==null || !request.acknowledgeUnknownOperations()){throw new DomainException(DomainException.ErrorKind.CONFLICT,"存在结果未知的历史操作，检查当前文件/进程状态后确认继续");}
-                store.acknowledgeUnknownOperations(id);
-            }
+            boolean acknowledgeUnknown = request != null && request.acknowledgeUnknownOperations();
             String input=request==null || request.input()==null || request.input().isBlank()?"继续原任务。先核对中断前的文件和进程状态，再推进未完成部分。":request.input().trim();
             if(input.length()>20_000){throw bad("补充指令过长");}
             Mode mode=request==null || request.mode()==null?run.mode():request.mode();
             if(mode==Mode.EXECUTE && run.runner()==Runner.LOCAL && !props.isAllowLocalExecution()){throw bad("本机执行未启用");}
             if(mode==Mode.PLAN && mode!=run.mode() && !files.diff(id).changes().isEmpty()){throw bad("当前有待审阅的修改，请先应用或继续修改，再开始只读规划");}
             if(!admission.tryAcquire()){throw new DomainException(DomainException.ErrorKind.TOO_MANY_REQUESTS,"编程任务等待队列已满");}
-            try{authorize.run();store.input(id,input,source,requestKey,run.attempt()+1,mode.name());if(request!=null && request.autoReview()!=null){store.reviewPolicy(id,request.autoReview());}if(mode!=run.mode()){store.mode(id,mode);store.event(id,"plan.approved",Map.of("from",run.mode(),"mode",mode,"actor",owner));}store.nextAttempt(id);store.phase(id,"QUEUED",null);Run next=require(owner,id);launch(next,null);return next;}catch(RuntimeException e){admission.release();throw e;}
+            try {
+                authorize.run();
+                store.queueResume(run, input, source, requestKey, mode,
+                        request == null ? null : request.autoReview(), acknowledgeUnknown);
+                Run next = require(owner, id);
+                launch(next, null);
+                return next;
+            } catch (RuntimeException e) {
+                admission.release();
+                throw e;
+            }
         }
     }
     public Run steer(String owner,String id,String input){
@@ -334,11 +341,19 @@ public class CodingService {
             store.phase(run.id(),"RUNNING",null);store.checkpoint(run.id(),messages,0);
             CodingBudget budget=exec.budget;
             ModelLoop.Hooks hooks=new ModelLoop.Hooks(){
+                private cc.ginpika.rukksh.ai.memory.MemorySnapshot memory;
                 @Override public void beforeRound(int round,ObjectNode request){
-                    if(codingMemory!=null) codingMemory.refresh(run,repo,messages,round);
                     check(exec);if(!store.pendingInputs(run.id()).isEmpty()){output.discardAnswerParts();}applyInputs(run,messages,round);
-                    context.compact(run,request,contextWindow,target);ModelLoop.ensureReasoning(messages);store.checkpoint(run.id(),messages,round);store.event(run.id(),"round.started",Map.of("round",round));
+                    store.event(run.id(),"round.started",Map.of("round",round));
                     budget.beforeRound();
+                }
+                @Override public void beforeAttempt(int round, int retry, ObjectNode request) {
+                    Runnable refreshMemory = codingMemory == null ? null
+                            : () -> memory = codingMemory.refresh(run, repo, messages, round, memory);
+                    if (refreshMemory != null) { refreshMemory.run(); }
+                    context.compact(run, request, contextWindow, target, refreshMemory);
+                    ModelLoop.ensureReasoning(messages);
+                    store.checkpoint(run.id(), messages, round);
                 }
                 @Override public OpenAiChatClient.DeltaListener deltas(int round){return (reasoning,text)->{check(exec);stream.delta(round,reasoning,text);};}
                 @Override public int maxRequestRetries(){return props.getMaxModelRetries();}

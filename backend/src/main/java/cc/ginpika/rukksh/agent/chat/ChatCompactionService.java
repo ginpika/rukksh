@@ -45,6 +45,8 @@ public class ChatCompactionService {
 
     public record Checkpoint(long cutoffMessageId, String summary, int compactedCount, long updatedAt) {}
 
+    private record CompactionScope(long revision, long boundary, Long sceneId, Long sceneUpdatedAt, String stage) {}
+
     private final JdbcTemplate jdbc;
     private final ObjectMapper om;
     private final HubSessionStore sessions;
@@ -93,19 +95,23 @@ public class ChatCompactionService {
         if (sessionId == null || sessionId.isBlank()) {
             return null;
         }
-        List<String> rows = (sceneId != null && sceneId > 0)
-                ? jdbc.query("SELECT stage FROM chat_scene WHERE id = ? AND session_id = ?",
-                        (rs, n) -> rs.getString(1), sceneId, sessionId)
-                : jdbc.query("SELECT context_stage FROM hub_session WHERE id = ?",
-                        (rs, n) -> rs.getString(1), sessionId);
-        if (rows.isEmpty() || rows.getFirst() == null || rows.getFirst().isBlank()) {
-            return null;
+        if (sceneId != null && sceneId > 0) {
+            return jdbc.query("SELECT stage FROM chat_scene WHERE id = ? AND session_id = ?",
+                    rs -> rs.next() ? checkpoint(rs.getString(1), 0) : null, sceneId, sessionId);
         }
-        return parse(rows.getFirst());
+        return jdbc.query("""
+                SELECT context_stage, COALESCE(context_segment_message_id, 0)
+                FROM hub_session WHERE id = ?
+                """, rs -> rs.next() ? checkpoint(rs.getString(1), rs.getLong(2)) : null, sessionId);
+    }
+
+    private Checkpoint checkpoint(String stage, long boundary) {
+        Checkpoint checkpoint = stage == null || stage.isBlank() ? null : parse(stage);
+        return checkpoint != null && checkpoint.cutoffMessageId() > boundary ? checkpoint : null;
     }
 
     /** 将压缩检查点转成 {@link ContextPlan.Stage}，供统一上下文装配按单调水位跳过 cutoff 及之前的所有旧历史（含 scene_summary 与子代理报告）。 */
-    public ContextPlan.Stage toPlanStage(String sessionId, Long sceneId, long currentTurnId, Set<Long> visible) {
+    public ContextPlan.Stage toPlanStage(String sessionId, Long sceneId, long currentTurnId) {
         Checkpoint cp = load(sessionId, sceneId);
         if (cp == null || cp.cutoffMessageId() <= 0 || cp.summary().isBlank()) {
             return null;
@@ -126,20 +132,21 @@ public class ChatCompactionService {
      * <p>三段式无锁设计：短读收集待压缩消息 → 事务外调用 LLM 生成摘要 → 短写落库检查点。
      */
     public Checkpoint compact(String sessionId, int keepTurns) {
+        CompactionScope scope = captureScope(sessionId);
         HubSessionStore.HubRow row = sessions.findById(sessionId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + sessionId));
         if (!"ai".equals(row.mode())) {
             throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "仅单聊会话支持结构化压缩");
         }
-        Long sceneId = scenes == null ? null : scenes.activeSceneId(sessionId);
-        Checkpoint existing = load(sessionId, sceneId);
+        if (scope == null) { return null; }
+        Long sceneId = scope.sceneId();
+        Checkpoint existing = checkpoint(scope.stage(), sceneId == null ? scope.boundary() : 0);
         long prevCutoff = existing == null ? 0L : existing.cutoffMessageId();
 
         String agentId = ChatSessionService.ownerOf(row.agentId());
         Set<Long> visible = null;
         if (sources != null) {
-            long boundary = scenes == null ? 0L : scenes.segmentBoundary(sessionId);
-            visible = sources.segmentMessageIds(sessionId, agentId, row.projectId(), sceneId, boundary);
+            visible = sources.segmentMessageIds(sessionId, agentId, row.projectId(), sceneId, scope.boundary());
         }
         Set<Long> visibleFinal = visible;
 
@@ -147,6 +154,7 @@ public class ChatCompactionService {
                 .filter(t -> t.triggerMessageId() != null && t.replyMessageId() != null)
                 .filter(t -> sceneId == null ? t.sceneId() == null : sceneId.equals(t.sceneId()))
                 .filter(t -> t.triggerMessageId() > prevCutoff && t.replyMessageId() > prevCutoff)
+                .filter(t -> sceneId != null || t.triggerMessageId() > scope.boundary())
                 .filter(t -> visibleFinal == null
                         || (visibleFinal.contains(t.triggerMessageId()) && visibleFinal.contains(t.replyMessageId())))
                 .toList();
@@ -166,19 +174,23 @@ public class ChatCompactionService {
             compactTurnMessageIds.add(t.triggerMessageId());
             compactTurnMessageIds.add(t.replyMessageId());
         }
-        long firstTriggerId = toCompact.getFirst().triggerMessageId();
-
-        List<ChatMessageStore.MessageRow> allMsgs = messages.listBySessionAfter(sessionId, prevCutoff);
+        long after = sceneId == null ? Math.max(prevCutoff, scope.boundary()) : prevCutoff;
+        List<ChatMessageStore.MessageRow> allMsgs = messages.listBySessionAfter(sessionId, after);
+        Set<String> compactTurnKeys = new java.util.HashSet<>();
         List<JsonNode> oldNodes = new ArrayList<>();
         for (ChatMessageStore.MessageRow m : allMsgs) {
             if (m.id() <= prevCutoff) continue;
             if (m.id() > newCutoff) break;
             if (visibleFinal != null && !visibleFinal.contains(m.id())) continue;
-            // Context Engine v3：把 cutoff 之前的普通 Turn、steer、scene_summary、子代理报告全部纳入压缩，彻底消灭压缩幽灵！
-            boolean inSceneTurn = compactTurnMessageIds.contains(m.id())
-                    || (sceneId == null && (ChatMessageStore.KIND_STEER.equals(m.kind())
-                        || ChatMessageStore.KIND_STEER_REPLY.equals(m.kind())
-                        || "scene_summary".equals(m.kind())
+            boolean inTurn = compactTurnMessageIds.contains(m.id());
+            if (inTurn && "user".equals(m.role()) && m.meta() != null
+                    && m.meta().startsWith(ChatMessageStore.STEER_TURN_PREFIX)) {
+                compactTurnKeys.add(m.meta());
+            }
+            boolean interjection = (ChatMessageStore.KIND_STEER.equals(m.kind())
+                    || ChatMessageStore.KIND_STEER_REPLY.equals(m.kind())) && compactTurnKeys.contains(m.meta());
+            boolean inSceneTurn = inTurn || interjection
+                    || (sceneId == null && ("scene_summary".equals(m.kind())
                         || ChatMessageStore.KIND_SUBAGENT.equals(m.kind())
                         || ChatMessageStore.KIND_SUBAGENT_BATCH.equals(m.kind())));
             if (!inSceneTurn) continue;
@@ -192,9 +204,8 @@ public class ChatCompactionService {
                     .put("content", content);
             oldNodes.add(node);
         }
-        if (oldNodes.isEmpty()) {
-            return existing;
-        }
+        if (!scope.equals(captureScope(sessionId))) { return null; }
+        if (oldNodes.isEmpty()) { return existing; }
         String effectiveModelId = resolveModelId(row);
         var resolved = SettingsService.ResolvedModel.resolve(settings, effectiveModelId);
         String summary = compactor.compact(resolved.target(), oldNodes,
@@ -202,15 +213,9 @@ public class ChatCompactionService {
         if (summary.isBlank()) {
             return existing;
         }
-        // 落库前校验并发期间是否已被回退或已有更新检查点推进，避免陈旧压缩覆盖最新状态
-        Checkpoint latest = load(sessionId, sceneId);
-        long latestCutoff = latest == null ? 0L : latest.cutoffMessageId();
-        if (latestCutoff > prevCutoff) {
-            return latest;
-        }
         int totalCompacted = (existing == null ? 0 : existing.compactedCount()) + oldNodes.size();
         Checkpoint next = new Checkpoint(newCutoff, summary, totalCompacted, System.currentTimeMillis());
-        save(sessionId, sceneId, next);
+        if (!save(sessionId, scope, next)) { return null; }
         log.info("[ctx] compacted session={} scene={} cutoff={} compacted={} summaryChars={}",
                 sessionId, sceneId == null ? 0 : sceneId, newCutoff, totalCompacted, summary.length());
         return next;
@@ -310,16 +315,40 @@ public class ChatCompactionService {
         }
     }
 
-    private void save(String sessionId, Long sceneId, Checkpoint checkpoint) {
+    private CompactionScope captureScope(String sessionId) {
+        return jdbc.query("""
+                SELECT COALESCE(h.context_scope_revision, 0), COALESCE(h.context_segment_message_id, 0),
+                       s.id, s.updated_at, CASE WHEN s.id IS NULL THEN h.context_stage ELSE s.stage END
+                FROM hub_session h LEFT JOIN chat_scene s ON s.id = h.active_scene_id
+                    AND s.session_id = h.id AND s.status = 'active'
+                WHERE h.id = ?
+                """, rs -> {
+                    if (!rs.next()) { return null; }
+                    long scene = rs.getLong(3);
+                    return new CompactionScope(rs.getLong(1), rs.getLong(2),
+                            scene == 0 ? null : scene, scene == 0 ? null : rs.getLong(4), rs.getString(5));
+                }, sessionId);
+    }
+
+    private boolean save(String sessionId, CompactionScope scope, Checkpoint checkpoint) {
         try {
             String json = om.writeValueAsString(checkpoint);
-            if (sceneId != null && sceneId > 0) {
-                jdbc.update("UPDATE chat_scene SET stage = ?, updated_at = ? WHERE id = ? AND session_id = ?",
-                        json, checkpoint.updatedAt(), sceneId, sessionId);
-            } else {
-                jdbc.update("UPDATE hub_session SET context_stage = ?, updated_at = ? WHERE id = ?",
-                        json, checkpoint.updatedAt(), sessionId);
+            if (scope.sceneId() != null) {
+                return jdbc.update("""
+                        UPDATE chat_scene SET stage = ?, updated_at = ?
+                        WHERE id = ? AND session_id = ? AND status = 'active' AND updated_at IS ? AND stage IS ?
+                        AND EXISTS (SELECT 1 FROM hub_session h
+                            WHERE h.id = chat_scene.session_id AND h.active_scene_id = chat_scene.id
+                            AND COALESCE(h.context_scope_revision, 0) = ?
+                            AND COALESCE(h.context_segment_message_id, 0) = ?)
+                        """, json, checkpoint.updatedAt(), scope.sceneId(), sessionId, scope.sceneUpdatedAt(),
+                        scope.stage(), scope.revision(), scope.boundary()) == 1;
             }
+            return jdbc.update("""
+                    UPDATE hub_session SET context_stage = ?, updated_at = ?
+                    WHERE id = ? AND active_scene_id IS NULL AND COALESCE(context_scope_revision, 0) = ?
+                    AND COALESCE(context_segment_message_id, 0) = ? AND context_stage IS ?
+                    """, json, checkpoint.updatedAt(), sessionId, scope.revision(), scope.boundary(), scope.stage()) == 1;
         } catch (Exception e) {
             throw new IllegalStateException("保存结构化压缩快照失败", e);
         }

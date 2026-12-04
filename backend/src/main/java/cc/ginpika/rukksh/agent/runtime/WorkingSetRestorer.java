@@ -48,7 +48,11 @@ public class WorkingSetRestorer {
         List<Long> restorable = tasks.idsWithCheckpoint(TaskStore.ST_INTERRUPTED);
         int restored = 0;
         for (Long taskId : restorable) {
-            restored += restore(taskId);
+            try {
+                restored += restore(taskId);
+            } catch (RuntimeException e) {
+                log.warn("启动恢复：任务 {} 的工作状态还原失败，已保留原检查点", taskId, e);
+            }
         }
         if (restored > 0) {
             log.info("启动恢复：{} 条中断任务的工作状态已还原到工作集", restored);
@@ -58,10 +62,11 @@ public class WorkingSetRestorer {
 
     /**
      * 还原单个任务的工作状态（启动自动恢复与人工恢复共用）。
+     * 同一进程内串行查重与写入，避免并发人工恢复产生重复工作项。
      *
      * @return 还原出的工作项数；无检查点 / 已还原过 / 检查点为空则 0
      */
-    public int restore(long taskId) {
+    public synchronized int restore(long taskId) {
         if (works.existsByTaskAndTitle(taskId, RESTORE_TITLE)) {
             return 0;
         }

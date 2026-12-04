@@ -250,9 +250,10 @@ public class AgentRuntime {
                 }
             }
             @Override public void beforeRound(int round, ObjectNode body) {
-                // Round 0 刚建完快照，绝不在 Round 0 原地改写；仅在后续工具轮复核撤回/变更。
-                if (round > 0 && liveMemory != null) { liveMemory.refresh((ArrayNode) body.get("messages")); }
                 if (spec.listener() != null) { spec.listener().round(round); }
+            }
+            @Override public void beforeAttempt(int round, int retry, ObjectNode body) {
+                if (liveMemory != null) { liveMemory.refresh((ArrayNode) body.get("messages")); }
             }
             @Override public OpenAiChatClient.DeltaListener deltas(int round) {
                 return spec.listener() == null ? null : spec.listener().deltaListener(round);

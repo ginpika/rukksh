@@ -27,9 +27,15 @@ import java.util.List;
  */
 public interface ContextProvider {
 
+    record Suffix(String text, cc.ginpika.rukksh.ai.memory.MemorySnapshot memory) {}
+
     /** 追在 system 基底之后的尾段；返回空串表示本源不追加（默认不追加） */
     default String systemSuffix(ContextRequest req) {
         return "";
+    }
+
+    default Suffix renderSuffix(ContextRequest req) {
+        return new Suffix(systemSuffix(req), null);
     }
 
     /**

@@ -313,6 +313,9 @@ final class ChatSteering implements ModelLoop.Steering {
                     if (message == initialUserMessage) { initialUserIndex = messages.size(); }
                     var copy = messages.addObject().put("role", role);
                     copy.set("content", content.deepCopy());
+                    if (message.has(MemoryLiveContext.SLOT)) {
+                        copy.set(MemoryLiveContext.SLOT, message.get(MemoryLiveContext.SLOT));
+                    }
                     if (message == initialUserMessage && !supplementGuidanceInstalled) {
                         setPrimaryText(copy, INITIAL_PREFIX + initialInput);
                     }

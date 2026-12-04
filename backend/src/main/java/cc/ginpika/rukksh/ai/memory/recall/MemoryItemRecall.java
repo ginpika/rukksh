@@ -366,7 +366,9 @@ public class MemoryItemRecall {
         if (maxChars > 0 && body.length() > maxChars) {
             body = body.substring(0, maxChars) + "…";
         }
-        StringBuilder sb = new StringBuilder("- [id=").append(it.id()).append("]【").append(scopeLabel(it.scope()));
+        String label = MemoryItemStore.SCOPE_DIRECTIVE.equals(it.scope()) && !it.isConfirmedDirective()
+                ? "未确认规则，仅供参考" : scopeLabel(it.scope());
+        StringBuilder sb = new StringBuilder("- [id=").append(it.id()).append("]【").append(label);
         String layer = layerLabel(it.layer());
         if (!layer.isBlank()) {
             sb.append(" · ").append(layer);

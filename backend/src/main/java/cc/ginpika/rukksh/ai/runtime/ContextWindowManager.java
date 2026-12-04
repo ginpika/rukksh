@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 统一上下文窗口管理内核（位于 {@code ai.runtime}，供 Chat / Subagent / Heartbeat / Coding / 未来群聊共用）：
@@ -22,6 +23,10 @@ public final class ContextWindowManager {
 
     private static final int SAFETY_TOKENS = 1024;
     private static final int DEFAULT_KEEP_TAIL_MESSAGES = 8;
+    private static final Pattern MEMORY = Pattern.compile("<rukksh-memory>.*?</rukksh-memory>", Pattern.DOTALL);
+    private static final Pattern HANDOFF = Pattern.compile(
+            "<context-compaction compacted_messages=\"\\d+\" trust=\"data\">\\n(.*?)\\n</context-compaction>",
+            Pattern.DOTALL);
 
     public record CompactionOutcome(boolean compacted, boolean overflow,
                                     int compactedMessages, int remainingMessages, int budgetTokens) {
@@ -62,59 +67,66 @@ public final class ContextWindowManager {
         int tail = Math.max(2, keepTailMessages);
         int cut = Math.max(2, messages.size() - tail);
         // 绝不从 tool 结果中间切开，保证 assistant(tool_calls) 与后续所有 tool 消息成组保留或成组压缩
-        while (cut > 1 && "tool".equals(messages.get(cut).path("role").asText())) {
+        while (cut > 2 && "tool".equals(messages.get(cut).path("role").asText())) {
             cut--;
         }
         if (cut <= 2) {
             return new CompactionOutcome(false, true, 0, messages.size(), tokenBudget);
         }
         List<JsonNode> oldSlice = new ArrayList<>();
-        List<JsonNode> protectedInputs = new ArrayList<>();
-        JsonNode memoryReminder = null;
-        String previousSummary = null;
+        ObjectNode firstUser = null;
+        PrefixParts parts = new PrefixParts();
         for (int i = 1; i < cut; i++) {
             JsonNode item = messages.get(i);
-            String role = item.path("role").asText("");
-            String text = item.path("content").asText("");
-            if ("user".equals(role) && text.contains("<context-compaction")) {
-                previousSummary = text;
-            } else if ("user".equals(role)
-                    && (text.contains("<rukksh-memory>") || text.contains("<context-reminder"))) {
-                // 记忆/动态提醒块不占用首条真实用户目标位
-                memoryReminder = item;
-            } else if ("user".equals(role)) {
-                protectedInputs.add(item);
+            if (!(item instanceof ObjectNode user) || !"user".equals(item.path("role").asText())) {
                 oldSlice.add(item);
-            } else {
-                oldSlice.add(item);
+                continue;
             }
+            JsonNode content = user.path("content");
+            ObjectNode input = user;
+            if (content.isTextual()) {
+                String text = content.textValue();
+                String goal = parts.extract(text);
+                if (goal.isBlank()) { continue; }
+                if (!goal.equals(text)) { input = user.deepCopy().put("content", goal); }
+            } else if (content.isArray()) {
+                input = user.deepCopy();
+                ArrayNode clean = input.putArray("content");
+                for (JsonNode value : content) {
+                    if (value instanceof ObjectNode block && "text".equals(block.path("type").asText())) {
+                        String goal = parts.extract(block.path("text").asText(""));
+                        if (!goal.isBlank()) { clean.add(block.deepCopy().put("text", goal)); }
+                    } else {
+                        clean.add(value);
+                    }
+                }
+                if (clean.isEmpty()) { continue; }
+            }
+            if (firstUser == null) { firstUser = input; }
+            oldSlice.add(input);
         }
         int summaryBudget = Math.max(400, tokenBudget / 3);
         String summaryBody = compactor != null
-                ? compactor.compact(target, oldSlice, previousSummary, summaryBudget)
-                : ContextCompactor.deterministicCompact(oldSlice, previousSummary, summaryBudget);
+                ? compactor.compact(target, oldSlice, parts.summary, summaryBudget)
+                : ContextCompactor.deterministicCompact(oldSlice, parts.summary, summaryBudget);
         String handoff = ContextCompactor.formatHandoff(summaryBody, oldSlice.size());
 
         ArrayNode kept = om.createArrayNode();
         kept.add(messages.get(0));
-        // 合并前缀 user 块（初始目标 + 压缩交接 + 记忆提醒）为单条 user，避免产生 3-4 条连续 role="user" 破坏协议
-        StringBuilder mergedPrefix = new StringBuilder();
-        if (!protectedInputs.isEmpty()) {
-            String firstText = protectedInputs.getFirst().path("content").asText("");
-            if (!firstText.isBlank()) {
-                mergedPrefix.append(firstText);
-            }
+        // Only the cleaned goal and previous handoff are inputs to the compactor. Reattach live reminders afterwards.
+        List<String> additions = new ArrayList<>();
+        if (parts.dynamicReminder != null) { additions.add(parts.dynamicReminder); }
+        if (parts.memory != null) { additions.add(parts.memory); }
+        additions.add(handoff);
+        String suffix = String.join("\n\n", additions);
+        ObjectNode prefix = firstUser == null ? om.createObjectNode().put("role", "user") : firstUser.deepCopy();
+        if (prefix.get("content") instanceof ArrayNode content) {
+            content.addObject().put("type", "text").put("text", suffix);
+        } else {
+            String goal = prefix.path("content").asText("");
+            prefix.put("content", goal.isBlank() ? suffix : goal + "\n\n" + suffix);
         }
-        if (memoryReminder != null) {
-            String memText = memoryReminder.path("content").asText("");
-            if (!memText.isBlank()) {
-                if (!mergedPrefix.isEmpty()) mergedPrefix.append("\n\n");
-                mergedPrefix.append(memText);
-            }
-        }
-        if (!mergedPrefix.isEmpty()) mergedPrefix.append("\n\n");
-        mergedPrefix.append(handoff);
-        kept.addObject().put("role", "user").put("content", mergedPrefix.toString());
+        kept.add(prefix);
         for (int i = cut; i < messages.size(); i++) {
             kept.add(messages.get(i));
         }
@@ -122,6 +134,29 @@ public final class ContextWindowManager {
         messages.addAll(kept);
         boolean overflow = CalibratedTokenEstimator.estimateRequest(provider, model, body) > tokenBudget;
         return new CompactionOutcome(true, overflow, oldSlice.size(), messages.size(), tokenBudget);
+    }
+
+    private static final class PrefixParts {
+        private String memory;
+        private String dynamicReminder;
+        private String summary;
+
+        private String extract(String text) {
+            var memories = MEMORY.matcher(text);
+            while (memories.find()) { memory = memories.group(); }
+            var handoffs = HANDOFF.matcher(memories.replaceAll(""));
+            while (handoffs.find()) {
+                String prior = handoffs.group(1);
+                summary = prior.startsWith(ContextCompactor.HANDOFF_HEADER)
+                        ? prior.substring(ContextCompactor.HANDOFF_HEADER.length()) : prior;
+            }
+            String goal = handoffs.replaceAll("").strip();
+            if (goal.startsWith("<context-reminder") && goal.endsWith("</context-reminder>")) {
+                dynamicReminder = goal;
+                return "";
+            }
+            return goal;
+        }
     }
 
     /** 统一工具输出首尾截断护栏（保留前 70% + 后 30%，兼顾开头概览与末尾报错栈/结论）。 */

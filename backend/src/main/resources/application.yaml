@@ -15,7 +15,14 @@ spring:
     driver-class-name: org.sqlite.JDBC
     hikari:
       maximum-pool-size: 4
-      connection-init-sql: PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=15000; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;
+      # 由 SQLite 驱动在创建每条池连接时应用，部署设置的只读连接仍使用上面的 URL。
+      data-source-properties:
+        "[journal_mode]": "WAL"
+        "[synchronous]": "NORMAL"
+        "[busy_timeout]": "15000"
+        "[foreign_keys]": "true"
+        "[temp_store]": "MEMORY"
+        "[cache_size]": "-32000"
   sql:
     init:
       mode: always

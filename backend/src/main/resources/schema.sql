@@ -1331,10 +1331,11 @@ CREATE TABLE IF NOT EXISTS collaboration_assignment (
     phase TEXT NOT NULL, decision TEXT NOT NULL,
     PRIMARY KEY(session_id,todo_id)
 );
--- Preserve an in-flight single assignment when upgrading.
+-- Preserve in-flight assignments whose legacy TODO still exists.
 INSERT OR IGNORE INTO collaboration_assignment(session_id,todo_id,version,executor_id,reviewer_id,phase,decision)
-SELECT session_id,todo_id,version,executor_id,reviewer_id,phase,COALESCE(decision,'') FROM collaboration_plan
-WHERE phase IN ('executing','checking') AND todo_id IS NOT NULL AND executor_id IS NOT NULL AND reviewer_id IS NOT NULL;
+SELECT c.session_id,c.todo_id,c.version,c.executor_id,c.reviewer_id,c.phase,COALESCE(c.decision,'')
+FROM collaboration_plan c JOIN roundtable_todo t ON t.id=c.todo_id
+WHERE c.phase IN ('executing','checking') AND c.executor_id IS NOT NULL AND c.reviewer_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS collaboration_scope (
     session_id TEXT PRIMARY KEY REFERENCES hub_session(id) ON DELETE CASCADE,
     deliverables TEXT NOT NULL, exclusions TEXT NOT NULL, baseline TEXT NOT NULL, roadmap TEXT NOT NULL DEFAULT ''
@@ -1382,8 +1383,9 @@ SELECT s.project_id,'delivery-'||s.id||'-'||c.version,1,'delivery','交付 · '|
  ||char(10)||char(10)||'## 后续建议（尚未执行）'||char(10)||COALESCE(sc.roadmap,'历史记录未填写')
  ||char(10)||char(10)||'## 工作结果'||char(10)||COALESCE((SELECT group_concat(t.title||' ['||t.status||'] '||COALESCE(t.result,'未记录结果'),char(10)||char(10)) FROM roundtable_todo t WHERE t.session_id=s.id),'未记录工作结果'),
  s.id,s.title,c.coordinator_id,s.updated_at
-FROM collaboration_plan c JOIN hub_session s ON s.id=c.session_id LEFT JOIN collaboration_scope sc ON sc.session_id=c.session_id
-WHERE s.project_id IS NOT NULL AND c.phase='completed' AND c.evidence IS NOT NULL;
+FROM collaboration_plan c JOIN hub_session s ON s.id=c.session_id JOIN project p ON p.id=s.project_id
+LEFT JOIN collaboration_scope sc ON sc.session_id=c.session_id
+WHERE c.phase='completed' AND c.evidence IS NOT NULL;
 CREATE TABLE IF NOT EXISTS economy_report (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL,
     created_at INTEGER NOT NULL, body TEXT NOT NULL

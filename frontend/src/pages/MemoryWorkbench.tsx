@@ -544,8 +544,8 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
           <h2 className="ui-heading text-md">记忆</h2>
           <p className="mt-1 max-w-[820px] text-xs leading-relaxed text-muted">
             按<b>语义域</b>（用户画像 / 项目 / Agent 私有 / 任务情景）分组，按<b>流转层</b>
-            （L1 共享 · L2 私有 · L3 任务 · L4 发布）标注。画像类信息须经「候选 → 审批」才成为正式画像；
-            创作类项目的记忆永不升级为现实画像。
+            （L1 共享 · L2 私有 · L3 任务 · L4 发布）标注。个人模式自动学习的偏好供回答参考，有效期最多 30 天。
+            全局规则由你手动创建，也可以从候选中批准。
           </p>
         </div>}
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -783,9 +783,10 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                   type="button"
                   className="ui-btn ui-btn--sm ui-btn--primary"
                   disabled={busy}
-                  onClick={() => void run(() => approveCandidate(c.id), '已批准为正式画像')}
+                  onClick={() => void run(() => approveCandidate(c.id),
+                    c.scope === 'directive' ? '全局规则已生效' : '已批准为正式画像')}
                 >
-                  批准
+                  {c.scope === 'directive' ? '批准为全局规则' : '批准'}
                 </button>
                 <button
                   type="button"

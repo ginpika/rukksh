@@ -1,13 +1,18 @@
 package cc.ginpika.rukksh.web.advice;
 
 import cc.ginpika.rukksh.shared.error.DomainException;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Map;
+import org.apache.catalina.connector.ClientAbortException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
@@ -32,8 +37,18 @@ public class WebExceptionAdvice {
         return ResponseEntity.status(error.getStatusCode()).body(Map.of("message", message));
     }
 
+    @ExceptionHandler({ClientAbortException.class, AsyncRequestNotUsableException.class})
+    public void handleUnavailableResponse(IOException error) {
+        log.debug("客户端响应连接不可写：{}", error.getMessage());
+    }
+
     @ExceptionHandler(IOException.class)
-    public void handleDisconnectedStream(IOException error) {
-        log.debug("流式连接已断开，按客户端关闭收尾：{}", error.getMessage());
+    public ResponseEntity<Map<String, String>> handleIo(IOException error, HttpServletResponse response) {
+        log.error("处理 HTTP 请求时发生 I/O 错误", error);
+        if (response.isCommitted()) {
+            return null;
+        }
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .contentType(MediaType.APPLICATION_JSON).body(Map.of("message", "请求处理失败"));
     }
 }

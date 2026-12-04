@@ -51,11 +51,6 @@ public class MemorySnapshotBuilder {
         this.props = props;
     }
 
-    /** 当前记忆变更水位（只读轻量标量查询，供长循环判断记忆是否发生过修订或撤销） */
-    public long currentWatermark() {
-        return safeWatermark();
-    }
-
     /**
      * 构建本轮快照。
      *
@@ -158,7 +153,7 @@ public class MemorySnapshotBuilder {
         int userProfileSpent = 0;
         var ordered = new ArrayList<>(hits);
         ordered.sort(java.util.Comparator.comparingInt((MemoryItemRecall.Hit h) ->
-                        "directive".equals(h.item().scope()) ? 0
+                        h.item().isConfirmedDirective() ? 0
                                 : h.item().pinned() ? 1
                                 : "USER".equals(h.item().owner()) ? 2
                                 : MemoryVocabulary.SCOPE_OPEN_ISSUE.equals(h.item().scope()) ? 3 : 4)
@@ -173,7 +168,7 @@ public class MemorySnapshotBuilder {
                     continue;
                 }
                 boolean isOrdinaryProfile = MemoryVocabulary.OWNER_USER.equals(it.owner())
-                        && !"directive".equals(it.scope()) && !it.pinned();
+                        && !it.isConfirmedDirective() && !it.pinned();
                 if (isOrdinaryProfile && userProfileSpent + tokens > userProfileBudget) {
                     dropped++;
                     continue;

@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.group;
 
+import cc.ginpika.rukksh.agent.chat.store.LegacySessionCleanup;
 import cc.ginpika.rukksh.agent.member.SessionMemberLookup;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -138,7 +139,15 @@ public class GroupSessionStore implements SessionMemberLookup {
 
     @Transactional
     public boolean delete(String id) {
+        boolean isGroup = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM hub_session WHERE id = ? AND mode IN (?, ?))",
+                Boolean.class, id, MODE, LEGACY_MODE));
+        if (!isGroup) {
+            return false;
+        }
+        jdbc.update("DELETE FROM chat_turn WHERE session_id = ?", id);
         jdbc.update("DELETE FROM chat_message WHERE session_id = ?", id);
+        LegacySessionCleanup.deleteForSession(jdbc, id);
         return jdbc.update("DELETE FROM hub_session WHERE id = ? AND mode IN (?, ?)",
                 id, MODE, LEGACY_MODE) > 0;
     }

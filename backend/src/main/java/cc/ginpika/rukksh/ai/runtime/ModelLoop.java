@@ -31,6 +31,8 @@ public class ModelLoop {
 
     public interface Hooks {
         default void beforeRound(int round, ObjectNode body) {}
+        /** Refresh mutable inputs before preparing the outbound body, including after a retry delay. */
+        default void beforeAttempt(int round, int retry, ObjectNode body) {}
         default OpenAiChatClient.DeltaListener deltas(int round) { return null; }
         default void response(int round, ObjectNode body, OpenAiChatClient.RawResult raw, boolean tools) {}
         /** Caller-controlled recovery before any assistant tool calls are accepted or executed. */
@@ -234,11 +236,23 @@ public class ModelLoop {
         if (steering != null) { steering.requestStarted(control); }
         try {
             try {
-                checkCancelled(parentControl);
-                if (steering != null && control.cancelled()) { return null; }
-                prepared = spec.preparation() == null ? new PreparedRequest(spec.body(), null)
-                        : spec.preparation().prepare(round, spec.body());
-                raw = request(spec, prepared, hooks, round, control);
+                int maximum = Math.clamp(hooks.maxRequestRetries(), 0, 10);
+                for (int retry = 0; ; retry++) {
+                    checkCancelled(parentControl);
+                    if (steering != null && control.cancelled()) { return null; }
+                    prepared = null;
+                    hooks.beforeAttempt(round, retry, spec.body());
+                    prepared = spec.preparation() == null ? new PreparedRequest(spec.body(), null)
+                            : spec.preparation().prepare(round, spec.body());
+                    try {
+                        raw = request(spec, prepared, hooks, round, retry, control);
+                        break;
+                    } catch (OpenAiChatClient.ChatFailure failure) {
+                        checkCancelled(control);
+                        if (retry >= maximum || !failure.retryable()) { throw failure; }
+                        waitForRetry(hooks, round, retry + 1, maximum, failure, control);
+                    }
+                }
             } finally {
                 if (steering != null) {
                     steering.requestFinished(control);
@@ -268,35 +282,38 @@ public class ModelLoop {
         return body.path("tools").isArray() && !body.path("tools").isEmpty();
     }
 
-    private OpenAiChatClient.RawResult request(Spec spec,PreparedRequest prepared,Hooks hooks,int round,
-                                               OpenAiChatClient.CallControl control){
-        int maximum=Math.max(0,Math.min(10,hooks.maxRequestRetries()));
-        for(int retry=0;;retry++){
+    private OpenAiChatClient.RawResult request(Spec spec, PreparedRequest prepared, Hooks hooks, int round,
+                                               int retry, OpenAiChatClient.CallControl control) {
+        checkCancelled(control);
+        var listener = prepared.beforeAttempt() == null ? null : prepared.beforeAttempt().apply(retry);
+        var deltas = hooks.deltas(round);
+        if (listener != null) {
+            return client.chatRaw(spec.target(), prepared.body(), deltas, spec.source(), control, listener);
+        }
+        return control == null ? client.chatRaw(spec.target(), prepared.body(), deltas, spec.source())
+                : client.chatRaw(spec.target(), prepared.body(), deltas, spec.source(), control);
+    }
+
+    private static void waitForRetry(Hooks hooks, int round, int retry, int maximum,
+                                     OpenAiChatClient.ChatFailure failure, OpenAiChatClient.CallControl control) {
+        Long retryAfter = failure.retryAfterMillis();
+        long jittered = retryAfter != null ? retryAfter
+                : Math.round(hooks.retryDelayMillis(retry)
+                        * (0.75 + java.util.concurrent.ThreadLocalRandom.current().nextDouble(0.5)));
+        long delay = Math.clamp(jittered, 0L, 30_000L);
+        hooks.retrying(round, retry, maximum, delay, failure);
+        for (long remaining = delay; remaining > 0; ) {
             checkCancelled(control);
+            long step = Math.min(100L, remaining);
             try {
-                var listener = prepared.beforeAttempt() == null ? null : prepared.beforeAttempt().apply(retry);
-                var deltas = hooks.deltas(round);
-                if (listener != null) {
-                    return client.chatRaw(spec.target(), prepared.body(), deltas, spec.source(), control, listener);
-                }
-                return control == null ? client.chatRaw(spec.target(), prepared.body(), deltas, spec.source())
-                        : client.chatRaw(spec.target(), prepared.body(), deltas, spec.source(), control);
+                Thread.sleep(step);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new java.util.concurrent.CancellationException("模型重试已停止");
             }
-            catch(RuntimeException error){
-                checkCancelled(control);
-                if(retry>=maximum || !(error instanceof OpenAiChatClient.ChatFailure failure) || !failure.retryable()){throw error;}
-                Long retryAfter = failure.retryAfterMillis();
-                long base = retryAfter != null ? retryAfter : hooks.retryDelayMillis(retry + 1);
-                // 加入 0.75x ~ 1.25x 抖动，避免并发子代理同刻重试雪崩（遵循 Retry-After 时保留服务端下限）
-                long jittered = retryAfter != null
-                        ? base
-                        : Math.round(base * (0.75 + java.util.concurrent.ThreadLocalRandom.current().nextDouble(0.5)));
-                long delay=Math.max(0,Math.min(30_000,jittered));
-                hooks.retrying(round,retry+1,maximum,delay,error);
-                long remaining=delay;
-                while(remaining>0){checkCancelled(control);long step=Math.min(100,remaining);try{Thread.sleep(step);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException("模型重试已停止");}remaining-=step;}
-            }
+            remaining -= step;
         }
     }
+
     private static void checkCancelled(OpenAiChatClient.CallControl control){if(Thread.currentThread().isInterrupted() || control!=null && control.cancelled()){throw new java.util.concurrent.CancellationException("模型请求已停止");}}
 }

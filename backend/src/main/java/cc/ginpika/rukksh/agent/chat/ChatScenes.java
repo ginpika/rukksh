@@ -69,7 +69,7 @@ public class ChatScenes {
         List<SceneRow> rows = jdbc.query(
                 "SELECT " + COLS + " FROM chat_scene WHERE session_id = ? ORDER BY id DESC LIMIT 100",
                 ChatScenes::map, hubId);
-        SceneRow active = rows.stream().filter(row -> "active".equals(row.status())).findFirst().orElse(null);
+        SceneRow active = active(hubId);
         List<SceneRow> resumable = rows.stream().filter(row -> "ended".equals(row.status())).toList();
         return new SceneState(active, resumable);
     }
@@ -108,7 +108,7 @@ public class ChatScenes {
                 "SELECT COALESCE(MAX(id), 0) FROM chat_message WHERE session_id = ?", Long.class, hubId);
         jdbc.update("UPDATE chat_scene SET status = 'ended', updated_at = ? WHERE id = ? AND status = 'active'",
                 now, sceneId);
-        jdbc.update("UPDATE hub_session SET active_scene_id = NULL, context_segment_message_id = ?, "
+        jdbc.update("UPDATE hub_session SET active_scene_id = NULL, context_segment_message_id = ?, context_stage = NULL, "
                 + "updated_at = ? WHERE id = ? AND active_scene_id = ?", boundary, now, hubId, sceneId);
         publish(hubId);
         log.info("[ctx] scene.end session={} scene={} boundary={}", hubId, sceneId, boundary);
@@ -389,7 +389,8 @@ public class ChatScenes {
     /** 会话当前活动任务段；无则 null。 */
     public SceneRow active(String hubId) {
         List<SceneRow> rows = jdbc.query("SELECT " + COLS + " FROM chat_scene WHERE session_id = ? "
-                + "AND status = 'active' ORDER BY id DESC LIMIT 1", ChatScenes::map, hubId);
+                + "AND status = 'active' AND id = (SELECT active_scene_id FROM hub_session WHERE id = ?)",
+                ChatScenes::map, hubId, hubId);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
@@ -431,8 +432,8 @@ public class ChatScenes {
     }
 
     private SceneRow requireActive(String hubId, long sceneId) {
-        SceneRow row = find(hubId, sceneId);
-        if (row == null || !"active".equals(row.status())) {
+        SceneRow row = active(hubId);
+        if (row == null || row.id() != sceneId) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "该任务段不是当前活动任务段");
         }
         return row;

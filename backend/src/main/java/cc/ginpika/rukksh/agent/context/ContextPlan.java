@@ -8,6 +8,7 @@ import cc.ginpika.rukksh.agent.context.ContextFragment.Trust;
 import cc.ginpika.rukksh.ai.core.tool.ToolOutput;
 import cc.ginpika.rukksh.ai.core.tool.subagent.DelegateSubagentTool;
 import cc.ginpika.rukksh.ai.core.tool.subagent.ReadSubagentRunTool;
+import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
 import cc.ginpika.rukksh.stats.TokenUsageService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -212,6 +213,10 @@ public final class ContextPlan {
         Epoch active = epoch;
         int index = 0;
         for (ContextFragment fragment : fragments) {
+            index += fragment.messages().size();
+            if (fragment.messages().size() == 1 && emptyMemorySlot(fragment.messages().getFirst())) {
+                continue;
+            }
             List<Ref> refs = new ArrayList<>(fragment.refs());
             for (JsonNode message : fragment.messages()) {
                 addRefs(refs, extraRefs.get(message));
@@ -223,7 +228,6 @@ public final class ContextPlan {
                 draft.stripHistoricalTools(false);
             }
             drafts.add(draft);
-            index += fragment.messages().size();
         }
         List<JsonNode> messages = new ArrayList<>();
         canonical.path("messages").forEach(messages::add);
@@ -245,6 +249,10 @@ public final class ContextPlan {
                 ContextFragment continuation = stage.continuation();
                 drafts.add(new Draft(continuation.layer(), continuation.source(), continuation.trust(),
                         new ArrayList<>(continuation.refs()), continuation.messages()));
+            }
+            if (emptyMemorySlot(message)) {
+                index++;
+                continue;
             }
             String role = role(message);
             boolean system = "system".equals(role);
@@ -610,9 +618,13 @@ public final class ContextPlan {
     private static JsonNode wireMessage(JsonNode message) {
         JsonNode copy = message.deepCopy();
         if (copy instanceof ObjectNode object) {
-            object.remove("_rukksh_memory");
+            object.remove(List.of(MemoryLiveContext.SNAPSHOT, MemoryLiveContext.SLOT));
         }
         return copy;
+    }
+
+    private static boolean emptyMemorySlot(JsonNode message) {
+        return message.has(MemoryLiveContext.SLOT) && message.path("content").asText().isBlank();
     }
 
     private static long estimateNode(JsonNode node) {

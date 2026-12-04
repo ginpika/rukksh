@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
@@ -31,8 +32,7 @@ import org.springframework.stereotype.Component;
  *
  * <p><b>v5 三条硬规则</b>（对齐 memory-v5 §5.1）：
  * <ul>
- *   <li><b>自动提炼禁写用户画像</b>——画像类 scope 一律只提交到 {@link UserProfileService} 候选，
- *       绝不直接落 {@code owner=USER} 的 active 条目（这正是 v2「画像污染」的根因修复）；</li>
+ *   <li>只有逐条验证过用户原话的草稿才进入画像服务；个人模式可学习有期限的软偏好，指令须由用户批准。</li>
  *   <li><b>归属由信息类型和执行域决定</b>——项目事实留 L3 待确认，方法经验留 L2 私有域（agent_id 空 → 'builtin'），
  *       绝不因「是谁产生的」就升为全局；</li>
  *   <li><b>失败隔离 + 幂等</b>——异步执行、失败只留日志；以 fingerprint 去重，重复不新建。</li>
@@ -64,7 +64,8 @@ public class MemoryExtractor {
             - title 和 body 直接写可独立理解的事实、偏好、决定、方法或待办，明确实际主体。省略助手的自述、推理过程、提炼过程和收录理由；只有这些内容时不产出条目。
             - 可附 relations 数组，每项为 {"subject":"实体名","predicate":"关系","object":"实体名"}；仅表达本条正文明确支持的关系，不能补造推断。
             - 每条格式：{"scope":"profile|directive|project|fact|decision|method|open_issue|episode","title":"不超过12字的标题","body":"一句完整的中文陈述","confidence":0.0~1.0,"valid_until":null,"evidence_quote":"用户原话，不能引用助手"}
-            - scope 判定：偏好 / 身份 / 长期约束→profile；对「以后要不要提起某事」的指令→directive；
+            - scope 判定：稳定偏好或身份→profile；用户明确要求跨会话持续遵守的规则→directive；
+              单次要求、引用他人的命令及角色设定不属于 directive。
               进行中的事 / 主题→project；项目的既定事实→fact；项目已定决策→decision；做法与经验→method；
               待解决事项→open_issue；一次性的时段摘要→episode。
             - 关于「用户本人」的稳定事实与偏好才算 profile/directive；小说人物、剧情设定、虚构选择**绝不是** profile。
@@ -226,15 +227,12 @@ public class MemoryExtractor {
 
     /** Extract → Retrieve Top-K Similar → Decide(ADD / UPDATE / SUPERSEDE / NOOP) */
     private PlannedDraft decideAction(MemoryExec exec, Draft d, MemoryTime.Frame time, String body, ModelTarget target) {
-        // 一次性情景事件默认追加，不主动相互取代
-        if ("episode".equals(d.scope()) || "checkpoint".equals(d.scope())) {
+        // 画像与规则走独立写入契约，不把正式画像/规则交给模型裁决修改。
+        if ("episode".equals(d.scope()) || "checkpoint".equals(d.scope())
+                || MemoryVocabulary.PROFILE_SCOPES.contains(d.scope())) {
             return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
         }
-        boolean isProfile = MemoryVocabulary.PROFILE_SCOPES.contains(d.scope())
-                && !exec.narrative() && exec.identityOrInferred() != MemoryIdentity.PROJECT_PREF;
-        if (isProfile && !props.isPersonalMode()) {
-            return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
-        }
+        MemoryItemStore.Ownership own = ownershipFor(exec, d.scope(), props.isPersonalMode());
         List<MemoryItemStore.ItemRow> candidates = new ArrayList<>();
         java.util.Map<Long, Double> cosines = new java.util.HashMap<>();
         try {
@@ -242,7 +240,7 @@ public class MemoryExtractor {
                 var vec = embeddingClient.embed(body).orElse(null);
                 if (vec != null) {
                     for (var scored : itemVectors.nearestScored(exec, null, embeddingClient.model(), vec, 8, null, null, null)) {
-                        if (compatibleForReconcile(exec, isProfile, d.scope(), scored.item())) {
+                        if (compatibleForReconcile(exec, own, scored.item())) {
                             candidates.add(scored.item());
                             cosines.put(scored.item().id(), scored.cosine());
                         }
@@ -250,14 +248,14 @@ public class MemoryExtractor {
                 }
             }
             for (var kw : items.keywordCandidates(exec, null, body, 8, null, null, null)) {
-                if (compatibleForReconcile(exec, isProfile, d.scope(), kw)
+                if (compatibleForReconcile(exec, own, kw)
                         && candidates.stream().noneMatch(c -> c.id() == kw.id())) {
                     candidates.add(kw);
                 }
             }
             if (d.title() != null && !d.title().isBlank()) {
                 for (var kw : items.keywordCandidates(exec, null, d.title(), 6, null, null, null)) {
-                    if (compatibleForReconcile(exec, isProfile, d.scope(), kw)
+                    if (compatibleForReconcile(exec, own, kw)
                             && candidates.stream().noneMatch(c -> c.id() == kw.id())) {
                         candidates.add(kw);
                     }
@@ -290,20 +288,23 @@ public class MemoryExtractor {
         return reconcileWithLlm(d, time, body, review, target);
     }
 
-    private static boolean compatibleForReconcile(MemoryExec exec, boolean isProfile, String draftScope,
-                                                  MemoryItemStore.ItemRow item) {
-        if (!"active".equals(item.status()) || item.supersededBy() != null) return false;
-        if ("KNOWLEDGE".equals(item.owner())) return false;
-        if (isProfile) {
-            return MemoryVocabulary.OWNER_USER.equals(item.owner())
-                    && MemoryVocabulary.PROFILE_SCOPES.contains(item.scope());
-        }
-        if (MemoryVocabulary.OWNER_USER.equals(item.owner())) return false;
-        if (exec.projectId() != null && !exec.projectId().isBlank()) {
-            return exec.projectId().equals(item.projectId());
-        }
-        return (item.projectId() == null || item.projectId().isBlank())
-                && !"episode".equals(item.scope()) && !"checkpoint".equals(item.scope());
+    private boolean compatibleForReconcile(MemoryExec exec, MemoryItemStore.Ownership own, MemoryItemStore.ItemRow item) {
+        return "active".equals(item.status()) && item.supersededBy() == null
+                && !"episode".equals(item.scope()) && !"checkpoint".equals(item.scope())
+                && sameExtractionScope(exec, own, item)
+                && MemoryEditService.canEdit(exec, item, props.isPersonalMode());
+    }
+
+    private static boolean sameExtractionScope(MemoryExec exec, MemoryItemStore.Ownership own,
+                                               MemoryItemStore.ItemRow item) {
+        return exec.identityOrInferred() == MemoryIdentity.parse(item.identity())
+                && Objects.equals(own.owner(), item.owner()) && Objects.equals(own.domain(), item.domain())
+                && Objects.equals(own.layer(), item.layer()) && Objects.equals(own.projectId(), item.projectId())
+                && Objects.equals(own.agentId(), item.agentId())
+                && (!"L3".equals(own.layer()) || (Objects.equals(own.sessionId(), item.sessionId())
+                    && Objects.equals(own.taskId(), item.taskId())))
+                && !"project_document".equals(item.sourceKind()) && !"system_anchor".equals(item.sourceKind())
+                && !"graph_metadata".equals(item.sourceKind());
     }
 
     private static boolean shareMeaningfulOverlap(String title, String body, MemoryItemStore.ItemRow item) {
@@ -380,65 +381,65 @@ public class MemoryExtractor {
         if (planned.isEmpty()) {
             return true;
         }
-        String source = explicit ? MemoryItemStore.SOURCE_EXPLICIT : MemoryItemStore.SOURCE_AUTO;
         for (PlannedDraft p : planned) {
             Draft d = p.draft();
             MemoryTime.Frame time = p.time();
             String body = p.body();
-            if (p.action() == Action.NOOP && p.targetId() != null) {
-                items.attachEvidence(p.targetId(), refs);
-                items.attachTriples(p.targetId(), d.relations());
+            String quoteRefs = MemoryEvidence.userQuote(refs, d.quote());
+            boolean quoted = MemoryEvidence.hasUserQuote(quoteRefs);
+            String source = quoted ? MemoryItemStore.SOURCE_EXPLICIT : MemoryItemStore.SOURCE_AUTO;
+            MemoryItemStore.Ownership own = ownershipFor(exec, d.scope(), props.isPersonalMode());
+            // 裁决在事务外完成，落库时重新检查归属、身份和版本。
+            var target = p.targetId() == null ? null : items.findById(p.targetId())
+                    .filter(item -> Objects.equals(item.version(), p.targetVersion())
+                            && compatibleForReconcile(exec, own, item)).orElse(null);
+            if (p.action() == Action.NOOP && target != null) {
+                items.attachEvidence(target.id(), refs);
+                items.attachTriples(target.id(), d.relations());
                 continue;
             }
-            if (p.action() == Action.UPDATE && p.targetId() != null && p.mergedBody() != null) {
-                long ver = p.targetVersion() == null ? 0L : p.targetVersion();
-                int updated = MemoryScopeCtx.run(MemoryExec.system(exec.userId()), () ->
-                        items.updateContentCas(p.targetId(), d.title(), p.mergedBody(), ver, source));
+            if (p.action() == Action.UPDATE && target != null && p.mergedBody() != null) {
+                long ver = target.version() == null ? 0L : target.version();
+                int updated = items.updateContentCas(target.id(), d.title(), p.mergedBody(), ver, source);
                 if (updated > 0) {
-                    items.attachEvidence(p.targetId(), refs);
-                    items.attachTriples(p.targetId(), d.relations());
-                    embeddings.complementAsync(p.targetId());
+                    items.attachEvidence(target.id(), refs);
+                    items.attachTriples(target.id(), d.relations());
+                    embeddings.complementAsync(target.id());
                     continue;
                 }
-                // 乐观锁冲突则安全回退为新增/取代
+                // 乐观锁冲突时尝试保留为独立条目。
             }
             if (MemoryVocabulary.PROFILE_SCOPES.contains(d.scope())) {
-                if (exec.narrative() || exec.identityOrInferred() == MemoryIdentity.PROJECT_PREF) {
+                if (MemoryVocabulary.SCOPE_DIRECTIVE.equals(d.scope())) {
+                    if (quoted && exec.identityOrInferred() == MemoryIdentity.REAL) {
+                        profiles.submit(exec, d.scope(), d.title(), body,
+                                MemoryVocabulary.EVIDENCE_EXPLICIT, quoteRefs, d.validUntil());
+                    }
+                } else if (exec.narrative() || exec.identityOrInferred() == MemoryIdentity.PROJECT_PREF) {
                     if (exec.projectId() != null) {
-                        MemoryItemStore.Ownership own = ownershipFor(exec, "project", props.isPersonalMode());
-                        String fp = MemoryVocabulary.fingerprint(own.owner(), own.projectId(), own.agentId(),
-                                own.domain(), "project", body, own.layer(), own.sessionId(), own.taskId());
+                        var projectOwn = ownershipFor(exec, "project", props.isPersonalMode());
+                        String fp = MemoryVocabulary.fingerprint(projectOwn.owner(), projectOwn.projectId(), projectOwn.agentId(),
+                                projectOwn.domain(), "project", body, projectOwn.layer(), projectOwn.sessionId(), projectOwn.taskId());
                         if (!revocations.blocked(fp) && items.findByFingerprint(fp).isEmpty()) {
-                            long nid = insertTrustedIfPersonal(exec, own, new MemoryItemStore.Governance(exec.agentOrBuiltin(),
+                            long nid = insertTrustedIfPersonal(exec, projectOwn, new MemoryItemStore.Governance(exec.agentOrBuiltin(),
                                     exec.narrative() ? "fiction" : "project_pref", "inferred", "normal",
                                     exec.identityOrInferred()), "project", d.title(), body, d.confidence(),
                                     source, d.validUntil(), refs);
                             items.setTemporal(nid, time);
                             items.attachTriples(nid, d.relations());
-                            if (p.action() == Action.SUPERSEDE && p.targetId() != null) {
-                                items.supersede(p.targetId(), nid);
-                            }
                             embeddings.complementAsync(nid);
                         }
                     }
-                } else {
-                    String quoteRefs = MemoryEvidence.userQuote(refs, d.quote());
-                    String level = MemoryEvidence.count(quoteRefs) > 0 || explicit ? "explicit" : "inferred";
-                    String effectiveRefs = MemoryEvidence.count(quoteRefs) > 0 ? quoteRefs : refs;
+                } else if (quoted && exec.identityOrInferred() == MemoryIdentity.REAL) {
                     if (props.isPersonalMode()) {
-                        // 若裁决器明确判 ADD 则不按同标题盲目覆盖；仅显式 SUPERSEDE 时才取代目标旧条目
-                        profiles.applyPersonal(exec, d.scope(), d.title(), body, level, effectiveRefs,
-                                d.validUntil(), d.relations(), p.action() == Action.SUPERSEDE ? p.targetId() : null,
-                                false);
+                        profiles.learnPreference(exec, d.title(), body, quoteRefs, d.validUntil());
                     } else {
-                        profiles.submit(exec, d.scope(), d.title(), body,
-                                MemoryEvidence.count(quoteRefs) > 0 ? "explicit" : "inferred",
+                        profiles.submit(exec, d.scope(), d.title(), body, MemoryVocabulary.EVIDENCE_EXPLICIT,
                                 quoteRefs, d.validUntil());
                     }
                 }
                 continue;
             }
-            MemoryItemStore.Ownership own = ownershipFor(exec, d.scope(), props.isPersonalMode());
             String violation = MemoryPolicy.violation(own.owner(), own.domain(), own.layer(),
                     own.projectId(), own.agentId(), own.sessionId(), own.taskId());
             if (violation != null) {
@@ -449,8 +450,11 @@ public class MemoryExtractor {
                     own.domain(), d.scope(), body, own.layer(), own.sessionId(), own.taskId());
             var existing = items.findByFingerprint(fp);
             if (existing.isPresent()) {
-                items.attachEvidence(existing.get().id(), refs);
-                items.attachTriples(existing.get().id(), d.relations());
+                var item = existing.get();
+                if (sameExtractionScope(exec, own, item) && MemoryEditService.canEdit(exec, item, props.isPersonalMode())) {
+                    items.attachEvidence(item.id(), refs);
+                    items.attachTriples(item.id(), d.relations());
+                }
                 continue;
             }
             if (revocations.blocked(fp)) {
@@ -464,14 +468,14 @@ public class MemoryExtractor {
             };
             MemoryItemStore.Governance gov = new MemoryItemStore.Governance(
                     exec.agentId(), sourceKind,
-                    explicit ? MemoryVocabulary.EVIDENCE_EXPLICIT : MemoryVocabulary.EVIDENCE_INFERRED,
+                    quoted ? MemoryVocabulary.EVIDENCE_EXPLICIT : MemoryVocabulary.EVIDENCE_INFERRED,
                     MemoryVocabulary.RETENTION_NORMAL, identity);
             long id = insertTrustedIfPersonal(exec, own, gov, d.scope(), d.title(), body, d.confidence(),
                     source, d.validUntil(), refs);
             items.setTemporal(id, time);
             items.attachTriples(id, d.relations());
-            if (p.action() == Action.SUPERSEDE && p.targetId() != null && p.targetId() != id) {
-                items.supersede(p.targetId(), id);
+            if (p.action() == Action.SUPERSEDE && target != null && target.id() != id) {
+                items.supersede(target.id(), id);
             }
             embeddings.complementAsync(id);
         }

@@ -191,10 +191,65 @@ class UnifiedMemoryGraphTest {
             f.jdbc.update("INSERT INTO project(id,name,created_at,updated_at) VALUES('p','project',1,1)");
             var documents=new cc.ginpika.rukksh.project.ProjectKnowledgeStore(f.jdbc);
             documents.save("p","overview",new cc.ginpika.rukksh.project.ProjectKnowledgeStore.Write("overview","current state","durable project body",0,false),null,"owner");
-            f.item("discard derived memory",null,"a",null,"REAL");
+            long discarded = f.item("discard derived memory",null,"a",null,"REAL");
+            long retained = f.jdbc.queryForObject("SELECT id FROM graph_claim WHERE source_kind='project_document'", Long.class);
+            var embeddings = new MemoryItemEmbeddingStore(f.jdbc);
+            embeddings.save(discarded, "m", new float[]{1});
+            embeddings.save(retained, "m", new float[]{2});
             f.items.clearAll();
             assertEquals("durable project body",documents.read("p","overview",null).content());
             assertEquals(1,f.jdbc.queryForObject("SELECT count(*) FROM graph_claim",Integer.class));
+            assertEquals(Set.of(retained), embeddings.byItemIds("m", List.of(discarded, retained)).keySet());
+            assertTrue(f.jdbc.queryForList("PRAGMA foreign_key_check").isEmpty());
+        }
+    }
+
+    @Test void deletingClaimRemovesDependentsAndKeepsCanonicalProjectDocument() throws Exception {
+        try (var f = new Fixture()) {
+            long claim = f.item("discard derived memory", null, "a", null, "REAL");
+            new MemoryItemEmbeddingStore(f.jdbc).save(claim, "m", new float[]{1});
+            new MemoryShareStore(f.jdbc).publish(claim, "AGENT", "a", null, "agent", "b", null);
+            new MemoryHandoffStore(f.jdbc).offer(claim, "agent", "b", null);
+            f.jdbc.update("""
+                    INSERT INTO memory_edge(id,owner,subject,predicate,object,learned_at,source_item,created_at)
+                    VALUES('legacy-edge','AGENT','subject','relates','object',1,?,1)
+                    """, claim);
+            f.jdbc.update("INSERT INTO project(id,name,created_at,updated_at) VALUES('p','project',1,1)");
+            f.jdbc.update("""
+                    INSERT INTO project_document(project_id,doc_key,version,kind,title,content,graph_claim_id,author,updated_at)
+                    VALUES('p','legacy',1,'overview','title','durable project body',?,'author',1),
+                          ('p','linked',1,'overview','title','',?,'author',1)
+                    """, claim, claim);
+
+            assertEquals(1, f.items.delete(claim));
+            assertTrue(f.items.findById(claim).isEmpty());
+            assertEquals(0, f.jdbc.queryForObject("SELECT count(*) FROM memory_share", Integer.class));
+            assertEquals(0, f.jdbc.queryForObject("SELECT count(*) FROM memory_handoff", Integer.class));
+            assertNull(f.jdbc.queryForObject("SELECT source_item FROM memory_edge WHERE id='legacy-edge'", Long.class));
+            var documents = new cc.ginpika.rukksh.project.ProjectKnowledgeStore(f.jdbc);
+            assertEquals("durable project body", documents.read("p", "legacy", null).content());
+            assertEquals("discard derived memory", documents.read("p", "linked", null).content());
+            assertEquals(0, f.jdbc.queryForObject("SELECT count(*) FROM project_document WHERE graph_claim_id IS NOT NULL", Integer.class));
+            assertTrue(f.jdbc.queryForList("PRAGMA foreign_key_check").isEmpty());
+        }
+    }
+
+    @Test void resettingKnowledgeRemovesItsClaimEmbeddingsAndKeepsPersonalClaims() throws Exception {
+        try (var f = new Fixture()) {
+            String source = f.view.upsertEntity("CONCEPT", List.of(), "source", List.of(), null, null);
+            String target = f.view.upsertEntity("CONCEPT", List.of(), "target", List.of(), null, null);
+            f.view.upsertRelation(source, "RELATES", target, null);
+            long knowledge = f.view.edgesTouching(List.of(source)).getFirst().claimId();
+            long personal = f.item("private memory", null, "a", null, "REAL");
+            var embeddings = new MemoryItemEmbeddingStore(f.jdbc);
+            embeddings.save(knowledge, "m", new float[]{1});
+            embeddings.save(personal, "m", new float[]{2});
+
+            f.view.clearAll();
+
+            assertTrue(f.items.findById(knowledge).isEmpty());
+            assertTrue(f.items.findById(personal).isPresent());
+            assertEquals(Set.of(personal), embeddings.byItemIds("m", List.of(knowledge, personal)).keySet());
             assertTrue(f.jdbc.queryForList("PRAGMA foreign_key_check").isEmpty());
         }
     }

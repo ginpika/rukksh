@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.microsoft.playwright.*;
 import com.microsoft.playwright.options.*;
 import jakarta.annotation.PreDestroy;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
@@ -46,11 +47,16 @@ public class ChromeBrowser {
         sessions.clear();
         if (playwright != null) playwright.close();
         playwright = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+        BrowserType chromium = playwright.chromium();
+        try { browser = chromium.launch(launchOptions(Path.of(chromium.executablePath()))); }
+        catch (PlaywrightException error) { throw new IllegalStateException("独立浏览器未就绪，请安装 Playwright Chromium 或 Google Chrome，或配置 RUKKSH_COMPUTER_CHROME_EXECUTABLE", error); }
+    }
+
+    BrowserType.LaunchOptions launchOptions(Path bundledChromium) {
         var options = new BrowserType.LaunchOptions().setHeadless(true).setChromiumSandbox(true)
-                .setChannel("chrome").setTimeout(25_000).setArgs(List.of("--disable-dev-shm-usage"));
-        if (!executable.isBlank()) options.setExecutablePath(Path.of(executable));
-        try { browser = playwright.chromium().launch(options); }
-        catch (PlaywrightException error) { throw new IllegalStateException("独立 Chrome 未就绪，请安装 Google Chrome，或配置 RUKKSH_COMPUTER_CHROME_EXECUTABLE", error); }
+                .setTimeout(25_000).setArgs(List.of("--disable-dev-shm-usage"));
+        if (!executable.isBlank()) return options.setExecutablePath(Path.of(executable));
+        return options.setChannel(Files.isRegularFile(bundledChromium) ? "chromium" : "chrome");
     }
     private Session session(String scope, boolean create) {
         if (browser != null && !browser.isConnected()) sessions.clear();

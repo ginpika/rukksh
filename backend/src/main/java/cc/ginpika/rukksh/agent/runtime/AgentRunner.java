@@ -9,6 +9,7 @@ import cc.ginpika.rukksh.agent.chat.ChatTraceCodec;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.ai.core.tool.ToolValidator;
 import cc.ginpika.rukksh.ai.memory.MemoryIngest;
+import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
 import cc.ginpika.rukksh.ai.memory.MemoryWriter;
 import cc.ginpika.rukksh.ai.memory.WorkingSetService;
 import cc.ginpika.rukksh.ai.runtime.ModelLoop;
@@ -113,8 +114,14 @@ public class AgentRunner {
      * 不能等这次执行整个跑完才拿到；后台跑起来与回执无关，两边只在那一行上相遇。
      */
     public long openExec(Request req) {
+        ArrayNode context = req.messages().deepCopy();
+        context.forEach(message -> {
+            if (message instanceof ObjectNode node) {
+                node.remove(MemoryLiveContext.SNAPSHOT);
+            }
+        });
         return tasks.beginExec(req.kind(), req.runId(), req.planId(), req.parentId(),
-                req.sessionId(), req.agentId(), req.title(), req.payload(), req.messages().toString());
+                req.sessionId(), req.agentId(), req.title(), req.payload(), context.toString());
     }
 
     /** 跑一次已登记的执行（execId 由 {@link #openExec} 给出）：多轮工具往返 → 落结论与过程 */

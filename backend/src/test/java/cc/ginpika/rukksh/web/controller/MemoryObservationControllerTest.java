@@ -41,7 +41,7 @@ class MemoryObservationControllerTest {
             snapshots.save(new MemorySnapshot(turn,MemoryExec.chat(agent,project,session,null,false),snapshots.watermark(),
                 List.of(items.findById(item).orElseThrow()),List.of(),System.currentTimeMillis(),1000),12);
         }
-        public void close() { ds.destroy(); MemoryLiveContext.clear(); MemoryLiveContext.takeCaptured(); }
+        public void close() { ds.destroy(); MemoryLiveContext.clear(); }
     }
     @Test void visibilityMatchesRuntimeIncludingExplicitSharingAndIsReadOnly() throws Exception {
         try(var f=new Fixture()) {

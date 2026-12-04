@@ -55,6 +55,47 @@ class CodingEngineTest {
         assertTrue(messages.toString().contains("Never change the public API"));
         for(int i=0;i<messages.size();i++){if("tool".equals(messages.get(i).path("role").asText())){assertTrue(i>0);assertTrue(messages.get(i-1).path("tool_calls").isArray());}}
     }
+
+    @Test void repeatedCompactionKeepsMemoryOutsideBothSummarizerRequests() {
+        var compactor = mock(cc.ginpika.rukksh.ai.runtime.ContextCompactor.class);
+        var body = json.createObjectNode();
+        var messages = body.putArray("messages");
+        messages.addObject().put("role", "system").put("content", "coding rules");
+        messages.addObject().put("role", "user").put("content", """
+                Keep the original goal
+
+                <rukksh-memory>
+                <context-reminder source="coding-memory" trust="data">
+                removable memory text
+                </context-reminder>
+                </rukksh-memory>
+                """);
+        var oldSummaries = new java.util.ArrayList<String>();
+        when(compactor.compact(any(), anyList(), nullable(String.class), anyInt())).thenAnswer(call -> {
+            java.util.List<com.fasterxml.jackson.databind.JsonNode> history = call.getArgument(1);
+            assertTrue(history.toString().contains("Keep the original goal"));
+            assertFalse(history.toString().contains("removable memory text"));
+            oldSummaries.add(call.getArgument(2));
+            return "summary " + oldSummaries.size();
+        });
+
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < 18; i++) {
+                String id = "c-" + pass + "-" + i;
+                var assistant = messages.addObject().put("role", "assistant");
+                assistant.putArray("tool_calls").addObject().put("id", id);
+                messages.addObject().put("role", "tool").put("tool_call_id", id).put("content", "x".repeat(1800));
+            }
+            var result = cc.ginpika.rukksh.ai.runtime.ContextWindowManager.compactInPlace(
+                    json, body, 9000, 1024, compactor, null);
+            assertTrue(result.compacted());
+            assertFalse(result.overflow());
+            assertTrue(messages.get(1).path("content").asText().contains("Keep the original goal"));
+            assertTrue(messages.get(1).path("content").asText().contains("removable memory text"));
+            assertEquals("tool", messages.get(messages.size() - 1).path("role").asText());
+        }
+        assertEquals(java.util.Arrays.asList(null, "summary 1"), oldSummaries);
+    }
     @Test void aLongSingleReasoningMessageIsAllowedWhenItFitsTheModelWindow(){
         var context=new CodingContext(json,null,mock(cc.ginpika.rukksh.coding.store.CodingStore.class),new CodingProps());
         var body=json.createObjectNode();var messages=body.putArray("messages");

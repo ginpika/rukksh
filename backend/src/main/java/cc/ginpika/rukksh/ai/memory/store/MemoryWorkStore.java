@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.util.StringUtils;
 
 /**
  * 工作状态（memory_work，memory-v6 §13）：会话 / 任务级的**临时工作材料**——进度、临时结论、
@@ -41,13 +42,18 @@ public class MemoryWorkStore {
 
     public long add(String sessionId, Long taskId, String agentId, String projectId, String kind,
                     String title, String body, String refType, Long refId, Long expiresAt) {
+        boolean hasSession = StringUtils.hasText(sessionId);
+        if (!hasSession && taskId == null) {
+            throw new IllegalArgumentException("工作项必须绑定会话或任务");
+        }
         long now = System.currentTimeMillis();
-        jdbc.update("INSERT INTO memory_work(session_id, task_id, agent_id, project_id, kind, title, "
-                        + "body, ref_type, ref_id, status, expires_at, created_at, updated_at) "
-                        + "VALUES(?,?,?,?,?,?,?,?,?, 'open', ?, ?, ?)",
-                sessionId, taskId, agentId, projectId, kind, title, body, refType, refId, expiresAt,
-                now, now);
-        return jdbc.queryForObject("SELECT last_insert_rowid()", Long.class);
+        // 兼容已有库的 session_id NOT NULL；空串只用于存储，工作项按 task_id 归属。
+        return jdbc.queryForObject("""
+                INSERT INTO memory_work(session_id, task_id, agent_id, project_id, kind, title,
+                                        body, ref_type, ref_id, status, expires_at, created_at, updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?, 'open', ?, ?, ?) RETURNING id
+                """, Long.class, hasSession ? sessionId : "", taskId, agentId, projectId, kind,
+                title, body, refType, refId, expiresAt, now, now);
     }
 
     public Optional<WorkRow> findById(long id) {
@@ -58,6 +64,9 @@ public class MemoryWorkStore {
 
     /** 某会话仍有效（open 且未过期）的工作项，新的在前 */
     public List<WorkRow> openBySession(String sessionId, long now, int limit) {
+        if (!StringUtils.hasText(sessionId)) {
+            return List.of();
+        }
         return jdbc.query("SELECT " + COLS + " FROM memory_work WHERE session_id = ? AND status = 'open' "
                         + "AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT ?",
                 (rs, n) -> map(rs), sessionId, now, Math.max(1, limit));
@@ -79,6 +88,9 @@ public class MemoryWorkStore {
 
     /** 某会话全部工作项（含已关闭 / 已蒸馏；管理页按会话查看），新的在前 */
     public List<WorkRow> bySession(String sessionId, int limit) {
+        if (!StringUtils.hasText(sessionId)) {
+            return List.of();
+        }
         return jdbc.query("SELECT " + COLS + " FROM memory_work WHERE session_id = ? "
                 + "ORDER BY id DESC LIMIT ?", (rs, n) -> map(rs), sessionId, Math.max(1, limit));
     }
@@ -125,7 +137,8 @@ public class MemoryWorkStore {
         Long ref = rs.wasNull() ? null : refId;
         long exp = rs.getLong("expires_at");
         Long expiresAt = rs.wasNull() ? null : exp;
-        return new WorkRow(rs.getLong("id"), rs.getString("session_id"), task, rs.getString("agent_id"),
+        String sessionId = rs.getString("session_id");
+        return new WorkRow(rs.getLong("id"), StringUtils.hasText(sessionId) ? sessionId : null, task, rs.getString("agent_id"),
                 rs.getString("project_id"), rs.getString("kind"), rs.getString("title"),
                 rs.getString("body"), rs.getString("ref_type"), ref, rs.getString("status"),
                 expiresAt, rs.getLong("created_at"), rs.getLong("updated_at"));

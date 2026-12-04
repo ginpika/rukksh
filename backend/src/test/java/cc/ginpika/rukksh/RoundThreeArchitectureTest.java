@@ -201,12 +201,17 @@ class RoundThreeArchitectureTest {
             ReflectionTestUtils.setField(builder, "itemStore", items);
             var exec = MemoryExec.chat("builtin", "proj-budget", "s-budget", null, "t-1", MemoryIdentity.REAL);
 
+            var userOwn = new MemoryItemStore.Ownership(null, MemoryVocabulary.OWNER_USER, MemoryVocabulary.DOMAIN_USER_PROFILE,
+                    MemoryVocabulary.LAYER_L1, null, null, null, null);
+            var human = new MemoryExec("owner", null, null, null, null,
+                    cc.ginpika.rukksh.ai.core.MemorySurface.SYSTEM, true, null, MemoryIdentity.REAL);
+            MemoryScopeCtx.run(human, () -> items.insert(userOwn, new MemoryItemStore.Governance(null,
+                            MemoryVocabulary.SRC_REAL, MemoryVocabulary.EVIDENCE_EXPLICIT,
+                            MemoryVocabulary.RETENTION_NORMAL, MemoryIdentity.REAL),
+                    "directive", "输出铁律", "所有代码修改必须附带单元测试。", 0.99, "manual", null, "[]"));
             MemoryScopeCtx.run(exec, () -> {
                 var gov = new MemoryItemStore.Governance("builtin", MemoryVocabulary.SRC_INFERRED, MemoryVocabulary.EVIDENCE_EXPLICIT,
                         MemoryVocabulary.RETENTION_NORMAL, MemoryIdentity.REAL);
-                var userOwn = new MemoryItemStore.Ownership(null, MemoryVocabulary.OWNER_USER, MemoryVocabulary.DOMAIN_USER_PROFILE,
-                        MemoryVocabulary.LAYER_L1, null, null, null, null);
-                items.insertPersonal(userOwn, gov, "directive", "输出铁律", "所有代码修改必须附带单元测试。", 0.99, "manual", null, "[]");
                 for (int i = 0; i < 8; i++) {
                     items.insertPersonal(userOwn, gov, "preference", "偏好" + i,
                             "这是一段很长的日常兴趣偏好描述，用来测试普通画像是否会挤爆总预算槽位：" + "偏好细节".repeat(12),
@@ -234,20 +239,25 @@ class RoundThreeArchitectureTest {
     }
 
     @Test
-    void memoryProviderSplitsDirectiveIntoTaskLayerAndLimitsLiveCaptureToChat() {
+    void memoryProviderSplitsDirectiveIntoTaskLayerAndAttachesSnapshot() {
         var props = new MemoryProps();
         var ctxProps = new ContextProps();
         var builder = mock(MemorySnapshotBuilder.class);
         var exec = MemoryExec.chat("builtin", null, "s1", null, "t1", MemoryIdentity.REAL);
         var directive = new MemoryItemStore.ItemRow(1L, "builtin", "directive", "核心准则", "严禁伪造数据",
-                0.99, "manual", true, 1L, null, null, null, 1L, 1L);
+                0.99, "manual", true, 1L, null, null, null, 1L, 1L,
+                null, "USER", "USER_PROFILE", "L1", null, null, null, null, "real", "explicit",
+                "active", "long", 1L, null, null, null, null, null, "REAL", null, null);
+        var oldAutoRule = new MemoryItemStore.ItemRow(3L, "builtin", "directive", "旧规则", "旧自动规则正文",
+                0.99, "auto", false, 1L, null, null, null, 1L, 1L,
+                null, "USER", "USER_PROFILE", "L1", null, null, null, "builtin", "real", "explicit",
+                "active", "long", 1L, null, null, null, null, null, "REAL", null, null);
         var pref = new MemoryItemStore.ItemRow(2L, "builtin", "preference", "饮食偏好", "喜欢乌龙茶",
                 0.85, "auto", false, 1L, null, null, null, 1L, 1L);
-        var snap = new MemorySnapshot("t1", exec, 1L, List.of(directive, pref), List.of(), 100L, 1L);
+        var snap = new MemorySnapshot("t1", exec, 1L, List.of(directive, pref, oldAutoRule), List.of(), 100L, 1L);
         when(builder.build(any(), anyString(), any())).thenReturn(snap);
 
         var provider = new MemoryProvider(builder, ctxProps, props, mock(RagRecallRecorder.class));
-        MemoryLiveContext.takeCaptured();
 
         var chatReq = new ContextRequest("m", "sys", "s1", "builtin", null, null, false, "hi",
                 8000, null, ContextRequest.Surface.CHAT, MemoryIdentity.REAL, false, false);
@@ -257,12 +267,16 @@ class RoundThreeArchitectureTest {
         assertEquals(ContextFragment.Trust.AUTHORITATIVE_STATE, frags.get(0).trust());
         assertEquals(ContextFragment.Layer.EVIDENCE, frags.get(1).layer());
         assertEquals(ContextFragment.Trust.DATA, frags.get(1).trust());
-        assertNotNull(MemoryLiveContext.takeCaptured(), "CHAT 面应捕获活体记忆快照");
+        assertFalse(frags.get(0).messages().getFirst().path("content").asText().contains("旧自动规则正文"));
+        assertTrue(frags.get(1).messages().getFirst().path("content").asText().contains("未确认规则，仅供参考"));
+        assertTrue(frags.getFirst().messages().getFirst().has(MemoryLiveContext.SNAPSHOT));
 
         var hbReq = new ContextRequest("m", "sys", null, "builtin", null, null, false, "tick",
                 8000, null, ContextRequest.Surface.HEARTBEAT, MemoryIdentity.REAL, false, false);
-        MemoryScopeCtx.run(exec, () -> provider.fragments(hbReq));
-        assertNull(MemoryLiveContext.takeCaptured(), "非 CHAT 面不得向 MemoryLiveContext 写入快照防止 ThreadLocal 泄漏");
+        var before = MemoryLiveContext.current();
+        var heartbeat = MemoryScopeCtx.run(exec, () -> provider.renderSuffix(hbReq));
+        assertNotNull(heartbeat.memory());
+        assertSame(before, MemoryLiveContext.current(), "装配不会修改线程的运行中记忆");
     }
 
     @Test

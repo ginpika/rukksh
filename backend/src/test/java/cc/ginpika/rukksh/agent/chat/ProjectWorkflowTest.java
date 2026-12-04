@@ -31,6 +31,7 @@ class ProjectWorkflowTest {
         final ProjectWorkflowService service=new ProjectWorkflowService(projects,sessions,progress,jdbc,om);
         Fixture() throws Exception {
             ScriptUtils.executeSqlScript(ds.getConnection(),new ClassPathResource("schema.sql"));
+            ScriptUtils.executeSqlScript(ds.getConnection(),new ClassPathResource("todo/schema.sql"));
             service.setTransactions(new DataSourceTransactionManager(ds));
         }
         void session(String id,String agent,String project) {
@@ -45,7 +46,35 @@ class ProjectWorkflowTest {
             var s=sessions.findById(id).orElseThrow();
             return MemoryExec.chat(s.agentId(),s.projectId(),id,null,projects.isNarrative(s.projectId()));
         }
-        public void close() { ds.destroy(); MemoryLiveContext.clear(); MemoryLiveContext.takeCaptured(); }
+        public void close() { ds.destroy(); MemoryLiveContext.clear(); }
+    }
+
+    @Test void projectProgressAndContextUseThePersonalTodoSchema() throws Exception {
+        try (var f = new Fixture()) {
+            var project = f.service.createProject("待办项目", "software", false, null);
+            f.session("s", "agent", project.id());
+            f.jdbc.update("""
+                    INSERT INTO personal_todo(id,owner_id,title,note,project_id,state,created_at,updated_at)
+                    VALUES('open','alice','当前任务','待验证',?,'doing',1,4),
+                          ('done','alice','完成任务','',?,'done',1,3),
+                          ('dropped','alice','已丢弃任务','',?,'dropped',1,2),
+                          ('other','bob','其他项目任务','','elsewhere','ready',1,1)
+                    """, project.id(), project.id(), project.id());
+            var knowledge = new ProjectKnowledgeStore(f.jdbc);
+
+            var progress = knowledge.progress(project.id(), 0, 10);
+            assertEquals(1, progress.completedSessions());
+            assertEquals(1, progress.openTodos());
+            var work = progress.work().items().getFirst();
+            assertEquals("doing", work.status());
+            assertEquals("alice", work.owner());
+            assertEquals("待验证", work.result());
+            assertTrue(knowledge.progress(project.id(), 1, 10).work().items().isEmpty());
+            String context = knowledge.context("s");
+            assertTrue(context.contains("当前任务"));
+            assertFalse(context.contains("已丢弃任务"));
+            assertFalse(context.contains("其他项目任务"));
+        }
     }
 
     @Test void groupChatHistoryCanJoinAProjectWithoutMovingOrRewritingItsMessages() throws Exception {

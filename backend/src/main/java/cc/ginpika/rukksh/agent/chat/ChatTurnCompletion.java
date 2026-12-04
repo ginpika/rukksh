@@ -75,7 +75,7 @@ public class ChatTurnCompletion {
         MemoryExec writeScope = MemoryExec.chat(scope.agentId(), latest.projectId(), row.id(), scope.taskId(),
                 scope.turnId(), MemoryIdentity.ofNarrative(narrative));
         memoryIngest.tap(row.id(), writeScope, input, answer,
-                MemoryEvidence.ref("chat_message", userMsgId, input,
+                MemoryEvidence.userInput(userMsgId, input,
                         messages == null ? 0L : messages.observedAt(row.id(), userMsgId)));
     }
 

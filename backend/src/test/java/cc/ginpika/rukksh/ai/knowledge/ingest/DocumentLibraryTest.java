@@ -166,6 +166,29 @@ class DocumentLibraryTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM web_snapshot_paragraph WHERE snapshot_id=?", Integer.class, snapshot.id()));
     }
 
+    @Test void deletingSnapshotAndClearingChunksHandlesLegacyGraphReferences() {
+        var snapshot = save("Legacy snapshot");
+        long snapshotChunk = chunks.rowsByDoc(snapshot.docId()).getFirst().id();
+        long otherChunk = chunks.rowsByDoc(create("Other document", "Other evidence")).getFirst().id();
+        jdbc.update("INSERT INTO entities(id,type,name,created_at) VALUES('a','CONCEPT','first',1),('b','CONCEPT','second',1)");
+        jdbc.update("INSERT INTO chunk_entity(chunk_id,entity_id) VALUES(?,'a'),(?,'b')", snapshotChunk, otherChunk);
+        jdbc.update("""
+                INSERT INTO relations(id,subject_id,predicate,object_id,source_chunk)
+                VALUES('snapshot-link','a','related','b',?),('other-link','b','related','a',?)
+                """, snapshotChunk, otherChunk);
+
+        snapshots.delete(snapshot.id());
+
+        assertNull(jdbc.queryForObject("SELECT source_chunk FROM relations WHERE id='snapshot-link'", Long.class));
+        assertEquals(List.of(otherChunk), jdbc.queryForList("SELECT chunk_id FROM chunk_entity", Long.class));
+        assertEquals(otherChunk, jdbc.queryForObject("SELECT source_chunk FROM relations WHERE id='other-link'", Long.class));
+
+        assertEquals(1, chunks.clearAll());
+        assertTrue(jdbc.queryForList("SELECT chunk_id FROM chunk_entity").isEmpty());
+        assertNull(jdbc.queryForObject("SELECT source_chunk FROM relations WHERE id='other-link'", Long.class));
+        assertTrue(jdbc.queryForList("PRAGMA foreign_key_check").isEmpty());
+    }
+
     @Test void listingReturnsMetadataWithoutPerItemDetailLoadsOrLegacyBodyMaterialization() {
         var snapshot = save("Metadata only");
         jdbc.update("DELETE FROM web_snapshot_paragraph");

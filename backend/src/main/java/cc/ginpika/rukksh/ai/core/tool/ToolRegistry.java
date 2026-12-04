@@ -97,7 +97,7 @@ public class ToolRegistry {
         return out;
     }
 
-    /** 按名字找工具定义：鉴权按名字反查它的能力域与风险等级（见 {@code CapabilityGuard}） */
+    /** 按名字查找工具定义。 */
     public Optional<AiTool> find(String name) {
         return tools.stream().filter(t -> t.name().equals(name)).findFirst();
     }

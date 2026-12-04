@@ -6,6 +6,7 @@ import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.core.MemoryScopeCtx;
 import cc.ginpika.rukksh.ai.core.MemorySurface;
 import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
+import cc.ginpika.rukksh.ai.memory.MemorySnapshot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -112,41 +113,30 @@ public class ContextBuilder {
         }
         ContextFragment current = null;
         var userRef = new ContextFragment.Ref("user", "message:" + currentUserId);
-        MemoryLiveContext.takeCaptured();
         long minHistoryId = stage != null ? Math.max(0L, stage.cutoff()) : 0L;
-        try {
-            for (ContextProvider provider : providers) {
-                var contributed = minHistoryId > 0
-                        ? provider.fragmentsAfter(req, minHistoryId)
-                        : provider.fragments(req);
-                var snapshot = MemoryLiveContext.takeCaptured();
-                if (snapshot != null) {
-                    contributed.stream().flatMap(fragment -> fragment.messages().stream())
-                            .findFirst().ifPresent(message -> ((ObjectNode) message)
-                                    .set("_rukksh_memory", om.valueToTree(snapshot)));
-                }
-                for (ContextFragment fragment : contributed) {
-                    if (fragment.source().startsWith("history/")) {
-                        if (fragment.refs().isEmpty()
-                                || !fragment.refs().stream().map(ContextFragment.Ref::messageId)
-                                        .allMatch(id -> id != null && visibleHistory.contains(id))) {
-                            continue;
-                        }
-                        if (currentUserId > 0 && fragment.refs().contains(userRef)) {
-                            current = new ContextFragment(ContextFragment.Layer.TASK, fragment.source(),
-                                    fragment.trust(), fragment.refs(), fragment.messages());
-                        } else {
-                            historyFragments.add(fragment);
-                        }
-                    } else if (isSystemFragment(fragment) && !provider.dynamicTail()) {
-                        staticFragments.add(fragment);
-                    } else {
-                        tailFragments.add(fragment);
+        for (ContextProvider provider : providers) {
+            var contributed = minHistoryId > 0
+                    ? provider.fragmentsAfter(req, minHistoryId)
+                    : provider.fragments(req);
+            for (ContextFragment fragment : contributed) {
+                if (fragment.source().startsWith("history/")) {
+                    if (fragment.refs().isEmpty()
+                            || !fragment.refs().stream().map(ContextFragment.Ref::messageId)
+                                    .allMatch(id -> id != null && visibleHistory.contains(id))) {
+                        continue;
                     }
+                    if (currentUserId > 0 && fragment.refs().contains(userRef)) {
+                        current = new ContextFragment(ContextFragment.Layer.TASK, fragment.source(),
+                                fragment.trust(), fragment.refs(), fragment.messages());
+                    } else {
+                        historyFragments.add(fragment);
+                    }
+                } else if (isSystemFragment(fragment) && !provider.dynamicTail()) {
+                    staticFragments.add(fragment);
+                } else {
+                    tailFragments.add(fragment);
                 }
             }
-        } finally {
-            MemoryLiveContext.takeCaptured();
         }
         if (currentUserId > 0 && current == null) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "本轮用户消息已不在会话中");
@@ -177,7 +167,6 @@ public class ContextBuilder {
     }
 
     private ObjectNode buildScoped(ContextRequest req, List<ContextProvider> extra) {
-        cc.ginpika.rukksh.ai.memory.MemoryLiveContext.takeCaptured();
         ObjectNode body = om.createObjectNode();
         body.put("model", req.model());
         ArrayNode msgs = body.putArray("messages");
@@ -187,12 +176,17 @@ public class ContextBuilder {
 
         StringBuilder staticSystem = new StringBuilder(req.systemBase() == null ? "" : req.systemBase());
         StringBuilder dynamicReminders = new StringBuilder();
+        MemorySnapshot snapshot = null;
         for (ContextProvider p : all) {
-            String suffix = p.systemSuffix(req);
+            var contribution = p.renderSuffix(req);
+            String suffix = contribution.text();
             if (suffix == null || suffix.isBlank()) {
                 continue;
             }
             if (p.dynamicTail()) {
+                if (contribution.memory() != null) {
+                    snapshot = contribution.memory();
+                }
                 if (!dynamicReminders.isEmpty()) {
                     dynamicReminders.append(SYSTEM_SEPARATOR);
                 }
@@ -204,8 +198,6 @@ public class ContextBuilder {
                 staticSystem.append(suffix);
             }
         }
-        var snapshot = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.takeCaptured();
-
         /* system 全空时不落这一条：静态前缀绝不混入每轮变化的动态状态 */
         if (!staticSystem.toString().isBlank()) {
             msgs.addObject().put("role", "system").put("content", staticSystem.toString());
@@ -227,7 +219,7 @@ public class ContextBuilder {
             ObjectNode reminder = msgs.addObject().put("role", "user").put("content",
                     "<context-reminder trust=\"data\">\n" + dynamicReminders + "\n</context-reminder>");
             if (snapshot != null) {
-                reminder.set("_rukksh_memory", om.valueToTree(snapshot));
+                MemoryLiveContext.attach(reminder, snapshot);
             }
         }
         for (int i = insertReminderAt; i < historyMsgs.size(); i++) {

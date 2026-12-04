@@ -3,11 +3,13 @@ package cc.ginpika.rukksh.coding.store;
 import cc.ginpika.rukksh.coding.dto.CodingDtos.*;
 import cc.ginpika.rukksh.ai.core.BuiltinAgents;
 import cc.ginpika.rukksh.coding.store.CodingExecutionScope;
+import cc.ginpika.rukksh.shared.error.DomainException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -15,6 +17,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @org.springframework.stereotype.Repository
 public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySource {
     private static final String RUN_SELECT="SELECT r.*,(SELECT session_id FROM coding_session_run WHERE run_id=r.id) session_id FROM coding_run r";
+    private static final String UNKNOWN_RESULT =
+            "{\"status\":\"UNKNOWN\",\"message\":\"上次副作用结果未知，必须先检查当前文件/进程状态，不能盲目重复执行\"}";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
@@ -216,6 +220,29 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
     public void nextAttempt(String id) {
         jdbc.update("UPDATE coding_run SET attempt=attempt+1,artifact_hash=NULL,validation_status='NOT_RUN',validation_hash=NULL,error=NULL,answer=NULL WHERE id=?", id);
     }
+
+    public void queueResume(Run run, String input, String source, String requestKey, Mode mode,
+                            Boolean autoReview, boolean acknowledgeUnknown) {
+        tx.executeWithoutResult(status -> {
+            String id = run.id();
+            if (acknowledgeUnknown) {
+                jdbc.update("UPDATE coding_operation SET status='ACKNOWLEDGED_UNKNOWN' WHERE run_id=? AND status='UNKNOWN'", id);
+            } else if (unknownOperations(id)) {
+                throw new DomainException(DomainException.ErrorKind.CONFLICT,
+                        "存在结果未知的历史操作，检查当前文件/进程状态后确认继续");
+            }
+            input(id, input, source, requestKey, run.attempt() + 1, mode.name());
+            if (autoReview != null) {
+                reviewPolicy(id, autoReview);
+            }
+            if (mode != run.mode()) {
+                mode(id, mode);
+                event(id, "plan.approved", Map.of("from", run.mode(), "mode", mode, "actor", run.ownerId()));
+            }
+            nextAttempt(id);
+            phase(id, "QUEUED", null);
+        });
+    }
     public long event(String id, String type, Object payload) {
         var scope=CodingExecutionScope.get();
         if(scope!=null){var node=json.valueToTree(payload);if(node.isObject()){((com.fasterxml.jackson.databind.node.ObjectNode)node)
@@ -253,16 +280,13 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
     public boolean unknownOperations(String id) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM coding_operation WHERE run_id=? AND status='UNKNOWN'", Integer.class, id) > 0;
     }
-    /** 人工确认恢复后清除历史 UNKNOWN 状态，避免后续续跑与 Agent 恢复被永久锁死。 */
-    public void acknowledgeUnknownOperations(String id) {
-        jdbc.update("UPDATE coding_operation SET status='INTERRUPTED' WHERE run_id=? AND status='UNKNOWN'", id);
-    }
     public String resultForCall(String id,String callId) {
         return jdbc.query("SELECT status,result FROM coding_operation WHERE run_id=? AND call_id=? AND attempt=(SELECT checkpoint_attempt FROM coding_run WHERE id=?) AND round=(SELECT round FROM coding_run WHERE id=?) ORDER BY id DESC LIMIT 1",
                 (r,n)->switch(r.getString("status")){
-                    case "UNKNOWN" -> "{\"status\":\"UNKNOWN\",\"message\":\"上次副作用结果未知，必须先检查当前文件/进程状态，不能盲目重复执行\"}";
+                    // Older versions recorded acknowledged unknown operations as INTERRUPTED.
+                    case "UNKNOWN", "ACKNOWLEDGED_UNKNOWN", "INTERRUPTED", "RUNNING" -> UNKNOWN_RESULT;
                     case "NOT_RETURNED" -> "{\"status\":\"NOT_RETURNED\",\"message\":\"上次只读结果未保存，请重新读取当前状态\"}";
-                    default -> r.getString("result")==null?"{\"status\":\"NOT_EXECUTED\"}":r.getString("result");
+                    default -> r.getString("result")==null ? UNKNOWN_RESULT : r.getString("result");
                 },id,callId,id,id).stream().findFirst().orElse("{\"status\":\"NOT_EXECUTED\",\"message\":\"上次在此工具执行前中断\"}");
     }
     public void recover() {

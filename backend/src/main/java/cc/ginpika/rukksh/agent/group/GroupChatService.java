@@ -465,8 +465,10 @@ public class GroupChatService {
                 // 接入统一记忆提炼：使用标准 JSON MemoryEvidence.ref，确保撤回/溯源可解析
                 if (!latestGroup.memoryOff() && memoryIngest != null && !cancelledMidTurn) {
                     try {
-                        String evidenceRef = cc.ginpika.rukksh.ai.memory.MemoryEvidence.ref(
-                                "chat_message", msgId, "group:" + sessionId);
+                        String evidenceRef = cc.ginpika.rukksh.ai.memory.MemoryEvidence.merge(
+                                cc.ginpika.rukksh.ai.memory.MemoryEvidence.userInput(userMsgId, input, userRow.createdAt()),
+                                cc.ginpika.rukksh.ai.memory.MemoryEvidence.ref(
+                                        "chat_message", msgId, null, savedRow.createdAt()));
                         memoryIngest.tap(sessionId, assembled.exec(), input, cleanReply, evidenceRef);
                     } catch (RuntimeException e) {
                         log.debug("群聊记忆提炼旁路忽略：{}", e.getMessage());

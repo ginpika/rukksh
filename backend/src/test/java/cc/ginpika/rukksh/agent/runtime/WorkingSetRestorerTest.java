@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.agent.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -14,6 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
@@ -29,7 +31,7 @@ class WorkingSetRestorerTest {
               ref_type TEXT, ref_id INTEGER, status TEXT NOT NULL DEFAULT 'open',
               expires_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""";
 
-    private record Fixture(MemoryWorkStore works, WorkingSetService service, TaskStore tasks) {
+    private record Fixture(MemoryWorkStore works, WorkingSetService service, TaskStore tasks, JdbcTemplate jdbc) {
     }
 
     private static Fixture fixture() {
@@ -41,7 +43,7 @@ class WorkingSetRestorerTest {
         MemoryWorkStore works = new MemoryWorkStore(j);
         WorkingSetService service = new WorkingSetService(works, mock(MemoryIngest.class),
                 new MemoryProps());
-        return new Fixture(works, service, mock(TaskStore.class));
+        return new Fixture(works, service, mock(TaskStore.class), j);
     }
 
     private static TaskStore.TaskRow task(long id) {
@@ -94,14 +96,23 @@ class WorkingSetRestorerTest {
     }
 
     @Test
-    void restoreInterruptedWalksAllRestorable() {
+    void restoreInterruptedContinuesWhenOneTaskFails() {
         Fixture f = fixture();
-        when(f.tasks().idsWithCheckpoint(anyString())).thenReturn(List.of(7L, 9L));
+        when(f.tasks().idsWithCheckpoint(anyString())).thenReturn(List.of(7L, 8L, 9L));
+        f.jdbc().execute("""
+                CREATE TRIGGER reject_one_checkpoint BEFORE INSERT ON memory_work WHEN NEW.task_id = 8
+                BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+                """);
         when(f.tasks().task(7L)).thenReturn(Optional.of(task(7L)));
         when(f.tasks().checkpointOf(7L)).thenReturn("{\"work\":[{\"kind\":\"progress\",\"body\":\"甲\"}]}");
+        when(f.tasks().task(8L)).thenReturn(Optional.of(task(8L)));
+        when(f.tasks().checkpointOf(8L)).thenReturn("{\"work\":[{\"kind\":\"progress\",\"body\":\"失败的工作项\"}]}");
         when(f.tasks().task(9L)).thenReturn(Optional.of(task(9L)));
         when(f.tasks().checkpointOf(9L)).thenReturn("{\"work\":[{\"kind\":\"progress\",\"body\":\"乙\"}]}");
 
-        assertEquals(2, restorer(f).restoreInterrupted(), "逐条还原可恢复任务");
+        WorkingSetRestorer restorer = restorer(f);
+
+        assertEquals(2, restorer.restoreInterrupted(), "一条检查点失败时继续还原其他任务");
+        assertThrows(DataAccessException.class, () -> restorer.restore(8L));
     }
 }

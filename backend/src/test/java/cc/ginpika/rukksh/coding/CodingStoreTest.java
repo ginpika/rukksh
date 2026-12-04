@@ -1,11 +1,15 @@
 package cc.ginpika.rukksh.coding;
 
+import cc.ginpika.rukksh.coding.config.CodingProps;
+import cc.ginpika.rukksh.coding.context.CodingContext;
 import cc.ginpika.rukksh.coding.dto.CodingDtos.*;
 import cc.ginpika.rukksh.coding.store.CodingStore;
+import cc.ginpika.rukksh.shared.error.DomainException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
@@ -101,6 +105,42 @@ class CodingStoreTest {
     @Test void interruptedReadOnlyResultsDoNotRequireSideEffectApproval(){
         store.phase(run.id(),"RUNNING",null);store.beginOperation(run,"read-1","read_file","{}");store.recover();
         assertFalse(store.unknownOperations(run.id()));assertTrue(store.resultForCall(run.id(),"read-1").contains("NOT_RETURNED"));
+    }
+
+    @Test void acknowledgedAndLegacyUnknownOperationsStayUnknownInTheModelCheckpoint() throws Exception {
+        var json = new ObjectMapper();
+        var saved = json.createArrayNode();
+        saved.addObject().put("role", "assistant").putNull("content").putArray("tool_calls")
+                .addObject().put("id", "pending-call").put("type", "function").putObject("function")
+                .put("name", "apply_patch").put("arguments", "{}");
+        store.checkpoint(run.id(), saved, 1);
+        long operation = store.beginOperation(run, "pending-call", "apply_patch", "{}");
+        store.phase(run.id(), "RUNNING", null);
+        store.recover();
+        Run interrupted = store.runInternal(run.id());
+
+        assertThrows(DomainException.class, () ->
+                store.queueResume(interrupted, "resume", "USER", "unconfirmed", Mode.EDIT, null, false));
+        store.input(run.id(), "existing input", "USER", "duplicate", 2);
+        assertThrows(DataAccessException.class, () ->
+                store.queueResume(interrupted, "resume", "USER", "duplicate", Mode.EDIT, null, true));
+        assertTrue(store.unknownOperations(run.id()));
+        assertEquals(interrupted.attempt(), store.runInternal(run.id()).attempt());
+        store.queueResume(interrupted, "resume", "USER", "accepted", Mode.EDIT, null, true);
+        assertFalse(store.unknownOperations(run.id()));
+        assertEquals("ACKNOWLEDGED_UNKNOWN", store.operations(run.id()).getFirst().status());
+
+        var context = new CodingContext(json, null, store, new CodingProps());
+        var repo = store.repository(run.repositoryId(), run.ownerId());
+        var resumed = store.runInternal(run.id());
+        var toolMessage = context.messages(resumed, repo, null).get(1);
+        assertEquals("tool", toolMessage.path("role").asText());
+        assertEquals("UNKNOWN", json.readTree(toolMessage.path("content").asText()).path("status").asText());
+        jdbc.update("UPDATE coding_operation SET status='INTERRUPTED' WHERE id=?", operation);
+        assertEquals("UNKNOWN", json.readTree(context.messages(resumed, repo, null).get(1)
+                .path("content").asText()).path("status").asText());
+        assertEquals("NOT_EXECUTED", json.readTree(store.resultForCall(run.id(), "never-started"))
+                .path("status").asText());
     }
     @Test void codingTasksHaveTheSameDirectoryIdentityAndOwnerScopedVisibility(){
         assertEquals(cc.ginpika.rukksh.ai.core.BuiltinAgents.CORE,jdbc.queryForObject("SELECT agent_id FROM task WHERE id=?",String.class,run.taskId()));

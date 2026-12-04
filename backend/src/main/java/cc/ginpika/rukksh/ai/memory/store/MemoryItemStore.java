@@ -45,6 +45,16 @@ public class MemoryItemStore {
                           Long expiresSoft, String temporalJson, int accessCount,
                           Long lastAccessedAt, double salience) {
 
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public boolean isConfirmedDirective() {
+            return SCOPE_DIRECTIVE.equals(scope) && MemoryVocabulary.OWNER_USER.equals(owner)
+                    && MemoryVocabulary.DOMAIN_USER_PROFILE.equals(domain) && MemoryVocabulary.LAYER_L1.equals(layer)
+                    && SOURCE_MANUAL.equals(source) && MemoryVocabulary.SRC_REAL.equals(sourceKind)
+                    && MemoryIdentity.REAL.name().equals(identity)
+                    && (MemoryVocabulary.EVIDENCE_EXPLICIT.equals(evidenceLevel)
+                        || MemoryVocabulary.EVIDENCE_REPEATED.equals(evidenceLevel));
+        }
+
         public ItemRow(long id, String agentId, String scope, String title, String body,
                           double confidence, String source, boolean pinned, long validFrom,
                           Long validUntil, Long supersededBy, String sourceRefs, long createdAt,
@@ -200,6 +210,9 @@ public class MemoryItemStore {
                     + "（owner=" + o.owner() + " scope=" + scope + "）");
         }
         MemoryExec caller = MemoryScopeCtx.get();
+        if (SCOPE_DIRECTIVE.equals(scope) && !manualDirectiveWrite(caller, source)) {
+            throw new IllegalArgumentException("全局规则须由用户创建或确认");
+        }
         if (caller != null && !caller.human()) {
             if (!allowPersonalDirectWrite && ("USER".equals(o.owner()) || "L1".equals(o.layer()))) {
                 throw new IllegalArgumentException("Agent 只能提交共享候选，不能直写画像或共享权威");
@@ -621,11 +634,13 @@ public class MemoryItemStore {
 
     /**
      * 显式遗忘（purge）的候选收窄（memory-v6 §12.5）：按条件组合过滤，供「先预览后执行」两条路径共用。
-     * 全部条件可空；都不给则返回最近 {@code limit} 条（人工作用域的全量语义）。
+     * 全部条件可空；都不给则返回最近 {@code limit} 条可遗忘的记忆。
      */
     public List<ItemRow> findForPurge(Collection<Long> ids, String owner, String agentId,
                                       String projectId, String scope, Long before, int limit) {
-        StringBuilder sql = new StringBuilder("SELECT " + COLS + " FROM graph_claim WHERE 1 = 1");
+        StringBuilder sql = new StringBuilder("SELECT " + COLS + " FROM graph_claim"
+                + " WHERE COALESCE(owner,'') <> 'KNOWLEDGE'"
+                + " AND COALESCE(source_kind,'') NOT IN ('project_document','system_anchor','graph_metadata')");
         List<Object> args = new ArrayList<>();
         if (ids != null && !ids.isEmpty()) {
             sql.append(" AND id IN (").append(ids.stream().map(x -> "?")
@@ -682,6 +697,10 @@ public class MemoryItemStore {
     @Transactional
     public int updateContentCas(long id, String title, String body, long expectedVersion, String source) {
         ItemRow old = findById(id).orElseThrow();
+        MemoryExec caller = MemoryScopeCtx.get();
+        if (SCOPE_DIRECTIVE.equals(old.scope()) && !manualDirectiveWrite(caller, source)) {
+            throw new IllegalArgumentException("全局规则须由用户编辑");
+        }
         if("project_document".equals(old.sourceKind())) throw new IllegalArgumentException("项目文档为不可变版本，请通过项目知识入口保存新版本");
         String fp = MemoryVocabulary.fingerprint(old.owner(), old.projectId(), old.agentId(), old.domain(),
                 old.scope(), body, old.layer(), old.sessionId(), old.taskId());
@@ -704,6 +723,11 @@ public class MemoryItemStore {
                     SOURCE_AUTO.equals(source) ? "Agent 主动改写" : null);
         }
         return n;
+    }
+
+    private static boolean manualDirectiveWrite(MemoryExec caller, String source) {
+        return caller != null && caller.human() && caller.identityOrInferred() == MemoryIdentity.REAL
+                && SOURCE_MANUAL.equals(source);
     }
 
     /** 取代：old 被 new 取代（old 不再参与召回），同时置 status=superseded、关闭有效期（双时态） */
@@ -769,20 +793,40 @@ public class MemoryItemStore {
         return n;
     }
 
-    /** 删除条目（连带其向量投影，避免外键悬挂） */
+    /** 物理删除条目及其投影与授权记录。 */
     @Transactional
     public int delete(long id) {
-        if (graph != null) {
-            jdbc.update("DELETE FROM graph_relation WHERE claim_id=?",id);
-            jdbc.update("DELETE FROM graph_support WHERE claim_id=?",id);
-            jdbc.update("DELETE FROM graph_claim_fts WHERE rowid=?",id);
-        }
-        jdbc.update("DELETE FROM memory_item_embedding WHERE item_id = ?", id);
-        int n = jdbc.update("DELETE FROM graph_claim WHERE id = ?", id);
+        int n = deleteClaims("id = ?", id);
         if (n > 0) {
             audit(id, "purge", null, null, "物理删除（管理页）");
         }
         return n;
+    }
+
+    /** 清理知识图谱的条目，保留其他归属的条目。 */
+    @Transactional
+    public void clearKnowledgeClaims() {
+        deleteClaims("owner = 'KNOWLEDGE'");
+    }
+
+    private int deleteClaims(String predicate, Object... args) {
+        String where = predicate.isEmpty() ? "" : " WHERE " + predicate;
+        String claimIds = "(SELECT id FROM graph_claim" + where + ")";
+        jdbc.update("DELETE FROM memory_item_embedding WHERE item_id IN " + claimIds, args);
+        jdbc.update("DELETE FROM memory_share WHERE item_id IN " + claimIds, args);
+        jdbc.update("DELETE FROM memory_handoff WHERE item_id IN " + claimIds, args);
+        jdbc.update("UPDATE memory_edge SET source_item = NULL WHERE source_item IN " + claimIds, args);
+        // Newer document versions keep their body in the linked claim and need it copied before unlinking.
+        jdbc.update("""
+                UPDATE project_document
+                SET content = CASE WHEN content = '' THEN (SELECT body FROM graph_claim WHERE id = graph_claim_id) ELSE content END,
+                    graph_claim_id = NULL
+                WHERE graph_claim_id IN
+                """ + claimIds, args);
+        jdbc.update("DELETE FROM graph_relation WHERE claim_id IN " + claimIds, args);
+        jdbc.update("DELETE FROM graph_support WHERE claim_id IN " + claimIds, args);
+        jdbc.update("DELETE FROM graph_claim_fts WHERE rowid IN " + claimIds, args);
+        return jdbc.update("DELETE FROM graph_claim" + where, args);
     }
 
     /** 固定 / 取消固定（人工）：固定的条目强制注入，不受相关性门控过滤 */
@@ -828,10 +872,10 @@ public class MemoryItemStore {
     /** 清空个人记忆条目：物理隔离保障——仅清个人/项目/Agent 记忆，绝不误删文档知识图谱（owner='KNOWLEDGE'）与项目文档正本！ */
     @Transactional
     public int clearAll(boolean preserveProjectDocuments) {
-        String keepPredicate = preserveProjectDocuments
-                ? " WHERE COALESCE(source_kind,'') <> 'project_document' AND COALESCE(owner,'') <> 'KNOWLEDGE'"
+        String predicate = preserveProjectDocuments
+                ? "COALESCE(source_kind,'') <> 'project_document' AND COALESCE(owner,'') <> 'KNOWLEDGE'"
                 : "";
-        int deleted = jdbc.update("DELETE FROM graph_claim" + keepPredicate);
+        int deleted = deleteClaims(predicate);
         jdbc.update("DELETE FROM memory_item_embedding WHERE item_id NOT IN (SELECT id FROM graph_claim)");
         if (graph != null) {
             jdbc.update("DELETE FROM graph_relation WHERE claim_id IS NOT NULL AND claim_id NOT IN (SELECT id FROM graph_claim)");

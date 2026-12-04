@@ -21,6 +21,15 @@ public final class MemoryEvidence {
         return refs.toString();
     }
 
+    /** Only the caller that persisted a human message can supply this source. */
+    public static String userInput(long id, String text, long observedAt) {
+        if (id <= 0) { return "[]"; }
+        ArrayNode refs = JSON.createArrayNode();
+        refs.addObject().put("ref", "chat_message:" + id).put("role", "user")
+                .put("text", text == null ? "" : text).put("observedAt", observedAt);
+        return refs.toString();
+    }
+
     public static String merge(String a, String b) {
         LinkedHashMap<String, JsonNode> distinct = new LinkedHashMap<>();
         for (String value : new String[]{a, b}) {
@@ -70,10 +79,28 @@ public final class MemoryEvidence {
         if (quote == null || quote.isBlank()) { return out.toString(); }
         try {
             for (JsonNode n : JSON.readTree(merge(null, refs))) {
-                if (n.path("ref").asText("").startsWith("chat_message:")
-                        && n.path("text").asText("").contains(quote)) { out.add(n); }
+                if (userSource(n) && n.path("text").asText("").contains(quote)) {
+                    out.add(((com.fasterxml.jackson.databind.node.ObjectNode) n).deepCopy().put("quote", quote));
+                }
             }
         } catch (Exception ignored) { }
         return out.toString();
+    }
+
+    public static boolean hasUserQuote(String refs) {
+        try {
+            for (JsonNode n : JSON.readTree(merge(null, refs))) {
+                String quote = n.path("quote").asText("");
+                if (userSource(n) && !quote.isBlank() && n.path("text").asText("").contains(quote)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    private static boolean userSource(JsonNode ref) {
+        return "user".equals(ref.path("role").asText())
+                && ref.path("ref").asText("").startsWith("chat_message:");
     }
 }

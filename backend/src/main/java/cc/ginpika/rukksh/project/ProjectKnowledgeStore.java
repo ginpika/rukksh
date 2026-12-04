@@ -29,6 +29,7 @@ public class ProjectKnowledgeStore {
     private static final String WORK = " FROM roundtable_todo t JOIN hub_session s ON s.id=t.session_id "
             + "LEFT JOIN roundtable_progress p ON p.session_id=s.id WHERE s.project_id=? AND s.mode='multi-agent' "
             + "AND t.status NOT IN ('done','dropped') AND NOT EXISTS(SELECT 1 FROM collaboration_task_archive a WHERE a.session_id=s.id)";
+    private static final String PERSONAL_WORK = " FROM personal_todo WHERE project_id = ? AND state NOT IN ('done','dropped')";
     private final JdbcTemplate jdbc;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private cc.ginpika.rukksh.ai.memory.MemoryItemEmbeddingWriter embeddings;
@@ -112,18 +113,15 @@ public class ProjectKnowledgeStore {
         int blocked=jdbc.queryForObject("SELECT count(*)"+WORK+" AND t.status='blocked'",Integer.class,project);
         int done=jdbc.queryForObject("SELECT count(*) FROM collaboration_plan c JOIN hub_session s ON s.id=c.session_id WHERE s.project_id=? AND c.phase='completed'",Integer.class,project);
         if (total == 0) {
-            // 优先聚合当前活跃的 personal_todo 关联项目待办（替代已退役的 roundtable_todo）
-            int liveOpen = jdbc.queryForObject(
-                    "SELECT count(*) FROM personal_todo WHERE project_id = ? AND status NOT IN ('done','cancelled')",
-                    Integer.class, project);
+            // 旧圆桌没有未完工作时，显示与项目关联的个人待办。
+            int liveOpen = jdbc.queryForObject("SELECT count(*)" + PERSONAL_WORK, Integer.class, project);
             int liveDone = jdbc.queryForObject(
-                    "SELECT count(*) FROM personal_todo WHERE project_id = ? AND status = 'done'",
+                    "SELECT count(*) FROM personal_todo WHERE project_id = ? AND state = 'done'",
                     Integer.class, project);
             if (liveOpen > 0 || liveDone > 0) {
                 var liveWork = jdbc.query(
-                        "SELECT '' AS sid, '' AS stitle, CAST(id AS TEXT), title, status, COALESCE(user_id,''), COALESCE(note,''), '', 0 "
-                                + "FROM personal_todo WHERE project_id = ? AND status NOT IN ('done','cancelled') "
-                                + "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+                        "SELECT '', '', id, title, state, owner_id, note, '', 0" + PERSONAL_WORK
+                                + " ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
                         (r, n) -> new Work(r.getString(1), r.getString(2), r.getString(3), r.getString(4),
                                 r.getString(5), r.getString(6), r.getString(7), r.getString(8), r.getBoolean(9)),
                         project, limit, offset);

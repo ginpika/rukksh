@@ -67,7 +67,10 @@ class MemoryItemStoreTest {
         JdbcTemplate j = jdbc();
         MemoryItemStore store = new MemoryItemStore(j);
         MemoryItemEmbeddingStore vectors = new MemoryItemEmbeddingStore(j);
-        long pinned = store.insert(null, "directive", "t", "固定条目", 0.9, "manual", null, null);
+        var human = new cc.ginpika.rukksh.ai.core.MemoryExec("owner", null, null, null, null,
+                cc.ginpika.rukksh.ai.core.MemorySurface.SYSTEM, true, null, cc.ginpika.rukksh.ai.core.MemoryIdentity.REAL);
+        long pinned = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.run(human,
+                () -> store.insert(null, "directive", "t", "固定条目", 0.9, "manual", null, null));
         store.setPinned(pinned, true);
         /* 普通条目无向量 → 分为 0 → 低于门控阈值，被挡掉 */
         store.insert(null, "method", "t", "普通条目", 0.9, "auto", null, null);

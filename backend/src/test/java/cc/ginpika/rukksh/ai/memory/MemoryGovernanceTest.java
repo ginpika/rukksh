@@ -111,6 +111,32 @@ class MemoryGovernanceTest {
                 "写墓碑：同指纹不再自动重建（I11 的撤销侧）");
     }
 
+    @Test
+    void purgeProtectsKnowledgeAndInfrastructureEvenWithExplicitIds() {
+        Fixture f = fixture();
+        long ordinary = item(f.items(), "AGENT", "AGENT", "L2", "method", "inferred", 0.8, false);
+        long knowledge = item(f.items(), "KNOWLEDGE", "KNOWLEDGE", "L1", "knowledge", "explicit", 1, false);
+        var owner = new MemoryItemStore.Ownership(null, "PROJECT", "PROJECT", "L1", "p", null, null, null);
+        var protectedIds = new java.util.ArrayList<>(List.of(knowledge));
+        for (String kind : List.of("project_document", "system_anchor", "graph_metadata")) {
+            var gov = new MemoryItemStore.Governance(null, kind, "explicit", "long", MemoryIdentity.REAL);
+            protectedIds.add(f.items().insert(owner, gov, "fact", kind, kind, 1, "manual", null, "[]"));
+        }
+        var service = new MemoryPurgeService(f.items(), f.revocations());
+        var explicit = new MemoryPurgeService.Filter(protectedIds, null, null, null, null, null, null);
+
+        assertEquals(List.of(ordinary), service.preview(null, 20).sample().stream().map(MemoryItemStore.ItemRow::id).toList());
+        assertEquals(0, service.preview(explicit, 20).matched());
+        assertEquals(0, service.purge(explicit));
+        assertEquals(1, service.purge(null));
+        assertEquals("revoked", f.items().findById(ordinary).orElseThrow().status());
+        for (long protectedId : protectedIds) {
+            var item = f.items().findById(protectedId).orElseThrow();
+            assertEquals("active", item.status());
+            assertFalse(f.revocations().blocked(item.fingerprint()));
+        }
+    }
+
     // ---------------------------------------------------------------- Agent 侧改写 / 遗忘（§9.1）
 
     private static MemoryExec exec(String agentId, String projectId, String sessionId, Long taskId) {

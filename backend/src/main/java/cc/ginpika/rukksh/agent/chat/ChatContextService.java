@@ -267,7 +267,7 @@ public class ChatContextService {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "本轮用户消息已无法在当前会话读取");
         }
         ContextPlan.Stage stage = compaction == null ? null
-                : compaction.toPlanStage(row.id(), sceneId, turnId, visible);
+                : compaction.toPlanStage(row.id(), sceneId, turnId);
         ContextRequest request = contextRequest(row, target, promptId, contextWindow,
                 userQuery == null ? "" : userQuery, preview);
         List<ContextFragment> extras = sceneExtras(scene);
