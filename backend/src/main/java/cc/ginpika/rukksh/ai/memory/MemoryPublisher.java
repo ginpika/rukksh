@@ -45,6 +45,8 @@ public class MemoryPublisher {
     private final MemoryHandoffStore handoffs;
     private final MemoryPromotionStore promotions;
     private final MemoryItemStore items;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MemoryItemEmbeddingWriter embeddings;
 
     public MemoryPublisher(MemoryShareStore shares, MemoryHandoffStore handoffs,
                            MemoryPromotionStore promotions, MemoryItemStore items) {
@@ -228,6 +230,7 @@ public class MemoryPublisher {
                     new MemoryItemStore.Governance(agent, exec.narrative() ? "fiction" : "inferred",
                             "inferred", "long", exec.identityOrInferred()), "knowledge", title, content,
                     0.8, "auto", null, null);
+            if (embeddings != null) embeddings.complementAsync(id);
         }
         long itemId = id;
         return cc.ginpika.rukksh.ai.core.MemoryScopeCtx.run(exec, () -> handoff

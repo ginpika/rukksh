@@ -1,13 +1,5 @@
 package cc.ginpika.rukksh.web.controller;
 
-import cc.ginpika.rukksh.agent.roundtable.RoundtableAgenda;
-import cc.ginpika.rukksh.agent.roundtable.RoundtableDiscussionRuntime;
-import cc.ginpika.rukksh.agent.roundtable.RoundtableLiveBus;
-import cc.ginpika.rukksh.agent.roundtable.RoundtableSessionService;
-import cc.ginpika.rukksh.agent.roundtable.store.RoundtableTodoStore;
-import cc.ginpika.rukksh.agent.roundtable.RoundtableTopicService;
-import cc.ginpika.rukksh.agent.roundtable.RoundtableWorkRuntime;
-import cc.ginpika.rukksh.agent.roundtable.RoundtableWorkflowService;
 import cc.ginpika.rukksh.agent.member.AgentAnchorService;
 import cc.ginpika.rukksh.agent.member.AgentDirectory;
 import cc.ginpika.rukksh.agent.member.AgentPromptService;
@@ -19,7 +11,6 @@ import cc.ginpika.rukksh.agent.runtime.ExecStore;
 import cc.ginpika.rukksh.agent.runtime.TaskStore;
 import cc.ginpika.rukksh.agent.subagent.SubagentService;
 import cc.ginpika.rukksh.ai.knowledge.recall.RagRecallStore;
-import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import cc.ginpika.rukksh.agent.member.AgentDtos;
 import cc.ginpika.rukksh.agent.member.AgentStore.AgentRow;
 import cc.ginpika.rukksh.ai.core.prompt.dto.PromptDtos;
@@ -28,20 +19,15 @@ import cc.ginpika.rukksh.web.sso.SsoUser;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -54,21 +40,12 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
- * 多智能体接口：名册（配置面）+ 圆桌会话（对话面）+ 话题与事件（状态机面）。
- *
- * <p>与首页对话接口（{@code /api/chat*}）刻意分开：多智能体有自己的会话与消息，
- * 页面上也不复用对话页，所以路径、事件名、返回结构都自成一套，互不影响。
- *
- * <p>流式事件（{@code POST /api/agents/chat/stream}）按发生顺序推：
- * {@code topic}（话题确定）→ 每位成员一组 {@code speaker} / {@code reasoning} · {@code content} ·
- * {@code tool} / {@code speakerEnd} → 收束时 {@code topicEnd} → {@code done}（本轮摘要）；
- * 出错推 {@code error}。
+ * 智能体名册与单 Agent 后台接口：名册配置、提示词、图谱人格锚点、心跳与职责、子代理、RAG 召回观测台。
+ * 多智能体群聊接口由统一的 {@link GroupChatController}（{@code /api/groups/**}）提供。
  */
 @RestController
 @RequestMapping("/api/agents")
 public class AgentController {
-
-    private static final Logger log = LoggerFactory.getLogger(AgentController.class);
 
     /** SSE 流最长保持：与 nginx 的 proxy_read_timeout（300s）对齐 */
     private static final long STREAM_TIMEOUT_MS = 300_000L;
@@ -77,10 +54,6 @@ public class AgentController {
     private static final long PULSE_MS = 2_000L;
     private static final long PING_MS = 15_000L;
 
-    /** 圆桌流的事件名：这一轮的收尾（成功）与出错——订阅者据此关掉连接 */
-    private static final String EVENT_DONE = "done";
-    private static final String EVENT_ERROR = "error";
-
     /** 资源视图窗口上限（一年） */
     private static final int RESOURCE_HOURS_MAX = 24 * 365;
 
@@ -88,8 +61,6 @@ public class AgentController {
     private static final int CHARS_PER_TOKEN = 3;
 
     private final AgentDirectory peers;
-    private final RoundtableSessionService sessions;
-    private final RoundtableTopicService topics;
     private final AgentPromptService peerPrompts;
     private final AgentAnchorService peerAnchors;
     private final ObjectMapper om;
@@ -104,36 +75,22 @@ public class AgentController {
     private final SubagentService subagent;
     /** RAG 召回留痕：各 Agent 的「RAG 召回」子页（只读 + 清空） */
     private final RagRecallStore ragRecalls;
-    /** 一轮圆桌发言在独立线程里跑（虚拟线程）：边收 LLM 边推前端，不占请求线程 */
+    /** 后台观测台 SSE 流式推送线程 */
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
-    /** 圆桌的讨论运行时（事件驱动协调器）：USER_MESSAGE / 取消 / 场外报告的事件入口 */
-    private final RoundtableDiscussionRuntime runtime;
-    /** 会话级运行时广播：一次推进的过程事件推给当前订阅者（见 {@link RoundtableLiveBus}） */
-    private final RoundtableLiveBus liveBus;
-    /** 执行态聚合：页面「执行态」图的数据源（讨论节点 + 成员二维状态 + 共享任务区） */
-    private final RoundtableWorkflowService workflowFlow;
-    /** 执行态运行时：人从卡片上干预任务板（放弃 / 跳过 / 立刻检查）时，由它改状态并重新调度 */
-    private final RoundtableWorkRuntime workRuntime;
-    /** 共享任务区：干预之后读回那一条（状态 + 优先级）给页面 */
-    private final RoundtableTodoStore taskBoard;
-    private final cc.ginpika.rukksh.agent.roundtable.CollaborationTaskLifecycle lifecycle;
     private cc.ginpika.rukksh.coding.CodingService coding;
-    @org.springframework.beans.factory.annotation.Autowired
-    public void setCoding(@org.springframework.context.annotation.Lazy cc.ginpika.rukksh.coding.CodingService coding){this.coding=coding;}
 
-    public AgentController(AgentDirectory peers, RoundtableSessionService sessions, RoundtableTopicService topics,
-                                AgentPromptService peerPrompts, AgentAnchorService peerAnchors,
-                                ObjectMapper om,
-                                HeartbeatService heartbeat, HeartbeatDashboardService dashboard,
-                                PlanStore plans, ExecStore execs,
-                                TaskStore tasks, SubagentService subagent, RagRecallStore ragRecalls,
-                                RoundtableDiscussionRuntime runtime, RoundtableLiveBus liveBus,
-                                RoundtableWorkflowService workflowFlow,
-                                RoundtableWorkRuntime workRuntime, RoundtableTodoStore taskBoard,
-                                cc.ginpika.rukksh.agent.roundtable.CollaborationTaskLifecycle lifecycle) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setCoding(@org.springframework.context.annotation.Lazy cc.ginpika.rukksh.coding.CodingService coding) {
+        this.coding = coding;
+    }
+
+    public AgentController(AgentDirectory peers,
+                           AgentPromptService peerPrompts, AgentAnchorService peerAnchors,
+                           ObjectMapper om,
+                           HeartbeatService heartbeat, HeartbeatDashboardService dashboard,
+                           PlanStore plans, ExecStore execs,
+                           TaskStore tasks, SubagentService subagent, RagRecallStore ragRecalls) {
         this.peers = peers;
-        this.sessions = sessions;
-        this.topics = topics;
         this.peerPrompts = peerPrompts;
         this.peerAnchors = peerAnchors;
         this.om = om;
@@ -144,12 +101,6 @@ public class AgentController {
         this.tasks = tasks;
         this.subagent = subagent;
         this.ragRecalls = ragRecalls;
-        this.runtime = runtime;
-        this.liveBus = liveBus;
-        this.workflowFlow = workflowFlow;
-        this.workRuntime = workRuntime;
-        this.taskBoard = taskBoard;
-        this.lifecycle=lifecycle;
     }
 
     // ---------- 名册（配置面） ----------
@@ -481,190 +432,6 @@ public class AgentController {
             }
         });
         return emitter;
-    }
-
-    // ---------- 圆桌会话（对话面） ----------
-
-    @GetMapping("/sessions")
-    public List<AgentDtos.SessionView> sessions() {
-        return sessions.sessions();
-    }
-
-    /** 新建会话：body 里带 memberIds 就只让那几位上桌；不带（null） = 全体名册 */
-    @PostMapping("/sessions")
-    public AgentDtos.NewSession createSession(
-            @RequestBody(required = false) AgentDtos.NewSessionRequest req) {
-        return sessions.createSession(req == null ? null : req.memberIds(), req == null ? null : req.projectId());
-    }
-
-    @GetMapping("/sessions/{id}")
-    public AgentDtos.SessionView session(@PathVariable String id) {
-        return sessions.session(id);
-    }
-
-    @DeleteMapping("/sessions/{id}")
-    public Map<String, String> deleteSession(@PathVariable String id) {
-        lifecycle.delete(id);
-        return Map.of("sessionId", id);
-    }
-
-    /** 会话的消息；带 topicId 时只看那一次话题 */
-    @GetMapping("/sessions/{id}/messages")
-    public List<AgentDtos.MessageView> messages(@PathVariable String id,
-                                                     @RequestParam(required = false) String topicId) {
-        return sessions.messages(id, topicId);
-    }
-
-    /**
-     * 某条发言当时的原始上下文（点开一条成员发言，看它当时到底看到了什么：
-     * system 里的人格与协作规程、调度器给的那条 user 里的公开记录与此刻局面、以及挂了哪些工具）。
-     *
-     * <p>与对话页「查看原始上下文」的区别：那个是「此刻再发一条会发什么」，这个是**当时真正发出去的那一份**。
-     */
-    @GetMapping("/messages/{id}/context")
-    public AgentDtos.MessageContext messageContext(@PathVariable long id) {
-        return new AgentDtos.MessageContext(id, sessions.contextOf(id).orElse(null));
-    }
-
-    @GetMapping("/sessions/{id}/topics")
-    public List<AgentDtos.TopicView> topics(@PathVariable String id) {
-        return topics.topics(id);
-    }
-
-    /**
-     * 执行态图的数据源，按视角分两种：
-     * <ul>
-     *   <li><b>不带 sessionId</b>——Agent 视角：全局名册上所有智能体此刻的执行态（跨会话），不绑定会话；</li>
-     *   <li><b>带 sessionId</b>——任务视角：某张桌子此刻的编排全貌（成员 + 该会话的共享任务区）。</li>
-     * </ul>
-     */
-    @GetMapping("/workflow")
-    public AgentDtos.WorkflowView workflow(@RequestParam(required = false) String sessionId,
-                                          jakarta.servlet.http.HttpServletRequest request) {
-        return sessionId == null || sessionId.isBlank()
-                ? workflowFlow.overview(codingOwner(request)) : workflowFlow.view(sessionId,codingOwner(request));
-    }
-
-    /**
-     * 某条待办的执行历史（含思考链 / 过程分段）：点开执行态里的一条任务，看 Agent 到底在干嘛。
-     */
-    @GetMapping("/todos/{id}/runs")
-    public List<AgentDtos.WorkRunView> todoRuns(@PathVariable String id,
-                                                @RequestParam(defaultValue = "10") int limit) {
-        return workflowFlow.todoRuns(id, Math.max(1, Math.min(limit, 50)));
-    }
-
-    // ---------- 执行态卡片上的三项人工干预 ----------
-    //
-    // 都不打断正在跑的那次 TURN（不抢占）：只改任务板 + 重新评估可开工，页面靠轮询刷新。
-    // drop 会解锁它的下游（dropped 视为依赖已满足）；defer / check 只动优先级。
-
-    /** 放弃一条：置 dropped（它的下游依赖随之解锁）。 */
-    @PostMapping("/todos/{id}/drop")
-    public AgentDtos.TodoPatch dropTodo(@PathVariable String id,jakarta.servlet.http.HttpServletRequest request) {
-        try(var actor=cc.ginpika.rukksh.ai.core.UserScope.bind(codingOwner(request))) {
-            return todoPatch(id, workRuntime.drop(id));
-        }
-    }
-
-    /** 暂时跳过：压到最低优先级（待办直接压；进行中的先放回队列，跑完不被收成完成、转而排最后）。 */
-    @PostMapping("/todos/{id}/defer")
-    public AgentDtos.TodoPatch deferTodo(@PathVariable String id,jakarta.servlet.http.HttpServletRequest request) {
-        try(var actor=cc.ginpika.rukksh.ai.core.UserScope.bind(codingOwner(request))) {
-            return todoPatch(id, workRuntime.defer(id));
-        }
-    }
-
-    /** 立刻检查：拉满优先级插到该成员队首并叫起它的执行线程（受阻的先放回待做，才跑得起来）。 */
-    @PostMapping("/todos/{id}/check")
-    public AgentDtos.TodoPatch checkTodo(@PathVariable String id,jakarta.servlet.http.HttpServletRequest request) {
-        try(var actor=cc.ginpika.rukksh.ai.core.UserScope.bind(codingOwner(request))) {
-            return todoPatch(id, workRuntime.checkNow(id));
-        }
-    }
-
-    /** 干预结果：读回那一条（不存在时状态为空、优先级为 0） */
-    private AgentDtos.TodoPatch todoPatch(String id, boolean ok) {
-        RoundtableTodoStore.TodoRow row = taskBoard.todo(id).orElse(null);
-        return new AgentDtos.TodoPatch(ok, id, row == null ? null : row.status(),
-                row == null ? 0 : row.priority());
-    }
-
-    // ---------- 说话（SSE） ----------
-
-    /**
-     * 人往圆桌说一句话：这一句会依次引出一串成员发言，增量边跑边推。
-     *
-     * <p>没有会话 id 时用最近一个会话（没有就新建），与对话页的「直接开说」手感一致。
-     *
-     * <p><b>本接口只是「订阅 + 投递」，不承担执行的生命周期</b>：先订阅该会话的运行时事件流，
-     * 再把这一轮排进会话议程，随即返回 emitter。执行跑在议程线程上，与这条连接无关——
-     * 断线只是没人看（已说出的内容照常落库），300s 也不再是整轮的上限。
-     * 详见 {@link RoundtableAgenda} 与 {@link RoundtableLiveBus}。
-     */
-    @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter chatStream(@RequestBody AgentDtos.SendRequest req, jakarta.servlet.http.HttpServletRequest request) {
-        String input = req == null || req.input() == null ? "" : req.input().strip();
-        if (input.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "input 为空");
-        }
-        String sessionId = req.sessionId() == null || req.sessionId().isBlank()
-                ? sessions.sessions().stream().findFirst()
-                        .map(AgentDtos.SessionView::id)
-                        .orElseGet(() -> sessions.createSession(null).sessionId())
-                : req.sessionId();
-        /* 这一次交互的关联 id：本连接只转发它的事件——同会话并发的两条消息因此互不串台。
-           它同时就是将来接上事件正本时的 correlation_id */
-        sessions.requireDiscussable(sessionId);
-        String runId = UUID.randomUUID().toString();
-        SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
-        AtomicBoolean alive = new AtomicBoolean(true);
-        /* 先订阅、再投递：本轮开头的事件不会漏在订阅之前 */
-        Runnable unsubscribe = liveBus.subscribe(sessionId, (rid, name, payload) -> {
-            if (!runId.equals(rid)) {
-                return true;    // 别的交互的事件：不转发，也不影响本订阅
-            }
-            if (!alive.get()) {
-                return false;
-            }
-            boolean sent = sendQuiet(emitter, alive, name, payload);
-            if (sent && (EVENT_DONE.equals(name) || EVENT_ERROR.equals(name))) {
-                /* 本轮到此为止：关掉连接。执行侧早已收尾，SSE 只是订阅者 */
-                emitter.complete();
-            }
-            return sent && alive.get();
-        });
-        emitter.onCompletion(() -> {
-            alive.set(false);
-            unsubscribe.run();
-        });
-        emitter.onTimeout(() -> {
-            alive.set(false);
-            unsubscribe.run();
-            emitter.complete();
-        });
-        emitter.onError(e -> {
-            alive.set(false);
-            unsubscribe.run();
-        });
-
-        /* 运行时按明确的调整意图区分普通对话与重新规划，按序发布并推 done / error。
-           控制器只负责构造事件及订阅本次交互的事件流。 */
-        try(var actor=cc.ginpika.rukksh.ai.core.UserScope.bind(codingOwner(request))){
-            runtime.submitUserMessage(sessionId, input, req.modelId(), req.speakerStrategy(), runId,
-                    Boolean.TRUE.equals(req.redirectWork()));
-        }
-        return emitter;
-    }
-
-    /** 人打断当前发言（页面的「停止」按钮）：正在说话的那位就此打住，已说出的部分照常落库 */
-    @PostMapping("/chat/stop")
-    public Map<String, Boolean> stop(@RequestBody AgentDtos.SendRequest req) {
-        String sessionId = req == null ? null : req.sessionId();
-        if (sessionId == null || sessionId.isBlank()) {
-            return Map.of("stopped", false);
-        }
-        return Map.of("stopped", runtime.cancel(sessionId));
     }
 
     // ---------- 映射与流助手 ----------

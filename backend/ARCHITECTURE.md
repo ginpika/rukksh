@@ -1,81 +1,96 @@
-# 后端架构与协作入口
+# 后端架构总览（Round 3 统一架构）
 
-本项目采用按功能组织的模块化单体。Spring 负责依赖注入，SQLite 保存会话、任务和过程正本；模型调用无状态，执行状态通过调用参数、作用域和持久化记录传递。
+Rukksh 是一款**单人本地优先（Single-Owner Local-First）的 AI 伙伴系统**，采用按能力域组织的 Spring Boot 模块化单体 + SQLite（WAL + `transaction_mode=IMMEDIATE` + `busy_timeout=15000`）持久化正本。模型调用完全无状态，运行态通过显式参数、上下文工程、任务检查点与持久化存储传递。
 
-参考 [Anthropic 的 Building effective agents](https://www.anthropic.com/engineering/building-effective-agents) 中简单、可组合的工作流与 Agent 循环，以及 [LangChain4j 的 Agent 文档](https://docs.langchain4j.dev/tutorials/agents/) 对执行、观测和人类参与的区分。这里采用职责划分，不为对齐框架而新增框架依赖。
+> SSO 仅作为单人门禁（`rukksh.sso.single-owner-only=true`），不承载企业多租户权限治理负担。
 
-## 阅读顺序
-
-1. `web/controller/ChatController`：HTTP 与 SSE、断线续传，对接对应应用服务。
-2. `agent/chat/ChatTurnRunner`：单轮任务登记、流式回调、停止、回复和过程落库；通过 `ChatExecution` 接入圆桌。
-3. `agent/runtime/AgentRuntime`：唯一的模型 → 工具 → 模型循环，通过回调交付过程与结果。
-4. `agent/chat/ChatContextService`：单聊请求体与原始上下文预览，共用 `agent/context/ContextBuilder` 和历史回放。
-5. `agent/chat/ChatToolDispatcher`：校验后分发给知识、终端、计划、子代理、待办和项目能力。
-6. `agent/chat/ChatTurnCompletion`：回答完成后的记忆采集、工作检查点、自动命名和通知。
+## 核心架构分层与调用拓扑
 
 ```mermaid
 flowchart TD
-    Web[HTTP / SSE] --> Sessions[ChatSessionService / ChatLiveStore]
-    Web --> Chat[ChatTurnRunner]
-    Web --> Context[ChatContextService]
-    Chat --> Context
-    Chat --> Loop[AgentRuntime]
-    Chat --> Tools[ChatToolDispatcher]
-    Chat --> Completion[ChatTurnCompletion]
-    Background[AgentRunner：心跳 / 计划 / 子代理] --> Loop
-    Roundtable[RoundtableChatService：成员发言] --> Chat
-    Roundtable --> RoundContext[RoundtableContextBuilder]
-    Roundtable --> TaskTools[RoundtableTaskTools]
-    TaskTools --> Events[RuntimeEventBus]
-    Events --> Scheduling[讨论 / 工作运行时]
-    Tools --> Capabilities[知识 / 记忆 / 终端 / 项目]
+    Web["Web / HTTP / SSE / WS 接入层 (web/*)"]
+    Web --> Chat["单聊用例 (agent/chat)"]
+    Web --> Group["多智能体群聊 (agent/group)"]
+    Web --> Coding["AI IDE 编程工作台 (coding/*)"]
+    Web --> Heartbeat["后台心跳与常驻职责 (agent/heartbeat)"]
+
+    Chat --> ContextV3["Context Engine v3 (agent/context)"]
+    Chat --> Runtime["AgentRuntime (agent/runtime)"]
+    Group --> GroupCtx["GroupContextAssembler"]
+    Group --> Runtime
+    Heartbeat --> Runner["AgentRunner (agent/runtime)"]
+    Subagent["统一有界 SubAgent 引擎 (agent/subagent)"] --> Runner
+    Peer["实名成员异步消息 (agent/peer)"] --> Runner
+    Runner --> Runtime
+
+    Runtime --> SharedLoop["共享运行时底座 (ai/runtime)"]
+    Coding --> SharedLoop
+
+    subgraph SharedLoop["ai/runtime 共享协议与韧性底座"]
+        ML["ModelLoop (含重试退避/抖动/Retry-After/CallControl)"]
+        OC["OutputContinuation (截断自动续接)"]
+        Spill["ToolOutputSpill (超长输出落盘保护)"]
+        TB["ToolBatchExecutor (有界并行批执行)"]
+        Cal["CalibratedTokenEstimator (在线 EWMA 校准)"]
+        CWM["ContextWindowManager (多模态安全窗口管理)"]
+    end
+
+    ContextV3 --> MemoryV7["Memory v7 个人记忆 (ai/memory)"]
+    ContextV3 --> Knowledge["Document KG & RAG (ai/knowledge)"]
+    SharedLoop --> LLM["OpenAiChatClient / AnthropicMessagesStream (ai/llm)"]
 ```
 
-## 模块职责
+## 五大核心支柱
 
-| 模块 | 职责与边界 |
-| --- | --- |
-| `web` | 请求校验、HTTP 状态码、SSE 传输；不组装模型请求或执行工具 |
-| `agent/chat` | 单聊用例、会话管理、运行中的输出、子代理结论投递 |
-| `agent/roundtable` | 成员发言、话题状态、讨论调度、共享任务执行；公开记录和局面组装归 ContextBuilder，共享任务修改和事件归 TaskTools |
-| `agent/runtime` | 模型循环、独立任务执行、任务状态、工具执行记录、恢复与事件 |
-| `agent/context` | 按稳定顺序组合历史、知识、记忆、待办和子代理状态 |
-| `ai/core` | 提示词、工具协议、参数校验、作用域与公共值类型 |
-| `ai/llm` | 模型 HTTP 协议与流式解析 |
-| `ai/knowledge`、`ai/memory` | 各自的能力与存储，不回调 Agent 编排层 |
-| `ai/computer` | 计算机能力域：`terminal` 保留 Docker / SSH 终端，`window` 提供桌面本机窗口截图，`browser` 提供隔离 Chrome 与本机扩展连接；工具适配位于 `integration`，不回调 Agent 编排层 |
-| `ai/comfyui` | 独立的远程工作流绘图能力：端点与档案配置、提交与等待、图片持久化；工具适配位于 `integration`，其他功能直接调用 `ComfyUiService` |
-| `project` | 项目与跨会话进度数据；用户与 Agent 的项目操作共用 ProjectWorkflowService |
-| `todo` | 个人事项、真实投入、每日回顾和历史统计；按登录用户隔离，仅关联已有项目标签，不复用 Agent 执行任务或会话进度 |
+### 1. 共享运行时底座（`ai/runtime` + `agent/runtime`）
+所有场景（单聊、群聊、子代理、心跳/计划、实名成员委派、AI IDE Coding）共用同一套底层运行协议与韧性机制：
+- **`ModelLoop`**：唯一模型 ↔ 工具往返协议循环；支持派生可取消 `CallControl`、可重试失败指数退避 + 抖动 + `Retry-After`、重试前 `retrying` 流式重置（杜绝 SSE 正文拼接污染）、`tool_choice="none"` 优雅收尾。
+- **`OutputContinuation`**：主线与 Coding 共用的输出截断续接能力——当上游返回 `finish_reason = length | max_tokens` 时，丢弃不完整 `tool_calls`、累积纯文本段并自动续接。
+- **`ToolOutputSpill`**：统一超长工具输出落盘保护，避免单次 MB 级工具输出膨胀 `chat_message.tool_rounds` 与 JVM 堆。
+- **`ToolBatchExecutor`**：跨场景共享的有界并发（`MAX_PARALLEL=4`）虚拟线程批执行器，自动透传 `UserScope` / `MemoryScopeCtx` / `AgentScope`，取消信号即时穿透。
+- **`AgentRunner` & `TaskRecovery`**：运行中逐轮落结构化 JSON `memory_checkpoint`（含 `work` 数组供 `WorkingSetRestorer` 重启还原），异常/取消兜底落终态（零僵尸 `running` 任务），重启时将中断在途的 `tool_execution` 置为 `uncertain`。
 
-## 抽象的取舍
+### 2. Memory v7 个人记忆与 Document KG 物理分离（`ai/memory` ↔ `ai/knowledge`）
+- **物理隔离、联邦召回**：个人长期记忆（`graph_claim` / `USER` & `AGENT` & `PROJECT`）与文档知识图谱（`graph_entity` / `graph_relation`，`namespace='knowledge'`）物理分离；知识图谱实体不再向 `graph_claim` 写入 JSON 镜像，清空个人记忆（`MemoryItemStore.clearAll(true)`）绝不误删文档知识图谱。
+- **诚实审计与单人自编辑**：`MemoryItemStore.insertPersonal(...)` 如实记录 `actor_kind=AGENT` 与 `turn_id`；`MemoryEditService` 在个人模式下允许 Agent 按用户明确要求更新/遗忘 `USER` 画像与 `PROJECT × L1` 结论。
+- **时间演化与预算护栏**：`MemoryItemRecall` 结合作用域差异化时间衰减、`access_count` 强化与 `salience` 综合排序；`MemorySnapshotBuilder` 将非指令/非置顶 `USER` 画像预算封顶在总记忆预算的 35%，防止挤压项目记忆与工作集；`MemoryProvider` 将 `directive` 放入 `Layer.TASK / Trust.AUTHORITATIVE_STATE`，其余动态记忆放入 `Layer.EVIDENCE / Trust.DATA`。
+- **KV-Cache 友好的中轮刷新与夜间整理**：`MemoryLiveContext` 先用 O(1) 水印短路，仅在有变动时以尾部 `<context-reminder source="memory_delta">` 追加；`MemoryMaintenanceService` 定期清理过期快照并归档长期未访问的低显著度情节。
 
-- 删除纯转发的 `ChatService`；控制器按用例对接会话、执行、观测和续传服务。流式契约归 `ChatStream`。
-- `TaskRunner` 只有 `AgentRunner` 一个实现，且调用方没有实际的替换机制；将输入、结果、工具回调并入 `AgentRunner`，直接注入它。
-- `ConversationOrchestrator` 只有圆桌一个实现，单聊也没有走这份事件接口；将快照并入 `RoundtableDiscussionRuntime`，保持两种会话独立编排。
-- 保留 `ChatExecution`：单聊和圆桌实际提供不同的会话落点、上下文和工具规则，共用一次执行流程。
-- 保留 `ContextProvider` 和 `SpeakerStrategy`：已有多种实现，分别组合不同上下文和支持用户选择发言策略。
-- 保留 chat 包定义的子代理端口：它们隔离模块依赖，避免工具派发、后台执行和结论投递形成构造环。
+### 3. Context Engine v3（`agent/context` + `agent/chat`）
+- **KV-Cache 零击穿不变量**：
+  - `tools` 顺序恒定为 `[core..., read_context_source, sticky_deferred...]`，粘性延迟工具持久化在 `hub_session.loaded_tools_json` 中；
+  - `ChatSteering` 与 `CodingMemory` 绝不原地改写 `messages[0]` / `messages[1]`，所有中轮补充与记忆增量均以尾部 `<context-reminder>` 追加；
+  - `CalibratedTokenEstimator` 基于供应商真实 `prompt_tokens` 做在线 EWMA 校准，多模态图片固定成本核算，彻底消除 Base64 图像导致的错误溢出与压缩风暴。
+- **保留 R1 Role-Play Scene Fork，移除 R2/R3 历史包袱**：完整保留 `hub_session.scene_fork_enabled` 与 `ChatScenes` 副本分叉/合并/丢弃能力；移除跨分支关联失忆（R2）与派生回复级联隐藏（R3），分支会话独立演进。
+- **SQL 切片与完整压缩覆盖**：`ContextProvider.fragmentsAfter(req, cutoff)` 在 SQL 层按压缩水位切片加载历史；`ChatCompactionService` 与 `ContextPlan` 完整纳入 `scene_summary`、`KIND_SUBAGENT`、`KIND_SUBAGENT_BATCH`。
+- **Anthropic 缓存写入全链路计费**：完整采集并计价 `cache_creation_input_tokens`（默认 `1.25×` 或显式 `cache_write_per_million`）。
 
-增加接口应有实际的多个实现或明确的模块依赖隔离目的。拆类应围绕能独立说明、测试和修改的职责；不要按每个步骤机械地建立 Service、Factory 或 Manager。新能力优先放入现有能力域，编排只负责连接它们。
+### 4. 五大多智能体协同场景与统一 SubAgent 内核
+- **单聊委派（`agent/subagent`）**：单一有界、可取消的 SubAgent 执行内核（同步/异步均过 `concurrency` 信号量、`CallControl` 取消登记与步数上限）；`ScopedSubagentRun` 支持 `round == MAX_MODEL_CALLS` 的 `tool_choice="none"` 优雅收尾；`SubagentDeliveryService` 固定批次总结的 `sceneId` 与原报告一致。
+- **多智能体群聊（`agent/group`）**：Grok 风格无状态机群聊，使用独立 `hub_session.routing_mode` 列、轮次串行防交错、`[PASS]` 首部缓冲防 SSE 闪现、`MemoryEvidence.ref` 标准 JSON 记忆取证、回退联动记忆撤回及内联窗口溢出兜底。
+- **后台心跳与常驻职责（`agent/heartbeat`）**：受控轮数 + 停机即取消 + `delegate_subagent` 与 `delegate_heartbeat` 共享单拍配额 + 后台工具面过滤不可路由工具（`chrome`/`web_browser`/`coding_task`）。
+- **实名成员异步消息（`agent/peer`）**：独立有界轮数与停机可取消，共享知识检索且隔离收件成员私有记忆。
+- **AI IDE 编程工作台（`coding/*`）**：独立沙箱副本、基线 Diff、操作日志与多角色只读专家（`CodingSubagents`），复用 `ModelLoop`、`ToolBatchExecutor`、`ContextWindowManager` 与 `CodingMemory`。
 
-## 人与 AI 如何修改和核查
+### 5. 模块边界与分层守门
+`LayeringTest`（ArchUnit）在每次构建时强制守门：
+- `ai.core` 不依赖 `ai.knowledge` / `ai.memory` / `agent`；
+- `ai.runtime` 不依赖 `agent` / `ai.memory` / `coding` / `web`；
+- `ai.knowledge` 与 `ai.memory` 互不反向依赖 `agent` 且彼此物理隔离；
+- `coding.{engine,context,repository,runner,store}` 不依赖 `agent` / `web`；
+- 非 `web` 包不依赖 Spring Web / Servlet 类型；`ChatContextService` 不执行模型或工具。
+
+## 修改索引
 
 | 想修改的行为 | 首先查看 |
 | --- | --- |
-| 请求、停止、SSE 与续传 | ChatController、ChatTurnRunner、ChatStream、ChatLiveStore |
-| 人格、历史预算、工具面和上下文预览 | ChatContextService、ContextBuilder、History |
-| 单聊工具路由 | ChatToolDispatcher；工具本身仍负责授权 |
-| 轮末记忆归属与任务检查点 | ChatTurnCompletion |
-| 圆桌公开记录裁剪和当前局面 | RoundtableContextBuilder |
-| 主控权限、共享任务与依赖、单项派工、整体验收 | RoundtableTaskTools、CollaborationPlan |
-| 谁运行、插话、中断和过期结果 | RoundtableDiscussionRuntime、RoundtableWorkRuntime、RoundtableRevision |
-| 模型往返和原生工具消息协议 | AgentRuntime、ChatProtocol |
-
-改动必须保留以下协作行为：停止后保存已经产生的部分答复；失败任务可观测、会话可继续发送；原始上下文预览与实际发送共用组装路径；工具授权与记忆隔离仍在原能力边界执行；主控统一处理执行受阻，按需请求相关成员讨论或等待用户拍板。
-
-`LayeringTest` 检查能力域不反向依赖编排，以及编排不依赖 Web 控制器、上下文组装不执行模型或工具。执行内核、历史窗口、任务状态、记忆与项目续接由各自回归测试验证。测试使用模型替身，不代表真实供应商接口或浏览器端到端验证。
-
-Computer-use 的部署权限、扩展连接和 function calling 示例见 [`docs/computer-use.md`](../docs/computer-use.md)。终端迁入 `ai.computer.terminal`，既有 `/api/terminal`、`term_target`、`term_command` 与 `rukksh.terminal` 配置保持兼容。截图通过通用 `ToolOutput` 图像观察送入共享模型循环；计算机能力不另建 Agent 循环。
-
-2026-10-13 本次整理聚焦单聊执行与圆桌发言两个主要入口。知识入库、心跳和其他大型模块保留原有行为，后续整理应继续依据实际调用链，而非单凭文件行数拆分。
+| HTTP / SSE / 单人 SSO 门禁 | `web/sso/SsoInterceptor`、`web/controller/ChatController`、`GroupChatController` |
+| 单聊循环、停止、插话与流式重置 | `agent/chat/ChatTurnRunner`、`ChatSteering`、`ChatLiveStore` |
+| 上下文装配、KV-Cache 与 Role-Play Scene | `agent/chat/ChatContextService`、`ChatScenes`、`agent/context/ContextBuilder`、`ContextPlan` |
+| 共享模型循环、截断续接与超长输出落盘 | `ai/runtime/ModelLoop`、`OutputContinuation`、`ToolOutputSpill`、`ToolBatchExecutor`、`CalibratedTokenEstimator` |
+| 个人记忆 v7 与维护整理 | `ai/memory/MemoryPolicy`、`MemorySnapshotBuilder`、`MemoryLiveContext`、`MemoryMaintenanceService` |
+| 文档知识图谱与中英文混合 RAG | `ai/knowledge/store/GraphStore`、`ChunkStore`、`retrieval/FastSearchService`、`KeywordRecaller`、`EntityEnricher` |
+| 统一有界 SubAgent 与投递 | `agent/subagent/SubagentService`、`ScopedSubagentRun`、`agent/chat/SubagentDeliveryService` |
+| 多智能体群聊 | `agent/group/GroupChatService`、`GroupContextAssembler`、`GroupFloorScheduler`、`GroupSessionStore` |
+| 后台心跳与成员异步消息 | `agent/heartbeat/HeartbeatService`、`agent/peer/AgentMessageService` |
+| AI IDE 编程工作台 | `coding/CodingService`、`coding/engine/CodingSubagents`、`coding/integration/CodingMemory` |

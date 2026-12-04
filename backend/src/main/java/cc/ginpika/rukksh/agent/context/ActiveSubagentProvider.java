@@ -22,10 +22,15 @@ public class ActiveSubagentProvider implements ContextProvider {
     }
 
     @Override
+    public boolean dynamicTail() {
+        return true;
+    }
+
+    @Override
     public List<ContextFragment> fragments(ContextRequest req) {
         String text = systemSuffix(req);
         return text == null || text.isBlank() ? List.of()
-                : List.of(ContextFragment.system(ContextFragment.Layer.WORK, "active_subagents",
+                : List.of(ContextFragment.reminder(ContextFragment.Layer.WORK, "active_subagents",
                         ContextFragment.Trust.AUTHORITATIVE_STATE, text));
     }
 

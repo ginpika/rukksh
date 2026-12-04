@@ -17,8 +17,8 @@ public final class CodingTaskCommand {
             if (!args.get(key).isTextual()) throw new IllegalArgumentException(key + " 必须是字符串");
         });
         String action = args.path("action").asText();
-        if (!Set.of("list", "start", "read", "diff", "operations", "verify", "message", "resume", "cancel").contains(action))
-            throw new IllegalArgumentException("action 必须是 list/start/read/diff/operations/verify/message/resume/cancel");
+        if (!Set.of("list", "start", "read", "diff", "operations", "message", "resume", "cancel").contains(action))
+            throw new IllegalArgumentException("action 必须是 list/start/read/diff/operations/message/resume/cancel");
         if (!Set.of("list", "start").contains(action) && args.path("runId").asText().isBlank())
             throw new IllegalArgumentException("需要 runId");
         if (args.has("mode") && !Set.of("PLAN", "EDIT", "EXECUTE").contains(args.path("mode").asText()))

@@ -43,6 +43,12 @@ final class AnthropicMessagesStream {
                 data.append(line, 5, line.length());
             }
         }
+        // 兼容服务端在 message_stop 后直接 EOF 未补尾空行的情况，避免合法响应被误判断开
+        if (!stopped && !data.isEmpty()) {
+            JsonNode event = json.readTree(data.toString());
+            if (event != null && event.isObject()) accept(event);
+            data.setLength(0);
+        }
         if (!stopped || finishReason == null || blocks.values().stream().anyMatch(block -> !block.closed)) {
             throw new IOException("流式响应在完成前断开；未接收完整模型结果");
         }
@@ -146,9 +152,11 @@ final class AnthropicMessagesStream {
                 case "thinking" -> {
                     nativeBlock.put("thinking", nativeBlock.path("thinking").asText() + block.payload);
                     String signature = nativeBlock.path("signature").asText() + block.signature;
-                    if (signature.isEmpty()) throw new IOException("Anthropic 工具调用缺少思考签名");
-                    nativeBlock.put("signature", signature);
-                    signed = true;
+                    if (!signature.isEmpty()) {
+                        nativeBlock.put("signature", signature);
+                        signed = true;
+                    }
+                    // 兼容部分第三方 Anthropic 代理不返回思考签名的情况：不再硬抛 IOException 触发死循环重试
                 }
                 case "redacted_thinking" -> signed = true;
                 case "tool_use" -> appendCall(calls, block);
@@ -189,8 +197,7 @@ final class AnthropicMessagesStream {
         long writes = counts.path("cache_creation_input_tokens").asLong();
         Long input = count("input_tokens");
         if (input != null) input += reads + writes;
-        Usage usage = Usage.reported(input, count("output_tokens"), null, false, reads, 0);
-        return usage != null && writes != 0 ? usage.partial() : usage;
+        return Usage.reported(input, count("output_tokens"), null, false, reads, 0, writes);
     }
 
     private Long count(String name) {

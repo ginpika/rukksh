@@ -128,48 +128,84 @@ public class ChunkStore {
                 model);
     }
 
-    /** 同模型余弦 top-k（M0 暴力扫描） */
+    /** 同模型余弦 top-k（流式最小堆 + SQL 层直接剔除 disabled 块，避免禁用块挤占向量 Top-K 槽位） */
     public List<Long> topByCosine(String model, float[] qvec, int limit) {
-        List<EmbedRow> rows = embeddingsByModel(model);
-        double[][] scored = new double[rows.size()][2];
-        int n = 0;
-        for (EmbedRow r : rows) {
-            float sim = VectorMath.cosine(qvec, VectorMath.decode(r.bytes(), r.dim()));
-            if (sim > 0) {
-                scored[n][0] = r.chunkId();
-                scored[n][1] = sim;
-                n++;
+        if (model == null || model.isBlank() || qvec == null || qvec.length == 0 || limit <= 0) {
+            return List.of();
+        }
+        var topK = new cc.ginpika.rukksh.ai.core.util.HybridFusion.TopK(limit);
+        jdbc.query("SELECT e.chunk_id, e.dim, e.vec FROM chunk_embedding e "
+                + "JOIN chunks c ON c.id = e.chunk_id "
+                + "WHERE e.model = ? AND COALESCE(c.status, '') <> ?", rs -> {
+            while (rs.next()) {
+                double sim = VectorMath.cosine(qvec, VectorMath.decode(rs.getBytes("vec"), rs.getInt("dim")));
+                topK.offer(rs.getLong("chunk_id"), sim);
             }
-        }
-        java.util.Arrays.sort(scored, 0, n,
-                (a, b) -> Double.compare(b[1], a[1]));
-        List<Long> out = new ArrayList<>(Math.min(limit, n));
-        for (int i = 0; i < n && out.size() < limit; i++) {
-            out.add((long) scored[i][0]);
-        }
-        return out;
+            return null;
+        }, model, DocumentStore.STATUS_DISABLED);
+        return topK.ordered().stream().map(cc.ginpika.rukksh.ai.core.util.HybridFusion.ScoredId::id).toList();
     }
 
-    /** chunks_fts_meta（unicode61）：token 全部命中即收录（OR 组合），BM25 排序 */
+    /** chunks_fts_meta（unicode61）：过滤英文停用词后优先 AND、退化 OR，BM25 排序 */
     public List<Long> metaMatch(List<String> tokens, int limit) {
         if (tokens.isEmpty()) {
             return List.of();
         }
-        String match = tokens.stream()
+        List<String> effective = cc.ginpika.rukksh.ai.core.util.QueryTerms.filterEnStopwords(tokens);
+        if (effective.size() > 1) {
+            String andMatch = effective.stream().map(ChunkStore::ftsPhrase).collect(Collectors.joining(" AND "));
+            List<Long> hits = rank("chunks_fts_meta", andMatch, limit);
+            if (!hits.isEmpty()) {
+                return hits;
+            }
+        }
+        String match = effective.stream()
                 .map(ChunkStore::ftsPhrase)
                 .collect(Collectors.joining(" OR "));
         return rank("chunks_fts_meta", match, limit);
     }
 
-    /** chunks_fts_cn（trigram）：多短语 AND 组合 */
+    /** chunks_fts_cn（trigram）：优先多词 AND 保精度，无命中退化 OR；并支持 1-2 字中文短词子串回退 */
     public List<Long> cnMatch(List<String> phrases, int limit) {
         if (phrases.isEmpty()) {
             return List.of();
         }
-        String match = phrases.stream()
-                .map(ChunkStore::ftsPhrase)
-                .collect(Collectors.joining(" AND "));
-        return rank("chunks_fts_cn", match, limit);
+        List<String> trigramEligible = phrases.stream().filter(p -> p != null && p.length() >= 3).distinct().toList();
+        if (!trigramEligible.isEmpty()) {
+            if (trigramEligible.size() > 1 && trigramEligible.size() <= 4) {
+                String andMatch = trigramEligible.stream().map(ChunkStore::ftsPhrase).collect(Collectors.joining(" AND "));
+                List<Long> hits = rank("chunks_fts_cn", andMatch, limit);
+                if (!hits.isEmpty()) {
+                    return hits;
+                }
+            }
+            String orMatch = trigramEligible.stream()
+                    .limit(12)
+                    .map(ChunkStore::ftsPhrase)
+                    .collect(Collectors.joining(" OR "));
+            List<Long> hits = rank("chunks_fts_cn", orMatch, limit);
+            if (!hits.isEmpty()) {
+                return hits;
+            }
+        }
+        // 1-2 字短中文词（如「咖啡」「架构」「锁」）在 FTS5 trigram 下 0 命中，退化为按 chunks 子串匹配
+        List<String> shortTerms = phrases.stream().filter(p -> p != null && !p.isBlank()).distinct().limit(6).toList();
+        if (shortTerms.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder where = new StringBuilder("COALESCE(status, '') <> ? AND (");
+        List<Object> args = new ArrayList<>();
+        args.add(DocumentStore.STATUS_DISABLED);
+        for (int i = 0; i < shortTerms.size(); i++) {
+            if (i > 0) where.append(" OR ");
+            where.append("instr(title, ?) > 0 OR instr(content, ?) > 0");
+            args.add(shortTerms.get(i));
+            args.add(shortTerms.get(i));
+        }
+        where.append(")");
+        args.add(limit);
+        return jdbc.query("SELECT id FROM chunks WHERE " + where + " ORDER BY id DESC LIMIT ?",
+                (rs, i) -> rs.getLong(1), args.toArray());
     }
 
     private List<Long> rank(String table, String match, int limit) {

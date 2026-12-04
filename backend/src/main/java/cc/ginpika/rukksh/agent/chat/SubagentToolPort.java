@@ -74,4 +74,8 @@ public interface SubagentToolPort {
      * 这里只记下「该收了」，等最后一件跑完由它来收——否则一批刚派出去就会被判成 failed。
      */
     void closeRun(String runId);
+
+    /** 取消指定会话下的在途子代理 HTTP 请求（父会话停止或回退时调用）。 */
+    default void cancelSession(String hubId) {
+    }
 }

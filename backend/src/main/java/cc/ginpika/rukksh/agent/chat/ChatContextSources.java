@@ -42,7 +42,8 @@ public class ChatContextSources {
     private static final String SCOPED_SESSION = """
             WITH requested_scope(session_id, agent_id, project_id, builtin_id) AS (VALUES (?, ?, ?, ?)),
             source_session AS (
-                SELECT s.id, requested.agent_id, requested.project_id
+                SELECT s.id, requested.agent_id, requested.project_id,
+                       COALESCE(s.context_scope_revision, 0) AS scope_revision
                 FROM hub_session s JOIN requested_scope requested ON s.id = requested.session_id
                 WHERE s.mode = 'ai'
                   AND COALESCE(NULLIF(s.agent_id, ''), requested.builtin_id) = requested.agent_id
@@ -76,71 +77,12 @@ public class ChatContextSources {
                 )
                 """;
 
-    /** A branch copy is readable only while its original session binding and source message hold. */
-    public static final String COPY_SOURCE_VALID = """
-            NOT EXISTS (
-                SELECT 1 FROM chat_message_origin o WHERE o.message_id = m.id AND NOT EXISTS (
-                    SELECT 1 FROM chat_message_origin valid
-                    JOIN hub_session os ON os.id = valid.origin_session_id
-                    JOIN chat_message om ON om.id = valid.origin_message_id
-                        AND om.session_id = valid.origin_session_id
-                    WHERE valid.message_id = m.id
-                      AND COALESCE(os.context_scope_revision, 0) = valid.origin_scope_revision
-                      AND NOT EXISTS (
-                          SELECT 1 FROM memory_retracted_source r WHERE r.ref = 'chat_message:' || om.id
-                      )
-                )
-            )
-            """;
-
-    /** A derived message stays readable only while every recorded dependency is still available. */
-    private static final String DEPENDENCIES_VALID = """
-            NOT EXISTS (
-                SELECT 1 FROM chat_message_dependency d WHERE d.message_id = m.id AND NOT (
-                    (d.ref LIKE 'message:%' AND EXISTS (
-                        SELECT 1 FROM chat_message dm
-                        WHERE dm.id = CAST(SUBSTR(d.ref, 9) AS INTEGER) AND dm.session_id = s.id
-                          AND dm.role IN ('user', 'assistant')
-                          AND NOT EXISTS (
-                              SELECT 1 FROM memory_retracted_source r WHERE r.ref = 'chat_message:' || dm.id
-                          )
-                          AND (dm.kind IS NOT 'subagent' OR CASE
-                               WHEN NOT COALESCE(json_valid(dm.meta), 0) THEN 1
-                               WHEN json_extract(dm.meta, '$.contextScoped') IS 1
-                                   THEN json_extract(dm.meta, '$.execId') IN (SELECT id FROM source_subagent)
-                               WHEN json_extract(dm.meta, '$.execId') IS NULL THEN 1
-                               ELSE EXISTS (
-                                   SELECT 1 FROM task legacy
-                                   WHERE legacy.id = json_extract(dm.meta, '$.execId')
-                                     AND legacy.kind = 'subagent' AND legacy.session_id = s.id
-                                     AND legacy.agent_id = s.agent_id
-                                     AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r
-                                         WHERE r.ref = 'task:' || legacy.id)
-                               )
-                          END)
-                    )) OR (d.ref LIKE 'artifact:%' AND EXISTS (
-                        SELECT 1 FROM task_artifact da JOIN source_task st ON st.id = da.task_id
-                        WHERE da.id = CAST(SUBSTR(d.ref, 10) AS INTEGER)
-                          AND da.kind IN ('text', 'tool_result') AND da.content IS NOT NULL
-                          AND NOT EXISTS (
-                              SELECT 1 FROM memory_retracted_source r WHERE r.ref = 'task_artifact:' || da.id
-                          )
-                    )) OR (d.ref LIKE 'subagent:%' AND EXISTS (
-                        SELECT 1 FROM source_subagent v WHERE v.id = CAST(SUBSTR(d.ref, 10) AS INTEGER)
-                    ))
-                )
-            )
-            """;
-
     private static final String SCOPED_MESSAGES = """
             FROM chat_message m JOIN source_session s ON s.id = m.session_id
             WHERE m.role IN ('user', 'assistant')
               AND NOT EXISTS (
                   SELECT 1 FROM memory_retracted_source r WHERE r.ref = 'chat_message:' || m.id
-              )"""
-            + " AND " + COPY_SOURCE_VALID
-            + " AND " + DEPENDENCIES_VALID + """
-
+              )
               AND NOT EXISTS (
                   SELECT 1 FROM chat_turn ct LEFT JOIN task t ON t.id = ct.task_id
                   WHERE ct.session_id = s.id AND ct.task_id IS NOT NULL
@@ -156,31 +98,42 @@ public class ChatContextSources {
                    WHEN NOT COALESCE(json_valid(m.meta), 0) THEN 1
                    WHEN json_extract(m.meta, '$.contextScoped') IS 1
                        THEN json_extract(m.meta, '$.execId') IN (SELECT id FROM source_subagent)
+                         OR EXISTS (
+                             SELECT 1 FROM task copied
+                             WHERE copied.id = json_extract(m.meta, '$.execId')
+                               AND copied.session_id IS NOT s.id
+                               AND COALESCE(NULLIF(copied.agent_id, ''), s.agent_id) = s.agent_id
+                               AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r
+                                   WHERE r.ref = 'task:' || copied.id)
+                         )
                    WHEN json_extract(m.meta, '$.execId') IS NULL THEN 1
                    ELSE EXISTS (
-                       SELECT 1 FROM task legacy WHERE legacy.id = json_extract(m.meta, '$.execId')
-                         AND legacy.kind = 'subagent' AND legacy.session_id = s.id AND legacy.agent_id = s.agent_id
-                         AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r WHERE r.ref = 'task:' || legacy.id)
+                       SELECT 1 FROM task legacy
+                       WHERE legacy.id = json_extract(m.meta, '$.execId')
+                         AND legacy.kind = 'subagent' AND legacy.session_id = s.id
+                         AND legacy.agent_id = s.agent_id
+                         AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r
+                             WHERE r.ref = 'task:' || legacy.id)
                    )
               END)
               AND CASE
                    WHEN m.kind IS NOT 'subagent_batch' THEN 1
                    WHEN NOT COALESCE(json_valid(m.meta), 0) THEN 0
                    ELSE json_array_length(m.meta, '$.execIds') > 0
-                   AND json_array_length(m.meta, '$.messageIds') = json_array_length(m.meta, '$.execIds')
                    AND NOT EXISTS (
                        SELECT 1 FROM json_each(m.meta, '$.execIds') ids
                        WHERE ids.type IS NOT 'integer' OR ids.value NOT IN (SELECT id FROM source_subagent)
                    )
-                   AND NOT EXISTS (
-                       SELECT 1 FROM json_each(m.meta, '$.messageIds') ids
-                       WHERE ids.type IS NOT 'integer' OR NOT EXISTS (
-                           SELECT 1 FROM chat_message report
-                           WHERE report.id = ids.value AND report.session_id = s.id AND report.kind = 'subagent'
-                             AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r
-                                 WHERE r.ref = 'chat_message:' || report.id)
+                   AND (json_type(m.meta, '$.messageIds') IS NULL OR (
+                       json_type(m.meta, '$.messageIds') = 'array'
+                       AND json_array_length(m.meta, '$.messageIds') > 0
+                       AND NOT EXISTS (
+                           SELECT 1 FROM json_each(m.meta, '$.messageIds') mids
+                           WHERE mids.type IS NOT 'integer'
+                              OR EXISTS (SELECT 1 FROM memory_retracted_source r
+                                         WHERE r.ref = 'chat_message:' || mids.value)
                        )
-                   )
+                   ))
               END
             """;
 

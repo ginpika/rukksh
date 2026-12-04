@@ -222,21 +222,46 @@ public class SettingsService {
 
     // ---------- 运行时解析 ----------
 
+    /** 单一真相源：同一次模型解析同时决定端点、上下文窗口与输出上限，避免回退时端点与预算错配。 */
+    public record ResolvedModel(String id, ModelTarget target, int contextWindow, Integer maxOutputTokens) {
+        /** 兼容单元测试仅 stub 旧方法的 Mockito 替身；生产实例直接走 {@link SettingsService#resolveChat(String)}。 */
+        public static ResolvedModel resolve(SettingsService settings, String modelId) {
+            ResolvedModel direct = settings.resolveChat(modelId);
+            if (direct != null) {
+                return direct;
+            }
+            String id = settings.chatModelId(modelId);
+            String lookup = id != null ? id : modelId;
+            return new ResolvedModel(id, settings.resolveChatModel(lookup),
+                    settings.chatContextWindow(lookup), settings.chatOutputTokens(lookup));
+        }
+    }
+
+    /** 解析完整聊天模型配置：modelId 缺省 → 已保存默认 → 内置 env 项；不可用时回退首个可用模型，窗口与输出上限同步跟随。 */
+    public ResolvedModel resolveChat(String modelId) {
+        String id = chatModelId(modelId);
+        ModelTarget target = resolveModelById(id);
+        if (target.configured()) {
+            return new ResolvedModel(id, target, contextWindowForId(id), outputTokensForId(id));
+        }
+        for (ModelRow row : store.models()) {
+            ModelTarget candidate = toModelTarget(row);
+            if (candidate.configured()) {
+                return new ResolvedModel(row.id(), candidate, contextWindowForRow(row),
+                        positiveOrNull(row.maxOutputTokens()));
+            }
+        }
+        return new ResolvedModel(id, target, contextWindowForId(id), outputTokensForId(id));
+    }
+
     /** 默认聊天模型（无请求级指定时使用） */
     public ModelTarget chatModel() {
-        return resolveChatModel(null);
+        return resolveChat(null).target();
     }
 
     /** 解析聊天模型：modelId 缺省 → 已保存默认 → 内置 env 项；不可用时回退首个可用模型 */
     public ModelTarget resolveChatModel(String modelId) {
-        ModelTarget target = resolveModelById(chatModelId(modelId));
-        if (target.configured()) {
-            return target;
-        }
-        return store.models().stream()
-                .map(SettingsService::toModelTarget)
-                .filter(ModelTarget::configured)
-                .findFirst().orElse(target);
+        return resolveChat(modelId).target();
     }
 
     /** Resolve the selected identifier so long-running tasks can persist their model choice. */
@@ -251,8 +276,32 @@ public class SettingsService {
 
     /** Output capability cannot be inferred from the context window. Null uses provider defaults. */
     public Integer chatOutputTokens(String modelId) {
-        String id = chatModelId(modelId);
-        return ENV_ID.equals(id) ? null : store.model(id).map(ModelRow::maxOutputTokens).filter(value -> value > 0).orElse(null);
+        return resolveChat(modelId).maxOutputTokens();
+    }
+
+    private Integer outputTokensForId(String id) {
+        return id == null || ENV_ID.equals(id) ? null
+                : store.model(id).map(ModelRow::maxOutputTokens).filter(value -> value > 0).orElse(null);
+    }
+
+    private int contextWindowForId(String id) {
+        if (id != null && !ENV_ID.equals(id)) {
+            ModelRow row = store.model(id).orElse(null);
+            if (row != null) {
+                return contextWindowForRow(row);
+            }
+        }
+        Integer fallback = positiveOrNull(props.getContextWindow());
+        return fallback != null ? fallback : LlmProps.DEFAULT_CONTEXT_WINDOW;
+    }
+
+    private int contextWindowForRow(ModelRow row) {
+        Integer configured = positiveOrNull(row == null ? null : row.contextWindow());
+        if (configured != null) {
+            return configured;
+        }
+        Integer fallback = positiveOrNull(props.getContextWindow());
+        return fallback != null ? fallback : LlmProps.DEFAULT_CONTEXT_WINDOW;
     }
 
     /** 解析 Embedding 端点：mode=llm 复用某模型端点的 base-url/api-key，mode=custom 用独立端点 */
@@ -270,22 +319,9 @@ public class SettingsService {
         return new ModelTarget(llm.baseUrl(), llm.apiKey(), model);
     }
 
-    /** 本次聊天所用模型的上下文窗口（token 数） */
+    /** 本次聊天所用模型的上下文窗口（token 数），与实际回退后的端点保持一致 */
     public int chatContextWindow(String modelId) {
-        String id = normalize(modelId);
-        if (id == null) {
-            SettingRow setting = store.setting().orElse(null);
-            id = normalize(setting == null ? null : setting.defaultModelId());
-        }
-        if (id != null && !ENV_ID.equals(id)) {
-            ModelRow row = store.model(id).orElse(null);
-            Integer configured = positiveOrNull(row == null ? null : row.contextWindow());
-            if (configured != null) {
-                return configured;
-            }
-        }
-        Integer fallback = positiveOrNull(props.getContextWindow());
-        return fallback != null ? fallback : LlmProps.DEFAULT_CONTEXT_WINDOW;
+        return resolveChat(modelId).contextWindow();
     }
 
     /** 聊天可用性（内置或已配置任一模型） */

@@ -18,14 +18,13 @@ services:
     shm_size: '256mb'
     security_opt:
       - seccomp=./backend/browser-seccomp.json
-    # 按需用 backend/.env 覆盖部署参数（如 SSO / 代理）
+    # 兼容已有 backend/.env，新部署可在设置页保存应用参数。
     env_file:
       - path: ./backend/.env
         required: false
     environment:
       # 容器内固定为挂载卷路径，覆盖 .env 里相对 maven 工作目录的默认值
       RUKKSH_DB_PATH: "${RUKKSH_DB_PATH:-/data/rukksh.db}"
-      RUKKSH_ARTICLE_DIR: /data/article
       RUKKSH_PORT: "18081"
     volumes:
       # 持久化：SQLite 库 + markdown 文章目录

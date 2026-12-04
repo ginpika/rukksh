@@ -30,10 +30,12 @@ public class ProjectKnowledgeStore {
             + "LEFT JOIN roundtable_progress p ON p.session_id=s.id WHERE s.project_id=? AND s.mode='multi-agent' "
             + "AND t.status NOT IN ('done','dropped') AND NOT EXISTS(SELECT 1 FROM collaboration_task_archive a WHERE a.session_id=s.id)";
     private final JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.MemoryItemEmbeddingWriter embeddings;
     public ProjectKnowledgeStore(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     public String projectForSession(String session) {
-        return jdbc.query("SELECT project_id FROM hub_session WHERE id=? AND mode='multi-agent'",
+        return jdbc.query("SELECT project_id FROM hub_session WHERE id=? AND mode IN ('ai','group','multi-agent')",
                 (r,n) -> r.getString(1), session).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
     }
 
@@ -95,7 +97,11 @@ public class ProjectKnowledgeStore {
             jdbc.update("INSERT INTO project_document(project_id,doc_key,version,kind,title,content,retired,source_session_id,source_title,author,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     project,key,current+1,request.kind(),title,content,Boolean.TRUE.equals(request.retired()),session,sourceTitle,author,now);
         } catch (DuplicateKeyException conflict) { throw error(DomainException.ErrorKind.CONFLICT,"文档已有新版本，请重新读取后合并"); }
-        new cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore(jdbc).projectDocument(project,key,current+1,request.kind(),title,content,Boolean.TRUE.equals(request.retired()),author);
+        long claimId = new cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore(jdbc).projectDocument(
+                project, key, current + 1, request.kind(), title, content, Boolean.TRUE.equals(request.retired()), author);
+        if (embeddings != null && claimId > 0 && !Boolean.TRUE.equals(request.retired())) {
+            embeddings.complementAsync(claimId);
+        }
         return read(project,key,null);
     }
 
@@ -105,6 +111,25 @@ public class ProjectKnowledgeStore {
         int total=jdbc.queryForObject("SELECT count(*)"+WORK,Integer.class,project);
         int blocked=jdbc.queryForObject("SELECT count(*)"+WORK+" AND t.status='blocked'",Integer.class,project);
         int done=jdbc.queryForObject("SELECT count(*) FROM collaboration_plan c JOIN hub_session s ON s.id=c.session_id WHERE s.project_id=? AND c.phase='completed'",Integer.class,project);
+        if (total == 0) {
+            // 优先聚合当前活跃的 personal_todo 关联项目待办（替代已退役的 roundtable_todo）
+            int liveOpen = jdbc.queryForObject(
+                    "SELECT count(*) FROM personal_todo WHERE project_id = ? AND status NOT IN ('done','cancelled')",
+                    Integer.class, project);
+            int liveDone = jdbc.queryForObject(
+                    "SELECT count(*) FROM personal_todo WHERE project_id = ? AND status = 'done'",
+                    Integer.class, project);
+            if (liveOpen > 0 || liveDone > 0) {
+                var liveWork = jdbc.query(
+                        "SELECT '' AS sid, '' AS stitle, CAST(id AS TEXT), title, status, COALESCE(user_id,''), COALESCE(note,''), '', 0 "
+                                + "FROM personal_todo WHERE project_id = ? AND status NOT IN ('done','cancelled') "
+                                + "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+                        (r, n) -> new Work(r.getString(1), r.getString(2), r.getString(3), r.getString(4),
+                                r.getString(5), r.getString(6), r.getString(7), r.getString(8), r.getBoolean(9)),
+                        project, limit, offset);
+                return new Progress(done + liveDone, liveOpen, 0, new Page<>(liveWork, liveOpen, offset, limit));
+            }
+        }
         var work=jdbc.query("SELECT s.id,s.title,t.id,t.title,t.status,t.owner_peer,substr(t.result,1,1200),substr(t.block_reason,1,1200),COALESCE(p.status,'active')='paused'"+WORK
                         +" ORDER BY CASE t.status WHEN 'blocked' THEN 0 WHEN 'doing' THEN 1 WHEN 'checking' THEN 2 ELSE 3 END,t.updated_at DESC,t.id LIMIT ? OFFSET ?",
                 (r,n)->new Work(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getBoolean(9)),project,limit,offset);

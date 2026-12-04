@@ -61,9 +61,11 @@ public class SchemaColumnPatches {
             new ColumnPatch("hub_session", "project_id", "TEXT"),
             new ColumnPatch("hub_session", "context_scope_revision", "INTEGER"),
             new ColumnPatch("hub_session", "context_stage", "TEXT"),
-            /* R1 任务段：会话当前活动任务段与普通段边界（message id 大于边界者属于当前普通段） */
+            /* R1 任务段：会话当前活动任务段、普通段边界与可抛弃副本窗口（Scene Fork）扩展列 */
             new ColumnPatch("hub_session", "active_scene_id", "INTEGER"),
             new ColumnPatch("hub_session", "context_segment_message_id", "INTEGER"),
+            new ColumnPatch("hub_session", "scene_fork_enabled", "INTEGER"),
+            new ColumnPatch("chat_scene", "parent_context", "TEXT"),
             new ColumnPatch("chat_turn", "scene_id", "INTEGER"),
             new ColumnPatch("roundtable_todo", "depends_on", "TEXT"),
             new ColumnPatch("roundtable_todo", "priority", "INTEGER"),
@@ -98,7 +100,15 @@ public class SchemaColumnPatches {
             /* memory-v6 §6.2：身份上下文 / 提升来源 / 软过期（全部可空） */
             new ColumnPatch("graph_claim", "identity", "TEXT"),
             new ColumnPatch("graph_claim", "promoted_from", "INTEGER"),
-            new ColumnPatch("graph_claim", "expires_soft", "INTEGER"));
+            new ColumnPatch("graph_claim", "expires_soft", "INTEGER"),
+            /* memory-v7：演化热度、显著性与上下文/缓存持久化列 */
+            new ColumnPatch("graph_claim", "access_count", "INTEGER"),
+            new ColumnPatch("graph_claim", "last_accessed_at", "INTEGER"),
+            new ColumnPatch("graph_claim", "salience", "REAL"),
+            new ColumnPatch("hub_session", "loaded_tools_json", "TEXT"),
+            new ColumnPatch("hub_session", "routing_mode", "TEXT"),
+            new ColumnPatch("token_usage", "cache_creation_tokens", "INTEGER"),
+            new ColumnPatch("token_price", "cache_write_per_million", "TEXT"));
 
     /** 一条补列声明：{表, 列, 类型} */
     private record ColumnPatch(String table, String column, String type) {

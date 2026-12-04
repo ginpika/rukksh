@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.ai.knowledge.retrieval;
 
+import cc.ginpika.rukksh.ai.core.util.QueryTerms;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -20,18 +21,45 @@ public final class KeywordRecaller {
         this.topK = topK;
     }
 
-    /** 返回按分排序的 chunk id；无关键词时返回空 */
+    /** 返回英文/代码 unicode61 BM25 召回列表（独立参与 RRF，避免压制中文命中） */
+    public List<Long> recallEn(QueryTerms.Parsed q) {
+        if (q == null || q.enTokens().isEmpty()) {
+            return List.of();
+        }
+        return dedupe(store.metaMatch(q.enTokens(), topK));
+    }
+
+    /** 返回中文 trigram（滑动 3-gram 去停用词）+ 短词回退召回列表（独立参与 RRF） */
+    public List<Long> recallCn(QueryTerms.Parsed q) {
+        if (q == null || q.cnRuns().isEmpty()) {
+            return List.of();
+        }
+        List<String> trigrams = QueryTerms.ftsTrigramTerms(q.raw(), 12).stream()
+                .filter(t -> t.chars().anyMatch(ch -> ch >= 0x3400))
+                .toList();
+        if (!trigrams.isEmpty()) {
+            List<Long> hits = store.cnMatch(trigrams, topK);
+            if (!hits.isEmpty()) {
+                return dedupe(hits);
+            }
+        }
+        List<String> fallbacks = QueryTerms.fallbackSubstrings(q.raw(), 8).stream()
+                .filter(t -> t.chars().anyMatch(ch -> ch >= 0x3400))
+                .toList();
+        if (!fallbacks.isEmpty()) {
+            return dedupe(store.cnMatch(fallbacks, topK));
+        }
+        return dedupe(store.cnMatch(q.cnRuns(), topK));
+    }
+
+    /** 返回合并去重后的 chunk id（兼容单路调用方） */
     public List<Long> recall(QueryTerms.Parsed q) {
         if (!q.hasKeyword()) {
             return List.of();
         }
         List<Long> ids = new ArrayList<>();
-        if (!q.enTokens().isEmpty()) {
-            ids.addAll(store.metaMatch(q.enTokens(), topK));
-        }
-        if (!q.cnPhrases().isEmpty()) {
-            ids.addAll(store.cnMatch(q.cnPhrases(), topK));
-        }
+        ids.addAll(recallEn(q));
+        ids.addAll(recallCn(q));
         return dedupe(ids);
     }
 

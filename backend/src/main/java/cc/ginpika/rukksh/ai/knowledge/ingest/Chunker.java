@@ -81,9 +81,11 @@ public class Chunker {
         StringBuilder cur = new StringBuilder();
         for (String para : sec.paragraphs()) {
             if (para.length() > HARD_MAX) {
-                // 单段超出放宽上限 → 三级降级（LLM/硬切）
+                // 单段超出放宽上限 → 三级降级（LLM/硬切），同样保留标题层级前缀避免丢失上下文
                 flush(out, cur, prefix);
-                out.addAll(semanticSplit(para));
+                for (String piece : semanticSplit(para)) {
+                    out.add(prefix.isEmpty() ? piece : prefix + "\n\n" + piece);
+                }
             } else if (cur.length() == 0) {
                 cur.append(para);
             } else if (cur.length() + 2 + para.length() <= SOFT_MAX

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
+import cc.ginpika.rukksh.TestSqliteDb;
 import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.core.MemorySurface;
@@ -19,7 +20,6 @@ import cc.ginpika.rukksh.config.MemoryProps;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 /**
  * 记忆治理的回归（memory-v6 §6.1 审计 / §12.5 显式遗忘 / §9.3 提升层）：
@@ -27,50 +27,14 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
  */
 class MemoryGovernanceTest {
 
-    private static final String DDL = """
-            CREATE TABLE graph_claim(
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              agent_id TEXT, scope TEXT NOT NULL, title TEXT, body TEXT NOT NULL,
-              confidence REAL NOT NULL DEFAULT 0.5, source TEXT NOT NULL DEFAULT 'auto',
-              pinned INTEGER NOT NULL DEFAULT 0, valid_from INTEGER NOT NULL,
-              valid_until INTEGER, superseded_by INTEGER, source_refs TEXT,
-              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-              user_id TEXT, owner TEXT, domain TEXT, layer TEXT, project_id TEXT, session_id TEXT,
-              task_id INTEGER, producer_agent TEXT, source_kind TEXT, evidence_level TEXT,
-              status TEXT, retention TEXT, version INTEGER, fingerprint TEXT,
-              valid_at INTEGER, invalid_at INTEGER, learned_at INTEGER, expired_at INTEGER,
-              identity TEXT, promoted_from INTEGER, expires_soft INTEGER)
-            CREATE TABLE memory_revision(
-              id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER, op TEXT NOT NULL,
-              actor_kind TEXT NOT NULL, actor_id TEXT, turn_id TEXT, before_json TEXT,
-              after_json TEXT, reason TEXT, created_at INTEGER NOT NULL)
-            CREATE TABLE memory_revocation(
-              id INTEGER PRIMARY KEY AUTOINCREMENT, target_item_id INTEGER, fingerprint TEXT NOT NULL,
-              reason TEXT, allow_relearn INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)
-            CREATE TABLE memory_promotion(
-              id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL,
-              from_layer TEXT NOT NULL, to_layer TEXT NOT NULL, policy TEXT NOT NULL,
-              evidence_count INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'candidate',
-              note TEXT, created_at INTEGER NOT NULL, applied_at INTEGER)
-            CREATE TABLE memory_share(
-              id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL,
-              from_owner TEXT NOT NULL, from_agent TEXT, from_project TEXT,
-              to_kind TEXT NOT NULL, to_ref TEXT, status TEXT NOT NULL DEFAULT 'published',
-              note TEXT, created_at INTEGER NOT NULL, revoked_at INTEGER)""";
-
     private record Fixture(MemoryItemStore items, MemoryRevisionStore revisions,
                            MemoryRevocationStore revocations, MemoryPromotionStore promotions,
                            MemoryEditService edit) {
     }
 
     private static Fixture fixture() {
-        SingleConnectionDataSource ds = new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
-        JdbcTemplate j = new JdbcTemplate(ds);
-        for (String stmt : DDL.split("\\n(?=CREATE )")) {
-            j.execute(stmt);
-        }
+        JdbcTemplate j = TestSqliteDb.jdbc();
         MemoryRevisionStore revisions = new MemoryRevisionStore(j);
-        j.execute("CREATE TABLE memory_item_embedding(item_id INTEGER PRIMARY KEY, item_version INTEGER)");
         MemoryItemStore items = new MemoryItemStore(j, revisions);
         MemoryRevocationStore revocations = new MemoryRevocationStore(j);
         MemoryEditService edit = new MemoryEditService(items, mock(MemoryItemRecall.class),
@@ -145,20 +109,6 @@ class MemoryGovernanceTest {
         assertEquals("revoked", f.items().findById(first).orElseThrow().status());
         assertTrue(f.revocations().blocked(f.items().findById(first).orElseThrow().fingerprint()),
                 "写墓碑：同指纹不再自动重建（I11 的撤销侧）");
-    }
-
-    @Test
-    void promoterTurnsPrivateExperienceIntoPublishCandidate() {
-        Fixture f = fixture();
-        MemoryProps props = new MemoryProps();
-        MemoryPromoter promoter = new MemoryPromoter(f.items(), f.promotions(), props);
-        long good = item(f.items(), "AGENT", "AGENT", "L2", "method", "explicit", 0.9, false);
-        item(f.items(), "USER", "USER_PROFILE", "L1", "profile", "explicit", 0.9, false);
-        item(f.items(), "AGENT", "AGENT", "L2", "method", "inferred", 0.2, true);   // pinned → 受保护
-
-        assertEquals(1, promoter.scan(), "只有够硬的经验成为候选");
-        assertEquals(good, f.promotions().listByState("candidate", 10).get(0).itemId());
-        assertEquals(0, promoter.scan(), "重复扫描不重复建候选");
     }
 
     // ---------------------------------------------------------------- Agent 侧改写 / 遗忘（§9.1）

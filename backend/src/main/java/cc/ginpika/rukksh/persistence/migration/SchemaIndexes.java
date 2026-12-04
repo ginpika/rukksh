@@ -36,7 +36,18 @@ public class SchemaIndexes {
             "CREATE INDEX IF NOT EXISTS idx_memory_item_layer "
                     + "ON graph_claim(owner, layer, status)",
             "CREATE INDEX IF NOT EXISTS idx_memory_item_session "
-                    + "ON graph_claim(session_id, status)");
+                    + "ON graph_claim(session_id, status)",
+            /* Round 3：补齐向量检索模型索引、快照清理索引与会话消息切片索引 */
+            "CREATE INDEX IF NOT EXISTS idx_memory_item_embedding_model "
+                    + "ON memory_item_embedding(model, item_id)",
+            "CREATE INDEX IF NOT EXISTS idx_chunk_embedding_model "
+                    + "ON chunk_embedding(model, chunk_id)",
+            "CREATE INDEX IF NOT EXISTS idx_graph_entity_embedding_model "
+                    + "ON graph_entity_embedding(model, id)",
+            "CREATE INDEX IF NOT EXISTS idx_memory_snapshot_built_at "
+                    + "ON memory_snapshot(built_at)",
+            "CREATE INDEX IF NOT EXISTS idx_chat_message_session_id "
+                    + "ON chat_message(session_id, id)");
 
     private final JdbcTemplate jdbc;
 

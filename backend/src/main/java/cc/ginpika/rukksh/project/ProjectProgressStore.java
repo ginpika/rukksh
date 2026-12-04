@@ -80,7 +80,7 @@ public class ProjectProgressStore {
                         +"FROM hub_session s LEFT JOIN project p ON p.id=s.project_id WHERE s.id=?",
                 (rs,n)->new String[]{rs.getString("title"),rs.getString("project_id"),rs.getString("agent"),rs.getString("narrative")}, session);
         if (meta.isEmpty()) { return null; }
-        // R3：项目续接是模型材料，撤回的正文与失效的分支副本不得进入摘录。
+        // 项目续接仅读取未撤回的正式对话消息；分支会话独立演进（Round 3 已移除 R2 跨分支关联失忆）。
         Long end = jdbc.queryForObject("""
                 SELECT MAX(m.id) FROM chat_message m WHERE m.session_id=? AND m.role='assistant' AND m.kind IS NULL
                   AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r WHERE r.ref='chat_message:'||m.id)
@@ -89,9 +89,8 @@ public class ProjectProgressStore {
         List<Message> messages = new ArrayList<>(jdbc.query("""
                 SELECT m.id,m.role,m.content,m.created_at FROM chat_message m WHERE m.session_id=? AND m.id<=?
                   AND m.kind IS NULL AND m.role IN ('user','assistant')
-                  AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r WHERE r.ref='chat_message:'||m.id)"""
-                + " AND " + cc.ginpika.rukksh.agent.chat.ChatContextSources.COPY_SOURCE_VALID
-                + " ORDER BY m.id DESC LIMIT 4",
+                  AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r WHERE r.ref='chat_message:'||m.id)
+                ORDER BY m.id DESC LIMIT 4""",
                 (rs,n)->new Message(rs.getLong("id"),rs.getString("role"),rs.getString("content"),rs.getLong("created_at")), session,end));
         if (messages.isEmpty()) { return null; }
         Collections.reverse(messages);

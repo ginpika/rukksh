@@ -45,6 +45,14 @@ public class MemoryEditService {
     private final MemoryItemRecall recall;
     private final MemoryRevocationStore revocations;
     private final MemoryPublisher publisher;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MemoryItemEmbeddingWriter embeddings;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.config.MemoryProps memoryProps;
+
+    private boolean isPersonalMode() {
+        return memoryProps != null && memoryProps.isPersonalMode();
+    }
 
     public MemoryEditService(MemoryItemStore items, MemoryItemRecall recall,
                              MemoryRevocationStore revocations, MemoryPublisher publisher) {
@@ -71,9 +79,9 @@ public class MemoryEditService {
             return Outcome.fail(located.error());
         }
         MemoryItemStore.ItemRow it = located.item();
-        if (!canEdit(scope, it)) {
+        if (!canEdit(scope, it, isPersonalMode())) {
             return Outcome.fail("无权改写该条目（只允许改写自己的私有记忆 / 当前项目 / 当前会话的记忆；"
-                    + "用户画像与已发布知识不可由 Agent 改写）：item=" + it.id() + " owner=" + it.owner()
+                    + "已发布知识不可由 Agent 改写）：item=" + it.id() + " owner=" + it.owner()
                     + " layer=" + it.layer());
         }
         String newTitle = title == null || title.isBlank() ? it.title() : title.trim();
@@ -84,6 +92,7 @@ public class MemoryEditService {
             return Outcome.fail("这条记忆刚被别的写入改过（版本冲突），请重新读取后再改：item=" + it.id());
         }
         if(scope.taskId()!=null) items.attachEvidence(it.id(),MemoryEvidence.ref("task",scope.taskId(),null));
+        if (embeddings != null) embeddings.complementAsync(it.id());
         log.debug("Agent 改写记忆：item={} by {}（turn={}）", it.id(), scope.agentOrBuiltin(),
                 scope.turnId());
         return Outcome.done("已更新记忆 item=" + it.id() + "（标题：" + (newTitle == null ? "未变" : newTitle)
@@ -104,9 +113,9 @@ public class MemoryEditService {
             return Outcome.fail(located.error());
         }
         MemoryItemStore.ItemRow it = located.item();
-        if (!canEdit(scope, it)) {
-            return Outcome.fail("无权遗忘该条目（只允许遗忘自己的私有记忆 / 当前项目 / 当前会话的记忆；"
-                    + "用户画像只能由用户在记忆页撤销）：item=" + it.id() + " owner=" + it.owner());
+        if (!canEdit(scope, it, isPersonalMode())) {
+            return Outcome.fail("无权遗忘该条目（只允许遗忘自己的私有记忆 / 当前项目 / 当前会话的记忆）：item="
+                    + it.id() + " owner=" + it.owner());
         }
         /* 先撤共享：否则「忘了」但它还挂在别人的可见面上 */
         publisher.revokeByItem(it.id());
@@ -124,6 +133,15 @@ public class MemoryEditService {
      * 画像（{@code owner=USER}）一律拒（I2）；已发布的 L4 知识也不许悄悄改。
      */
     public static boolean canEdit(MemoryExec exec, MemoryItemStore.ItemRow it) {
+        return canEdit(exec, it, false);
+    }
+
+    /**
+     * Memory v7 权限判定：
+     * - 严格模式（personalMode=false）：保持原有硬边界（禁止 Agent 改 L1/L4/USER）；
+     * - 个人模式（personalMode=true）：解除悖论——允许 Agent 响应用户要求改写/遗忘自己管理的个人画像（USER）与当前项目共享事实（PROJECT×L1）。
+     */
+    public static boolean canEdit(MemoryExec exec, MemoryItemStore.ItemRow it, boolean personalMode) {
         if (exec == null) {
             return false;
         }
@@ -131,7 +149,19 @@ public class MemoryEditService {
             return true;
         }
         String owner = it.owner() == null ? "" : it.owner();
-        if (MemoryVocabulary.LAYER_L1.equals(it.layer()) || MemoryVocabulary.LAYER_L4.equals(it.layer())) {
+        if (MemoryVocabulary.LAYER_L4.equals(it.layer())) {
+            return false;
+        }
+        if (MemoryVocabulary.LAYER_L1.equals(it.layer())) {
+            if (!personalMode) {
+                return false;
+            }
+            if (MemoryVocabulary.OWNER_USER.equals(owner)) {
+                return !exec.narrative();
+            }
+            if (MemoryVocabulary.OWNER_PROJECT.equals(owner)) {
+                return eq(exec.projectId(), it.projectId());
+            }
             return false;
         }
         if (MemoryVocabulary.LAYER_L3.equals(it.layer())

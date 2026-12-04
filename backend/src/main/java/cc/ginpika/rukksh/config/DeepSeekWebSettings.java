@@ -39,7 +39,18 @@ public class DeepSeekWebSettings {
                     && uri.getHost() != null && uri.getPort() <= 65535 && uri.getRawUserInfo() == null
                     && uri.getRawQuery() == null && uri.getRawFragment() == null, "请输入有效的 HTTP(S) API 根地址");
         } catch (IllegalArgumentException e) { throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "请输入有效的 HTTP(S) API 根地址"); }
-        String key = d.apiKey() == null ? resolve().apiKey() : d.apiKey().strip();
+        Config stored = resolve();
+        String key;
+        if (d.apiKey() == null) {
+            // 防止测试接口把已保存的 apiKey 转发到攻击者指定的不同 baseUrl
+            if (!stored.baseUrl().equalsIgnoreCase(base) && !stored.apiKey().isBlank()) {
+                throw new DomainException(DomainException.ErrorKind.BAD_REQUEST,
+                        "修改 API 根地址时请重新提供 API Key，不能将已保存密钥转发到新地址");
+            }
+            key = stored.apiKey();
+        } else {
+            key = d.apiKey().strip();
+        }
         require(key.chars().allMatch(c -> c >= 33 && c < 127), "API Key 不能包含空白或非 ASCII 字符");
         require(!(requireKey || d.fastEnabled() || d.ragEnabled()) || !key.isBlank(), "请先填写 DeepSeek API Key");
         require(d.count() >= 1 && d.count() <= 50, "搜索条数必须在 1 到 50 之间");

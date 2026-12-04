@@ -17,6 +17,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class CodingController {
     private final CodingService coding;
     private final cc.ginpika.rukksh.coding.workspace.WorkspaceProjects projects;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.config.SsoProps sso;
     public CodingController(CodingService coding,cc.ginpika.rukksh.coding.workspace.WorkspaceProjects projects){this.coding=coding;this.projects=projects;}
     @GetMapping("/workspaces") public List<Workspace> workspaces(HttpServletRequest req){CodingAccess.owner(req);if(!coding.capabilities().enabled()){throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"编程模块未启用");}return projects.workspaces();}
     @GetMapping("/projects") public List<CodingProject> projects(HttpServletRequest req){return projects.projects(CodingAccess.owner(req));}
@@ -32,7 +34,7 @@ public class CodingController {
     @GetMapping("/capabilities") public Capabilities capabilities(HttpServletRequest req){CodingAccess.owner(req);return coding.capabilities();}
     @GetMapping("/repositories") public List<Repository> repositories(HttpServletRequest req){return coding.repositories(CodingAccess.owner(req));}
     @PostMapping("/repositories") public Repository register(HttpServletRequest req,@RequestBody RegisterRepository input){
-        return coding.register(CodingAccess.administrator(req),input);
+        return coding.register(CodingAccess.administrator(req, sso),input);
     }
     @GetMapping("/runs") public List<Run> runs(HttpServletRequest req){return coding.runs(CodingAccess.owner(req));}
     @GetMapping("/sessions") public List<Session> sessions(HttpServletRequest req){return coding.sessions(CodingAccess.owner(req));}

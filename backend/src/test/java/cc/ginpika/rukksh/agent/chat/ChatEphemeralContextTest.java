@@ -79,9 +79,8 @@ class ChatEphemeralContextTest {
         when(prompts.builtinSystem(null)).thenReturn("保留对话已确认的约定。");
         var projects = mock(ProjectStore.class);
         var tools = new ToolRegistry(List.of(new RunCommandTool()), om);
-        props.setEphemeralChat(true);
         props.setReserveOutputTokens(512);
-        props.setCompressHistory(false); // The off-switch comparison uses unfiltered legacy playback.
+        props.setCompressHistory(false);
         var history = new ChatHistoryProvider(messages, turns, new ChatLiveStore(), om, props);
         var sources = new ChatContextSources(jdbc, om);
         var context = new ChatContextService(sessions, messages, om, settings, prompts, tools, projects,
@@ -131,16 +130,6 @@ class ChatEphemeralContextTest {
         assertTrue(selection.omitted().stream().flatMap(entry -> entry.refs().stream())
                 .anyMatch(ref -> ref.value().equals("message:" + oldReplyId)));
         assertEquals(oldText, messages.listBySession(SESSION).get(1).content());
-
-        props.setEphemeralChat(false);
-        when(client.chatRaw(any(), any(), any(), any())).thenAnswer(inv -> {
-            ObjectNode body = inv.getArgument(1);
-            assertTrue(body.path("messages").toString().contains("旧过程"));
-            assertFalse(body.path("tools").toString().contains(ChatContextSources.TOOL_NAME));
-            return answer("沿用完整回放");
-        });
-        assertEquals("沿用完整回放", chat("切换回原有选取"));
-        assertEquals(outbound, manifests.recent(SESSION, ACTOR, null, 10));
     }
 
     @Test
@@ -247,6 +236,7 @@ class ChatEphemeralContextTest {
         var assembled = om.createObjectNode().put("model", "model");
         assembled.putArray("messages").addObject().put("role", "user").put("content", "圆桌议题");
         when(execution.requestBody(eq(row), any(), isNull(), eq(WINDOW))).thenReturn(assembled);
+        when(client.chatRaw(any(), same(assembled), any(), any(), any())).thenReturn(answer("圆桌答复"));
         when(client.chatRaw(any(), same(assembled), any(), any())).thenReturn(answer("圆桌答复"));
 
         assertEquals("圆桌答复", runner.chatStream(execution, "table", "议题", null, null, new ChatStream() {}).message());

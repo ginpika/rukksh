@@ -26,7 +26,9 @@ class UsageParserTest {
     @Test void providerAliasesAndUnsupportedCacheWritesAreNotSilentlyMispriced() throws Exception {
         var usage=UsageParser.parse(json.readTree("{\"input_tokens\":100,\"output_tokens\":0,\"prompt_cache_hit_tokens\":30}"),false);
         assertEquals(30,usage.cachedTokens()); assertEquals("reported",usage.quality());
-        assertEquals("partial",UsageParser.parse(json.readTree("{\"prompt_tokens\":100,\"completion_tokens\":0,\"cache_creation_input_tokens\":50}"),false).quality());
+        var cacheWrite = UsageParser.parse(json.readTree("{\"prompt_tokens\":100,\"completion_tokens\":0,\"cache_creation_input_tokens\":50}"), false);
+        assertEquals("reported", cacheWrite.quality());
+        assertEquals(50, cacheWrite.cacheCreationTokens());
     }
 }
 

@@ -48,18 +48,17 @@ class ProjectWorkflowTest {
         public void close() { ds.destroy(); MemoryLiveContext.clear(); MemoryLiveContext.takeCaptured(); }
     }
 
-    @Test void roundtableHistoryCanJoinAProjectWithoutMovingOrRewritingItsMessages() throws Exception {
+    @Test void groupChatHistoryCanJoinAProjectWithoutMovingOrRewritingItsMessages() throws Exception {
         try (var f = new Fixture()) {
-            var roundtables = new cc.ginpika.rukksh.agent.roundtable.store.RoundtableSessionStore(
-                    f.jdbc);
-            String id = roundtables.insert("[\"a\",\"b\"]");
+            String id = "group-session-1";
+            long now = System.currentTimeMillis();
+            f.jdbc.update("INSERT INTO hub_session(id, title, mode, member_ids, created_at, updated_at) "
+                    + "VALUES(?, ?, 'group', ?, ?, ?)", id, "群聊讨论", "[\"a\",\"b\"]", now, now);
             f.pair(id, "历史目标", "已留存的发言");
             var project = f.service.createProject("协作项目", "software", false, null);
             f.service.organizeExisting(id, project.id());
-            assertEquals(project.id(), roundtables.findById(id).orElseThrow().projectId());
-            assertEquals(project.id(), roundtables.latest().orElseThrow().projectId());
-            assertEquals(project.id(), roundtables.listAll().getFirst().projectId());
-            assertEquals("multi-agent", f.sessions.findById(id).orElseThrow().mode());
+            assertEquals(project.id(), f.sessions.findById(id).orElseThrow().projectId());
+            assertEquals("group", f.sessions.findById(id).orElseThrow().mode());
             assertEquals("已留存的发言", f.jdbc.queryForObject(
                     "SELECT content FROM chat_message WHERE session_id=? AND role='assistant'", String.class, id));
             assertEquals(1, f.jdbc.queryForObject("SELECT COUNT(*) FROM hub_session", Integer.class));

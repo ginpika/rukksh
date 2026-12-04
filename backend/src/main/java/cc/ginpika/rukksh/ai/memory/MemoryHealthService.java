@@ -146,7 +146,8 @@ public class MemoryHealthService {
         }
 
         String grade = "ok";
-        if (!pollutionAlerts.isEmpty()) {
+        // 仅当正式画像实际存在非现实污染时判 risk；已拦下/已拒绝的候选说明闸门工作正常，不永久标红
+        if (fictionInProfile > 0) {
             grade = "risk";
         } else if (!crowdingAlerts.isEmpty() || !driftAlerts.isEmpty()) {
             grade = "warn";

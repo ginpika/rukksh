@@ -33,7 +33,7 @@ public class CodingWorkspace {
             String configured=props.getDataDir();
             Path p;
             if(configured==null || configured.isBlank()){
-                String database=databaseUrl.replaceFirst("^jdbc:sqlite:","");
+                String database=databaseUrl.replaceFirst("^jdbc:sqlite:","").replaceFirst("\\?.*$","");
                 if(database.equals(":memory:") || database.startsWith("file:")){p=Path.of("../data/coding");}
                 else{p=Path.of(database).toAbsolutePath().normalize().getParent().resolve("coding");}
             }else{p=Path.of(configured);}

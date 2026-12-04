@@ -149,17 +149,10 @@ public class MemoryToolExecutor {
         if (exec == null) {
             return "当前执行没有记忆作用域，无法记录工作状态（memory-v6 I1）";
         }
-        String[] out = new String[1];
-        boolean deferred = MemoryStage.defer(() -> {
-            long id = workingSet.record(exec, kind, title, body, null, null);
-            out[0] = id > 0
-                    ? "已记入本会话工作集（work=" + id + "）"
-                    : "未记录：当前执行没有会话 / 任务绑定（工作状态必须可归属）";
-        }, memoryProps);
-        if (out[0] != null) {
-            return out[0];
-        }
-        return deferred ? "已记入本会话工作集（本轮末提交，下一轮起可见）" : "已记入本会话工作集";
+        long id = workingSet.record(exec, kind, title, body, null, null);
+        return id > 0
+                ? "已记入本会话工作集（work=" + id + "）"
+                : "未记录：当前执行没有会话 / 任务绑定（工作状态必须可归属）";
     }
 
     private String updateMemoryTool(JsonNode args) {
@@ -171,11 +164,7 @@ public class MemoryToolExecutor {
         if (exec == null) {
             return "当前执行没有记忆作用域，无法改写（memory-v6 I1）";
         }
-        String[] out = new String[1];
-        boolean deferred = MemoryStage.defer(
-                () -> out[0] = memoryEdit.update(exec, itemId, match, title, body).message(),
-                memoryProps);
-        return out[0] != null ? out[0] : (deferred ? "已登记改写（本轮末提交，下一轮生效）" : "已处理");
+        return memoryEdit.update(exec, itemId, match, title, body).message();
     }
 
     private String forgetMemoryTool(JsonNode args) {
@@ -186,11 +175,7 @@ public class MemoryToolExecutor {
         if (exec == null) {
             return "当前执行没有记忆作用域，无法遗忘（memory-v6 I1）";
         }
-        String[] out = new String[1];
-        boolean deferred = MemoryStage.defer(
-                () -> out[0] = memoryEdit.forget(exec, itemId, match, reason).message(),
-                memoryProps);
-        return out[0] != null ? out[0] : (deferred ? "已登记遗忘（本轮末提交）" : "已处理");
+        return memoryEdit.forget(exec, itemId, match, reason).message();
     }
 
     private String publishKnowledgeTool(JsonNode args) {
@@ -217,16 +202,12 @@ public class MemoryToolExecutor {
         String title = args.path("title").asText("").trim();
         String note = args.path("note").asText("");
         boolean handoff = args.path("handoff").asBoolean(false);
-        String[] result = new String[1];
-        boolean deferred = MemoryStage.defer(() -> {
+        try {
             long[] ids = memoryPublisher.publishNew(exec, content, title, toKind, toRef, note, handoff);
-            result[0] = "已发布到 " + toKind + ":" + toRef + "（share=" + ids[0] + ")";
-        }, memoryProps);
-        if (result[0] != null) {
-            return result[0];
+            return "已发布到 " + toKind + ":" + (toRef == null ? "all" : toRef) + "（share=" + ids[0] + "）";
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return "发布失败：" + e.getMessage();
         }
-        return deferred ? "已登记发布（本轮末提交；接收方下一轮可见）：" + content
-                : "已发布：" + content;
     }
 
     private static String publishTarget(String toKind, String toRef, MemoryExec exec) {

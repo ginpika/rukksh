@@ -115,8 +115,12 @@ public class SubagentService implements SubagentToolPort {
     /** 子代理自己开的批次序号（与心跳的 beat 无关，只是页面上的 #N 展示用） */
     private final AtomicLong batchSeq = new AtomicLong();
 
-    /** 后台派活用的虚拟线程池：只跑「等上游 LLM 返回」这类阻塞活，不占主会话线程 */
+    /** 后台派活用的虚拟线程池 + 并发信号量上限，防止无界派生打爆上游 API 与 SQLite */
+    private static final int MAX_CONCURRENT_SUBAGENTS = 6;
+    private static final int DEFAULT_SUBAGENT_MAX_ROUNDS = 8;
     private static final ExecutorService POOL = Executors.newVirtualThreadPerTaskExecutor();
+    private final java.util.concurrent.Semaphore concurrency = new java.util.concurrent.Semaphore(MAX_CONCURRENT_SUBAGENTS);
+    private final ConcurrentHashMap<Long, cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl> controls = new ConcurrentHashMap<>();
 
     /** 各批次还欠着几件没回报的异步派活：归零才收批 */
     private final ConcurrentHashMap<String, AtomicInteger> pending = new ConcurrentHashMap<>();
@@ -130,6 +134,22 @@ public class SubagentService implements SubagentToolPort {
 
     /** 各会话在跑的子代理（hubId → 执行 id）：每轮据此告诉主模型「还有什么活派出去没回来」 */
     private final ConcurrentHashMap<String, Set<Long>> running = new ConcurrentHashMap<>();
+
+    /** 取消指定会话下的全部在途子代理 HTTP 流，避免父会话停止/回退后后台空烧 token */
+    public void cancelSession(String hubId) {
+        if (hubId == null || hubId.isBlank()) return;
+        Set<Long> ids = running.get(hubId);
+        if (ids == null) return;
+        for (Long id : List.copyOf(ids)) {
+            var ctrl = controls.get(id);
+            if (ctrl != null) ctrl.cancel();
+        }
+    }
+
+    @jakarta.annotation.PreDestroy
+    void shutdown() {
+        controls.values().forEach(cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl::cancel);
+    }
 
     public SubagentService(AgentRunner runner, ExecStore store, TaskStore tasks,
                            ScratchpadStore scratchpad, PromptService prompts,
@@ -280,11 +300,39 @@ public class SubagentService implements SubagentToolPort {
     }
 
     /**
-     * 跑一个子代理（心跳侧，同步等结论）：组装它那份上下文 → 登记执行与任务 → 交给执行引擎 → 收尾。
-     *
-     * <p>模型跟随设置页默认（子代理不需要挑模型：它是被派出去干活的，不是配置项）。
-     * 同步派活与对话侧异步派活同属子代理流，任务树里应当都在——故这里同样落一行任务，
-     * 并挂到派它的那个任务下（心跳主会话 / 计划）。
+     * 统一有界子代理执行内核（Round 3 收口）：
+     * 无论同步/异步、心跳/单聊/群聊、常规/Scoped 委派，一律经过同一套并发信号量、CallControl 可取消登记与
+     * running 追踪清理，杜绝同步分支绕过限流或取消失效。
+     */
+    private AgentRunner.Outcome executeBounded(long execId, String hubId,
+                                               java.util.function.Function<cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl, AgentRunner.Outcome> task) {
+        var control = new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl();
+        controls.put(execId, control);
+        if (hubId != null && !hubId.isBlank()) {
+            markRunning(hubId, execId);
+        }
+        boolean acquired = false;
+        try {
+            concurrency.acquire();
+            acquired = true;
+            return task.apply(control);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            store.failExec(execId, "子代理等待被中断");
+            return new AgentRunner.Outcome(execId, "failed", null, "子代理等待被中断");
+        } finally {
+            controls.remove(execId);
+            if (hubId != null && !hubId.isBlank()) {
+                unmarkRunning(hubId, execId);
+            }
+            if (acquired) {
+                concurrency.release();
+            }
+        }
+    }
+
+    /**
+     * 跑一个子代理（心跳侧，同步等结论）：组装它那份上下文 → 登记执行与任务 → 经统一有界内核交给执行引擎 → 收尾。
      */
     private AgentRunner.Outcome runSync(String runId, String agentId, String title, String instruction,
                                        List<String> toolNames, Long parentTaskId, String payload) {
@@ -294,8 +342,9 @@ public class SubagentService implements SubagentToolPort {
         /* 开一次执行＝建那行任务（带上下文与来源）；收尾也由执行器一并落状态 */
         long execId = runner.openExec(req);
         try {
-            return MemoryScopeCtx.run(memScope(agentId, null),
-                    () -> AgentScope.run(agentId, () -> runner.run(req, execId)));
+            return executeBounded(execId, null, control ->
+                    MemoryScopeCtx.run(memScope(agentId, null, execId),
+                            () -> AgentScope.run(agentId, () -> runner.run(req, execId, control, DEFAULT_SUBAGENT_MAX_ROUNDS))));
         } catch (RuntimeException e) {
             tasks.finish(execId, false);
             throw e;
@@ -304,10 +353,6 @@ public class SubagentService implements SubagentToolPort {
 
     /**
      * 组装一次子代理执行：上下文只属于它，工具面按调用方点名（不填 = 默认只读检索）。
-     *
-     * <p>同步与异步两条路共用它——差别只在「谁来跑、结论怎么回去」，上下文本身没有两套。
-     * {@code hubId} 用于注入本会话的共享黑板（子代理的结论沉淀）；心跳侧无会话，传 null。
-     * {@code agentId} 写进任务行，标明这次子代理是替哪个 Agent 干的。
      */
     private AgentRunner.Request request(String runId, String agentId, String title, String instruction,
                                        List<String> toolNames, String hubId, Long parentTaskId,
@@ -315,60 +360,69 @@ public class SubagentService implements SubagentToolPort {
         ArrayNode toolSchemas = toolNames.isEmpty()
                 ? tools.readOnlyToolsOf(ToolSurface.CHAT)
                 : tools.toolsOf(toolNames, ToolSurface.CHAT);
-        boolean managed=hubId!=null && hubSessions!=null && hubSessions.findById(hubId)
-                .map(s->"multi-agent".equals(s.mode()) && s.projectId()!=null).orElse(false);
-        if(managed) {
-            Set<String> readonly=new java.util.HashSet<>();
-            tools.readOnlyToolsOf(ToolSurface.CHAT).forEach(t->readonly.add(t.path("function").path("name").asText()));
-            if(toolNames.stream().anyMatch(t->!readonly.contains(t)))throw new IllegalArgumentException("协作子代理仅能只读调研；编码修改与命令执行请由主控派工到 coding_task 独立副本");
+        boolean managed = hubId != null && hubSessions != null && hubSessions.findById(hubId)
+                .map(s -> ("group".equals(s.mode()) || "multi-agent".equals(s.mode())) && s.projectId() != null)
+                .orElse(false);
+        if (managed) {
+            Set<String> readonly = new java.util.HashSet<>();
+            tools.readOnlyToolsOf(ToolSurface.CHAT).forEach(t -> readonly.add(t.path("function").path("name").asText()));
+            if (toolNames.stream().anyMatch(t -> !readonly.contains(t))) {
+                throw new IllegalArgumentException("协作子代理仅能只读调研；编码修改与命令执行请由主控派工到 coding_task 独立副本");
+            }
         }
-        Set<String> allowed=new java.util.HashSet<>();
-        toolSchemas.forEach(t->allowed.add(t.path("function").path("name").asText()));
+        Set<String> allowed = new java.util.HashSet<>();
+        toolSchemas.forEach(t -> allowed.add(t.path("function").path("name").asText()));
         return new AgentRunner.Request(runId, ExecStore.KIND_AGENT, null, title, null,
                 messages(prompts.resolve(SubagentBlock.KEY), instruction, hubId, agentId), toolSchemas,
                 (call, execId) -> {
-                    String tool=call.path("function").path("name").asText();
-                    if(!allowed.contains(tool))return new cc.ginpika.rukksh.ai.core.tool.ToolResult(tool,call.path("function").path("arguments").asText(),"工具不在本次子代理授权范围，未执行",false);
+                    String tool = call.path("function").path("name").asText();
+                    if (!allowed.contains(tool)) {
+                        return new cc.ginpika.rukksh.ai.core.tool.ToolResult(tool,
+                                call.path("function").path("arguments").asText(),
+                                "工具不在本次子代理授权范围，未执行", false);
+                    }
                     return toolbox.run(call, "agent");
                 }, parentTaskId, sessionId, agentId, payload);
     }
 
-    // ---------- 派一个子代理：对话侧（非阻塞） ----------
+    // ---------- 派一个子代理：对话侧（同步/非阻塞均走统一有界内核） ----------
 
-    /**
-     * 派一个子代理去后台干活（对话侧）：建一条任务并落一行执行留痕拿到 id，
-     * 立刻回一张受理回执；真正的 LLM 往返交给后台线程，跑完把结论投回会话。
-     *
-     * <p>这是「主会话不被子代理占住」的落点：回执当场就回，模型这一轮该答什么答什么、
-     * 也可以直接结束本轮；结论晚些以一条新消息的形式回到同一个会话里（见 {@link #deliver}）。
-     *
-     * @param runId 归属批次；null 表示自己开一批（此时也由自己收批，见下）
-     * @param hubId 结论投回的会话
-     */
     private String delegateAsync(JsonNode args, String agentId, String runId, String hubId) {
         String instruction = args.path("instruction").asText("").trim();
         if (instruction.isEmpty()) {
             return "缺少 instruction：子代理看不到当前对话，请把要它查什么、产出什么写清楚。";
         }
-        String batchId = runId;
-        if (batchId == null) {
-            batchId = openRun(agentId, "chat");
-            /* 自己开的一批得自己收：调用方没机会在 finally 里收它，跑完就由这一批的件数归零来收 */
+        // 若调用方未通过 openRun 预先登记 runId（如群聊直接传入随机 UUID），由本服务自建自收批次，避免 pending/batchHub 泄漏
+        boolean selfManagedBatch = (runId == null || !pending.containsKey(runId));
+        String batchId = selfManagedBatch ? openRun(agentId, "chat") : runId;
+        if (selfManagedBatch) {
             closeRequested.add(batchId);
         } else if (store.execsByRun(batchId).size() >= MAX_PER_BATCH) {
             return "这一批派出的子代理已达上限（" + MAX_PER_BATCH + " 个）："
                     + "请等它们出结论，或把活合并成更少的几件。";
         }
-        if(!args.path("background").asBoolean(true)) {
-            MemoryExec inherited=memScope(agentId,hubId);
-            String batch=batchId;
+        if (!args.path("background").asBoolean(true)) {
+            MemoryExec inherited = memScope(agentId, hubId);
+            String batch = batchId;
             try {
-                var req=MemoryScopeCtx.run(inherited,()->request(batch,agentId,title(args.path("name").asText(""),instruction),instruction,names(args.path("tools")),hubId,inherited.taskId(),hubId,args.toString()));
-                long id=runner.openExec(req);
-                var outcome=MemoryScopeCtx.run(inherited,()->AgentScope.run(agentId,()->runner.run(req,id)));
-                scratchpad.append(hubId,req.title(),id,outcome.output());
-                return "子代理执行 id="+id+"；状态="+outcome.status()+"\n"+("done".equals(outcome.status())?outcome.output():outcome.error());
-            } finally { settle(batch); }
+                var req = MemoryScopeCtx.run(inherited, () -> request(batch, agentId,
+                        title(args.path("name").asText(""), instruction), instruction,
+                        names(args.path("tools")), hubId, inherited.taskId(), hubId, args.toString()));
+                long execId = runner.openExec(req);
+                var outcome = executeBounded(execId, hubId, control ->
+                        MemoryScopeCtx.run(memScope(agentId, hubId, execId),
+                                () -> AgentScope.run(agentId, () -> runner.run(req, execId, control, DEFAULT_SUBAGENT_MAX_ROUNDS))));
+                scratchpad.append(hubId, req.title(), execId, outcome.output());
+                return "子代理执行 id=" + execId + "；状态=" + outcome.status() + "\n"
+                        + ("done".equals(outcome.status()) ? outcome.output() : outcome.error());
+            } finally {
+                if (selfManagedBatch) {
+                    // 同步执行并未计入异步 pending，直接清理自开批次，避免触发重复的批次总结
+                    pending.remove(batch);
+                    closeRequested.remove(batch);
+                    batchHub.remove(batch);
+                }
+            }
         }
         long execId = spawn(args, agentId, batchId, hubId, null);
         return receipt(execId, title(args.path("name").asText(""), instruction));
@@ -449,9 +503,18 @@ public class SubagentService implements SubagentToolPort {
             scopedBatches.add(batchId);
         }
         markRunning(handoff.session().id(), execId);
+        var control = new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl();
+        controls.put(execId, control);
         return new ScopedExecution(execId, CompletableFuture.supplyAsync(() -> {
+            boolean acquired = false;
             try {
-                return scopedRun.run(handoff, batchId, execId);
+                concurrency.acquire();
+                acquired = true;
+                return scopedRun.run(handoff, batchId, execId, control);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                store.failExec(execId, "子代理等待被中断");
+                return new AgentRunner.Outcome(execId, "failed", null, "子代理等待被中断");
             } catch (RuntimeException error) {
                 String reason = switch (error) {
                     case DomainException response -> response.getMessage();
@@ -461,6 +524,9 @@ public class SubagentService implements SubagentToolPort {
                 log.warn("子代理执行 {} 未完成：{}", execId, error.getClass().getSimpleName());
                 store.failExec(execId, reason);
                 return new AgentRunner.Outcome(execId, "failed", null, reason);
+            } finally {
+                controls.remove(execId);
+                if (acquired) concurrency.release();
             }
         }, POOL));
     }
@@ -479,13 +545,13 @@ public class SubagentService implements SubagentToolPort {
             if (outcome == null) {
                 store.failExec(execId, "子代理未产出结论");
             } else if (scope.visible(execId, hubId)) {
-                /* 同步完成与后台回报共用一张幂等卡片（R8）：交付侧按执行 id 去重，
-                   报告卡随授权来源记录持久依赖（R3）。 */
+                /* 同步完成与后台回报共用一张幂等卡片（R8），并归入父 Turn 捕获的 sceneId，避免晚到报告落入切换后的新场景。 */
                 publisher.publishEvent(new SubagentReportEvent(hubId, handoff.title(), execId, outcome.status(),
-                        outcome.output(), outcome.error(), true, handoff.references()));
+                        outcome.output(), outcome.error(), true, handoff.references(), handoff.sceneId()));
             }
         } finally {
-            pending.get(batchId).decrementAndGet();
+            AtomicInteger left = pending.get(batchId);
+            if (left != null) left.decrementAndGet();
             settle(batchId);
         }
     }
@@ -587,43 +653,35 @@ public class SubagentService implements SubagentToolPort {
             /* 记下这一批投回哪个会话：整批跑完时据此发「收批」事件，由主模型补一条整体总结 */
             batchHub.put(batchId, hubId);
         }
+        String actorUser = cc.ginpika.rukksh.ai.core.UserScope.get();
         POOL.execute(() -> {
-            try {
-                MemoryExec child = new MemoryExec(inherited.userId(), inherited.agentId(), inherited.projectId(),
-                        inherited.sessionId(), execId, MemorySurface.SUBAGENT, false,
-                        "task:" + execId, inherited.identityOrInferred());
-                MemoryScopeCtx.runVoid(child, () -> runAsync(req, execId, hubId));
+            try (var actor = cc.ginpika.rukksh.ai.core.UserScope.bind(actorUser)) {
+                AgentRunner.Outcome outcome = executeBounded(execId, hubId, control -> {
+                    MemoryExec child = new MemoryExec(inherited.userId(), inherited.agentId(), inherited.projectId(),
+                            inherited.sessionId(), execId, MemorySurface.SUBAGENT, false,
+                            "task:" + execId, inherited.identityOrInferred());
+                    try {
+                        return MemoryScopeCtx.run(child, () -> AgentScope.run(req.agentId(),
+                                () -> runner.run(req, execId, control, DEFAULT_SUBAGENT_MAX_ROUNDS)));
+                    } catch (RuntimeException e) {
+                        log.warn("子代理「{}」执行失败：{}", req.title(), e.getMessage());
+                        store.finishExec(execId, "failed", null, null, null, e.getMessage());
+                        return new AgentRunner.Outcome(execId, "failed", null, e.getMessage());
+                    }
+                });
+                scratchpad.append(hubId, req.title(), execId, outcome.output());
+                try {
+                    deliver(hubId, req.title(), execId, outcome);
+                } catch (RuntimeException e) {
+                    log.warn("子代理「{}」结论投回会话失败：{}", req.title(), e.getMessage());
+                }
             } finally {
-                pending.computeIfAbsent(batchId, k -> new AtomicInteger()).decrementAndGet();
+                AtomicInteger left = pending.get(batchId);
+                if (left != null) left.decrementAndGet();
                 settle(batchId);
             }
         });
         return execId;
-    }
-
-    /** 后台跑一次子代理：无论成败都把回声投回会话——不投，派活方就永远等不到它的消息 */
-    private void runAsync(AgentRunner.Request req, long execId, String hubId) {
-        AgentRunner.Outcome outcome;
-        try {
-            outcome = MemoryScopeCtx.run(memScope(req.agentId(), hubId),
-                    () -> AgentScope.run(req.agentId(), () -> runner.run(req, execId)));
-        } catch (RuntimeException e) {
-            log.warn("子代理「{}」执行失败：{}", req.title(), e.getMessage());
-            /* 引擎中途抛错时那行任务还停在 running：这里补一笔，免得页面上永远显示「进行中」 */
-            store.finishExec(execId, "failed", null, null, null, e.getMessage());
-            outcome = new AgentRunner.Outcome(execId, "failed", null, e.getMessage());
-        } finally {
-            /* 执行既然结束了就先注销「在跑」：投回结论时还要跑摘要与秘书总结两次模型调用，
-               不该让主模型在这段时间里仍被告知这件活没回来 */
-            unmarkRunning(hubId, execId);
-        }
-        /* 结论沉淀进本会话的共享黑板：同一会话里后面再派的子代理开工时会读到它（接力，不重复查） */
-        scratchpad.append(hubId, req.title(), execId, outcome.output());
-        try {
-            deliver(hubId, req.title(), execId, outcome);
-        } catch (RuntimeException e) {
-            log.warn("子代理「{}」结论投回会话失败：{}", req.title(), e.getMessage());
-        }
     }
 
     /**
@@ -773,15 +831,22 @@ public class SubagentService implements SubagentToolPort {
      * 心跳侧派活无会话，sessionId 为空——此时只读得到该 Agent 的私有记忆与正式画像。
      */
     private MemoryExec memScope(String agentId, String sessionId) {
+        return memScope(agentId, sessionId, null);
+    }
+
+    private MemoryExec memScope(String agentId, String sessionId, Long execId) {
         MemoryExec parent = MemoryScopeCtx.get();
         if (parent != null) {
+            Long taskId = execId != null ? execId : parent.taskId();
             return MemoryExec.background(MemorySurface.SUBAGENT, agentId, parent.projectId(),
-                    sessionId == null ? parent.sessionId() : sessionId, parent.taskId(), parent.turnId(),
+                    sessionId == null ? parent.sessionId() : sessionId, taskId,
+                    execId != null ? "task:" + execId : parent.turnId(),
                     parent.identityOrInferred());
         }
         var row = sessionId == null ? null : hubSessions.findById(sessionId).orElse(null);
         String project = row == null ? null : row.projectId();
-        return MemoryExec.background(MemorySurface.SUBAGENT, agentId, project, sessionId, null, null,
+        return MemoryExec.background(MemorySurface.SUBAGENT, agentId, project, sessionId, execId,
+                execId != null ? "task:" + execId : null,
                 project == null ? cc.ginpika.rukksh.ai.core.MemoryIdentity.INFERRED
                     : cc.ginpika.rukksh.ai.core.MemoryIdentity.ofNarrative(projects.isNarrative(project)));
     }

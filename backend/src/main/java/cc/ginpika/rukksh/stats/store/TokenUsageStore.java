@@ -13,14 +13,36 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class TokenUsageStore {
     public record PriceRow(long id, String provider, String model, long effectiveFrom,
-                           String currency, BigDecimal input, BigDecimal output, BigDecimal cached) {}
+                           String currency, BigDecimal input, BigDecimal output, BigDecimal cached,
+                           BigDecimal cacheWrite) {
+        public PriceRow(long id, String provider, String model, long effectiveFrom,
+                        String currency, BigDecimal input, BigDecimal output, BigDecimal cached) {
+            this(id, provider, model, effectiveFrom, currency, input, output, cached, null);
+        }
+    }
     public record UsageRow(long id, long createdAt, String source, String provider, String model,
                            long promptTokens, long completionTokens, long totalTokens,
-                           String quality, String status, long cachedTokens, long reasoningTokens) {}
+                           String quality, String status, long cachedTokens, long reasoningTokens,
+                           long cacheCreationTokens) {
+        public UsageRow(long id, long createdAt, String source, String provider, String model,
+                        long promptTokens, long completionTokens, long totalTokens,
+                        String quality, String status, long cachedTokens, long reasoningTokens) {
+            this(id, createdAt, source, provider, model, promptTokens, completionTokens, totalTokens,
+                    quality, status, cachedTokens, reasoningTokens, 0L);
+        }
+    }
     public record Aggregate(String day, String source, String provider, String model,
                             String quality, String status, long promptTokens, long completionTokens,
                             long totalTokens, long calls, long cachedTokens, long reasoningTokens,
-                            PriceRow price) {}
+                            long cacheCreationTokens, PriceRow price) {
+        public Aggregate(String day, String source, String provider, String model,
+                         String quality, String status, long promptTokens, long completionTokens,
+                         long totalTokens, long calls, long cachedTokens, long reasoningTokens,
+                         PriceRow price) {
+            this(day, source, provider, model, quality, status, promptTokens, completionTokens,
+                    totalTokens, calls, cachedTokens, reasoningTokens, 0L, price);
+        }
+    }
 
     private final JdbcTemplate jdbc;
     public TokenUsageStore(JdbcTemplate jdbc) { this.jdbc = jdbc; }
@@ -28,10 +50,16 @@ public class TokenUsageStore {
     public void insert(String source, String provider, String model, long prompt, long completion,
                        long total, boolean estimated, String quality, String status,
                        long cached, long reasoning) {
+        insert(source, provider, model, prompt, completion, total, estimated, quality, status, cached, reasoning, 0L);
+    }
+
+    public void insert(String source, String provider, String model, long prompt, long completion,
+                       long total, boolean estimated, String quality, String status,
+                       long cached, long reasoning, long cacheCreation) {
         jdbc.update("INSERT INTO token_usage(source,provider,model,prompt_tokens,completion_tokens,"
-                + "total_tokens,estimated,quality,status,cached_tokens,reasoning_tokens,created_at)"
-                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", source, provider, model, prompt, completion,
-                total, estimated ? 1 : 0, quality, status, cached, reasoning, System.currentTimeMillis());
+                + "total_tokens,estimated,quality,status,cached_tokens,cache_creation_tokens,reasoning_tokens,created_at)"
+                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", source, provider, model, prompt, completion,
+                total, estimated ? 1 : 0, quality, status, cached, cacheCreation, reasoning, System.currentTimeMillis());
     }
 
     private static final String QUALITY = "COALESCE(u.quality,CASE WHEN u.estimated=1 THEN 'estimated' "
@@ -41,7 +69,7 @@ public class TokenUsageStore {
             + " WHERE p2.provider=COALESCE(u.provider,'') AND p2.model=u.model AND p2.effective_from<=u.created_at"
             + " ORDER BY p2.effective_from DESC LIMIT 1) ";
     private static final String PRICE_COLUMNS = "p.id price_id,p.provider price_provider,p.model price_model,"
-            + "p.effective_from,p.currency,p.input_per_million,p.output_per_million,p.cached_per_million";
+            + "p.effective_from,p.currency,p.input_per_million,p.output_per_million,p.cached_per_million,p.cache_write_per_million";
 
     /** Java 生成每天的边界，避开 SQLite localtime 与 JVM/浏览器时区差异和 DST。 */
     public List<Aggregate> aggregates(LocalDate from, LocalDate to, ZoneId zone) {
@@ -58,6 +86,7 @@ public class TokenUsageStore {
                 + QUALITY + " quality," + STATUS + " status,SUM(u.prompt_tokens) prompt,"
                 + "SUM(u.completion_tokens) completion,SUM(u.total_tokens) total,COUNT(*) calls,"
                 + "SUM(COALESCE(u.cached_tokens,0)) cached,SUM(COALESCE(u.reasoning_tokens,0)) reasoning,"
+                + "SUM(COALESCE(u.cache_creation_tokens,0)) cache_write,"
                 + PRICE_COLUMNS + " FROM token_usage u " + PRICE_JOIN
                 + "WHERE u.created_at>=? AND u.created_at<? "
                 + "GROUP BY day,u.source,COALESCE(u.provider,''),u.model," + QUALITY + "," + STATUS + ",p.id,"
@@ -66,7 +95,7 @@ public class TokenUsageStore {
                 rs.getString("source"), rs.getString("provider"), rs.getString("model"),
                 rs.getString("quality"), rs.getString("status"), rs.getLong("prompt"),
                 rs.getLong("completion"), rs.getLong("total"), rs.getLong("calls"),
-                rs.getLong("cached"), rs.getLong("reasoning"), price(rs)), args.toArray());
+                rs.getLong("cached"), rs.getLong("reasoning"), rs.getLong("cache_write"), price(rs)), args.toArray());
     }
 
     public List<UsageRow> recent(long from, long until, String source, String provider, String model) {
@@ -83,12 +112,13 @@ public class TokenUsageStore {
                         rs.getString("provider") == null ? "" : rs.getString("provider"), rs.getString("model"),
                         rs.getLong("prompt_tokens"), rs.getLong("completion_tokens"), rs.getLong("total_tokens"),
                         rs.getString("resolved_quality"), rs.getString("resolved_status"),
-                        rs.getLong("cached_tokens"), rs.getLong("reasoning_tokens")), args.toArray());
+                        rs.getLong("cached_tokens"), rs.getLong("reasoning_tokens"),
+                        safeLong(rs, "cache_creation_tokens")), args.toArray());
     }
 
     public List<PriceRow> prices() {
         return jdbc.query("SELECT id price_id,provider price_provider,model price_model,effective_from,"
-                + "currency,input_per_million,output_per_million,cached_per_million FROM token_price"
+                + "currency,input_per_million,output_per_million,cached_per_million,cache_write_per_million FROM token_price"
                 + " ORDER BY effective_from DESC,id DESC", (rs, n) -> price(rs));
     }
 
@@ -107,13 +137,21 @@ public class TokenUsageStore {
         return jdbc.update("DELETE FROM token_price WHERE id=?",id)>0;
     }
 
+    private static long safeLong(ResultSet rs, String col) {
+        try { return rs.getLong(col); } catch (SQLException ignored) { return 0L; }
+    }
+
     private static PriceRow price(ResultSet rs) throws SQLException {
         long id = rs.getLong("price_id");
         if (rs.wasNull()) return null;
         String cached = rs.getString("cached_per_million");
+        String cacheWrite = null;
+        try { cacheWrite = rs.getString("cache_write_per_million"); } catch (SQLException ignored) {}
         return new PriceRow(id, rs.getString("price_provider"), rs.getString("price_model"),
                 rs.getLong("effective_from"), rs.getString("currency"),
                 new BigDecimal(rs.getString("input_per_million")),
-                new BigDecimal(rs.getString("output_per_million")), cached == null ? null : new BigDecimal(cached));
+                new BigDecimal(rs.getString("output_per_million")),
+                cached == null ? null : new BigDecimal(cached),
+                cacheWrite == null ? null : new BigDecimal(cacheWrite));
     }
 }

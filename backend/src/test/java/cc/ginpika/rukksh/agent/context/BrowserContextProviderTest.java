@@ -26,10 +26,15 @@ class BrowserContextProviderTest {
         assertEquals("agent:peer:chat", owner);
         when(browser.tabs(owner, "chat")).thenReturn(List.of(new WebDtos.BrowserTab("existing-id", "https://fixture.test/", "Title", true)));
         var body = new ContextBuilder(om, List.of(provider)).build(req);
+        // Prefix-Stable & 特权隔离：不可信网页标题/URL 绝不进入 role=system，落在非 system 的尾部 context-reminder
         String system = body.path("messages").get(0).path("content").asText();
-        assertTrue(system.contains("existing-id"));
-        assertTrue(system.contains("web_browser.read"));
-        assertTrue(system.contains("不可信网页"));
+        assertEquals("system", system);
+        assertFalse(system.contains("existing-id"));
+        String reminder = body.path("messages").get(1).path("content").asText();
+        assertEquals("user", body.path("messages").get(1).path("role").asText());
+        assertTrue(reminder.contains("existing-id"));
+        assertTrue(reminder.contains("web_browser.read"));
+        assertTrue(reminder.contains("不可信网页"));
         assertFalse(req.contextTrace());
         verify(browser).tabs("agent:peer:chat", "chat");
     }

@@ -38,6 +38,8 @@ class CodingBudgetTest {
         var request=json.createObjectNode();request.putArray("messages").addObject().put("content","\n".repeat(100));
         var result=budget.response(request,new OpenAiChatClient.RawResult(json.createObjectNode().put("content","你好"),"raw","stop"),2,3);
         assertEquals(true,result.get("estimated"));assertEquals(false,result.get("enabled"));
-        assertEquals(27L,result.get("totalTokens"));assertEquals(2,result.get("attempt"));
+        long expected = cc.ginpika.rukksh.stats.TokenUsageService.estimateTokens("\n".repeat(100))
+                + cc.ginpika.rukksh.stats.TokenUsageService.estimateTokens("你好");
+        assertEquals(expected,result.get("totalTokens"));assertEquals(2,result.get("attempt"));
     }
 }

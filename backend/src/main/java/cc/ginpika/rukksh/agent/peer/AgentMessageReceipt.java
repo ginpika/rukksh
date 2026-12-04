@@ -4,8 +4,6 @@ import cc.ginpika.rukksh.agent.chat.SessionEventBus;
 import cc.ginpika.rukksh.agent.chat.store.ChatMessageStore;
 import cc.ginpika.rukksh.agent.chat.store.HubSessionStore;
 import cc.ginpika.rukksh.agent.member.AgentStore.AgentRow;
-import cc.ginpika.rukksh.agent.roundtable.store.RoundtableMessageStore;
-import cc.ginpika.rukksh.agent.roundtable.store.RoundtableSessionStore;
 import cc.ginpika.rukksh.agent.runtime.AgentRunner;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Objects;
@@ -16,7 +14,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 在来源会话留下已发送标签，消息正文保留在 Agent 执行记录中。 */
+/** 在来源会话留下已发送标签（单聊与群聊统一落 chat_message），消息正文保留在 Agent 执行记录中。 */
 @Component
 public class AgentMessageReceipt {
     private static final Logger log = LoggerFactory.getLogger(AgentMessageReceipt.class);
@@ -26,18 +24,16 @@ public class AgentMessageReceipt {
     private final AgentRunner runner;
     private final HubSessionStore sessions;
     private final ChatMessageStore chats;
-    private final RoundtableMessageStore roundtable;
     private final SessionEventBus events;
     private final ObjectMapper om;
     private final TransactionTemplate transactions;
 
     public AgentMessageReceipt(AgentRunner runner, HubSessionStore sessions, ChatMessageStore chats,
-                               RoundtableMessageStore roundtable, SessionEventBus events, ObjectMapper om,
+                               SessionEventBus events, ObjectMapper om,
                                PlatformTransactionManager transactionManager) {
         this.runner = runner;
         this.sessions = sessions;
         this.chats = chats;
-        this.roundtable = roundtable;
         this.events = events;
         this.om = om;
         transactions = new TransactionTemplate(transactionManager);
@@ -54,10 +50,8 @@ public class AgentMessageReceipt {
             String content = om.createObjectNode().put("id", id).put("recipientId", recipient.id())
                     .put("recipientName", recipient.name()).toString();
             long markerId = switch (session.mode()) {
-                case "ai" -> chats.insert(hubId, "event", content, null, null, null,
+                case "ai", "group", "multi-agent" -> chats.insert(hubId, "event", content, null, null, null,
                         ChatMessageStore.KIND_AGENT_MESSAGE_SENT, null);
-                case RoundtableSessionStore.MODE -> roundtable.insertNotice(hubId, null, content,
-                        RoundtableMessageStore.KIND_AGENT_MESSAGE_SENT);
                 default -> throw new IllegalStateException("来源会话不支持 Agent 消息");
             };
             if (markerId <= 0) throw new IllegalStateException("未保存 Agent 消息发送记录");

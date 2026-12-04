@@ -23,7 +23,7 @@ import SystemPanel from './pages/SystemPanel'
 import MemoryPanel from './pages/MemoryPanel'
 import MemoryPage from './pages/MemoryPage'
 import AgentDetail from './pages/agent/AgentDetail'
-import Roundtable from './pages/Roundtable'
+import GroupChat from './pages/GroupChat'
 import Workspace from './pages/Workspace'
 import Coding from './pages/Coding'
 import Settings from './pages/Settings'
@@ -382,10 +382,11 @@ function App() {
     case '/coding':
       standalone = <Coding />
       break
+    case '/groups':
     case '/collaboration':
     case '/roundtable':
     case '/workflow':
-      standalone = <PageSlot route="collaboration" props={{}} fallback={<Roundtable initialView={route === '/workflow' ? 'graph' : 'discussion'} />} />
+      standalone = <PageSlot route="collaboration" props={{}} fallback={<GroupChat />} />
       break
     case '/economy':
       standalone = (

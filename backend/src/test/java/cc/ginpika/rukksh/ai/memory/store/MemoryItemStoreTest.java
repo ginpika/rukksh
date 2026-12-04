@@ -3,6 +3,7 @@ package cc.ginpika.rukksh.ai.memory.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cc.ginpika.rukksh.TestSqliteDb;
 import cc.ginpika.rukksh.ai.llm.EmbeddingClient;
 import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
 import cc.ginpika.rukksh.config.LlmProps;
@@ -12,7 +13,6 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 /**
  * 记忆条目存储 + 条目召回的回归（内存 SQLite，不起 Spring 上下文）：
@@ -20,32 +20,8 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
  */
 class MemoryItemStoreTest {
 
-    private static final String DDL = """
-            CREATE TABLE graph_claim(
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              agent_id TEXT, scope TEXT NOT NULL, title TEXT, body TEXT NOT NULL,
-              confidence REAL NOT NULL DEFAULT 0.5, source TEXT NOT NULL DEFAULT 'auto',
-              pinned INTEGER NOT NULL DEFAULT 0, valid_from INTEGER NOT NULL,
-              valid_until INTEGER, superseded_by INTEGER, source_refs TEXT,
-              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-              user_id TEXT, owner TEXT, domain TEXT, layer TEXT, project_id TEXT, session_id TEXT,
-              task_id INTEGER, producer_agent TEXT, source_kind TEXT, evidence_level TEXT,
-              status TEXT, retention TEXT, version INTEGER, fingerprint TEXT,
-              valid_at INTEGER, invalid_at INTEGER, learned_at INTEGER, expired_at INTEGER,
-              identity TEXT, promoted_from INTEGER, expires_soft INTEGER)
-            CREATE TABLE memory_item_embedding(item_version INTEGER,
-              item_id INTEGER PRIMARY KEY, model TEXT NOT NULL, dim INTEGER NOT NULL,
-              vec BLOB NOT NULL, updated_at INTEGER NOT NULL)""";
-
     private static JdbcTemplate jdbc() {
-        SingleConnectionDataSource ds = new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
-        JdbcTemplate j = new JdbcTemplate(ds);
-        for (String stmt : DDL.split("\\n(?=CREATE )")) {
-            j.execute(stmt);
-        }
-        try { org.springframework.jdbc.datasource.init.ScriptUtils.executeSqlScript(ds.getConnection(),new org.springframework.core.io.ClassPathResource("schema.sql")); }
-        catch(Exception e) { throw new IllegalStateException(e); }
-        return j;
+        return TestSqliteDb.jdbc();
     }
 
     /** 桩：configured=true、固定模型名、embed 恒返回给定向量 */

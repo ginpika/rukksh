@@ -128,7 +128,11 @@ public class GraphStore {
                         + "ON CONFLICT(namespace,identity_key) DO UPDATE SET types=excluded.types, aliases=excluded.aliases, "
                         + "summary=excluded.summary, updated_at=excluded.updated_at, retired=0",
                 id, namespace,key, primary, jsonArray(all), name, aliasJson, summary, now, now);
-        persistMetadata(id);
+        // 物理隔离：文档知识图谱（namespace='knowledge'）以 graph_entity 列为唯一真相，绝不往个人记忆表灌 JSON dump；
+        // 仅会话私有实体保留 metadata_claim 供回退撤回。
+        if (!"knowledge".equals(namespace)) {
+            persistMetadata(id);
+        }
         return id;
     }
 
@@ -173,8 +177,8 @@ public class GraphStore {
 
     public Entity byName(String name) {
         var exact=entitiesByIds(List.of(name));if(!exact.isEmpty()) return exact.getFirst();
-        List<Entity> found = scoped("SELECT " + ENTITY_COLS + " FROM graph_entity WHERE name=? AND @entities ORDER BY CASE WHEN namespace=? THEN 0 ELSE 1 END LIMIT 3",
-                (rs,n)->mapEntity(rs),name,MemoryGraphStore.namespace(MemoryScopeCtx.get()));
+        List<Entity> found = queryEntities("SELECT " + ENTITY_COLS + " FROM graph_entity WHERE name=? AND @entities ORDER BY CASE WHEN namespace=? THEN 0 ELSE 1 END LIMIT 3",
+                name,MemoryGraphStore.namespace(MemoryScopeCtx.get()));
         if(found.size()>1) throw new IllegalArgumentException("同名实体需要消歧，请用实体 ID："+found.stream().map(Entity::id).toList());
         return found.isEmpty()?null:found.getFirst();
     }
@@ -199,21 +203,20 @@ public class GraphStore {
             params.add(like);
         }
         params.add(String.valueOf(limit));
-        return scoped(
+        return queryEntities(
                 "SELECT " + ENTITY_COLS + " FROM graph_entity WHERE @entities AND (" + where + ")"
                         + " ORDER BY LENGTH(name), name LIMIT ?",
-                (rs, i) -> mapEntity(rs),
                 params.toArray());
     }
 
     /** 按关系度数排序的中心实体（图谱页默认入口建议） */
     public List<Entity> hubs(int limit) {
-        return scoped(
+        return queryEntities(
                 "SELECT e.id, e.type, e.types, e.name, e.aliases, e.summary, e.meta, "
                         + "e.created_at, e.updated_at, "
                         + "(SELECT COUNT(*) FROM @relations r WHERE r.subject_id = e.id OR r.object_id = e.id) AS deg "
                         + "FROM graph_entity e WHERE @entities ORDER BY deg DESC, e.name LIMIT ?",
-                (rs, i) -> mapEntity(rs), limit);
+                limit);
     }
 
     /** 按类型标记筛选实体（types 全量类型清单含该值即命中，如锚点 ANCHOR）；按名称排序 */
@@ -222,9 +225,9 @@ public class GraphStore {
             return List.of();
         }
         String like = "%\"" + type.replace("\\", "\\\\").replace("\"", "\\\"") + "\"%";
-        return scoped(
+        return queryEntities(
                 "SELECT " + ENTITY_COLS + " FROM graph_entity WHERE @entities AND types LIKE ? ORDER BY name LIMIT ?",
-                (rs, i) -> mapEntity(rs), like, Math.max(1, limit));
+                like, Math.max(1, limit));
     }
 
     /** 集合内/触及集合的边（含 source_chunk，供溯源） */
@@ -265,9 +268,8 @@ public class GraphStore {
             return List.of();
         }
         String in = ids.stream().map(GraphStore::quote).collect(Collectors.joining(","));
-        return scoped(
-                "SELECT " + ENTITY_COLS + " FROM graph_entity WHERE @entities AND id IN (" + in + ")",
-                (rs, i) -> mapEntity(rs));
+        return queryEntities(
+                "SELECT " + ENTITY_COLS + " FROM graph_entity WHERE @entities AND id IN (" + in + ")");
     }
 
     public List<Long> chunkIdsForEntities(Collection<String> entityIds, int limit) {
@@ -336,8 +338,10 @@ public class GraphStore {
         int graph_relation = jdbc.update("DELETE FROM graph_relation");
         jdbc.update("DELETE FROM graph_chunk_entity");
         jdbc.update("DELETE FROM graph_entity_embedding");
-        jdbc.update("DELETE FROM graph_support");
-        return new Cleared(jdbc.update("DELETE FROM graph_entity"), graph_relation);
+        jdbc.update("DELETE FROM graph_support WHERE claim_id IN (SELECT id FROM graph_claim WHERE owner='KNOWLEDGE')");
+        int entities = jdbc.update("DELETE FROM graph_entity");
+        jdbc.update("DELETE FROM graph_claim WHERE owner='KNOWLEDGE'");
+        return new Cleared(entities, graph_relation);
     }
 
     /** Fresh seeded definitions are infrastructure, rather than learned facts about the user. */
@@ -428,23 +432,87 @@ public class GraphStore {
     public record EntitySimilarity(String entityId, float sim) {
     }
 
-    /** 按查询向量召回实体（读 graph_entity_embedding；model 未配置/无向量返回空）。字面 LIKE 命不中时
-     *  的语义补充（如「我们公司」→ 星尘科技）。 */
+    /** 按查询向量召回实体（流式最小堆 TopK，O(K) 内存防 OOM） */
     public List<EntitySimilarity> entitiesByCosine(String model, float[] qvec, int limit) {
         if (model == null || model.isBlank() || qvec == null || qvec.length == 0 || limit <= 0) {
             return List.of();
         }
-        List<EntitySimilarity> scored = new ArrayList<>();
-        scored.addAll(scoped("SELECT id,dim,vec FROM graph_entity_embedding WHERE model=? AND id IN (SELECT id FROM graph_entity WHERE @entities)",
-                (rs,n)->new EntitySimilarity(rs.getString("id"),VectorMath.cosine(qvec,VectorMath.decode(rs.getBytes("vec"),rs.getInt("dim")))),model)
-                .stream().filter(s->s.sim()>0).toList());
-        scored.sort((a, b) -> Float.compare(b.sim(), a.sim()));
-        return scored.size() <= limit ? scored : scored.subList(0, limit);
+        var heap = new java.util.PriorityQueue<EntitySimilarity>(limit + 1,
+                java.util.Comparator.comparingDouble(EntitySimilarity::sim));
+        scoped("SELECT id,dim,vec FROM graph_entity_embedding WHERE model=? AND id IN (SELECT id FROM graph_entity WHERE @entities)",
+                (rs, n) -> {
+                    float sim = VectorMath.cosine(qvec, VectorMath.decode(rs.getBytes("vec"), rs.getInt("dim")));
+                    if (sim > 0f) {
+                        heap.offer(new EntitySimilarity(rs.getString("id"), sim));
+                        if (heap.size() > limit) {
+                            heap.poll();
+                        }
+                    }
+                    return null;
+                }, model);
+        List<EntitySimilarity> out = new ArrayList<>(heap);
+        out.sort((a, b) -> Float.compare(b.sim(), a.sim()));
+        return out;
     }
 
     /** 实体公共列（各查询拼列名时引用，避免漏带时间戳列） */
     private static final String ENTITY_COLS =
-            "id, type, types, name, aliases, summary, meta, created_at, updated_at";
+            "id, namespace, type, types, name, aliases, summary, meta, created_at, updated_at";
+
+    private record RawEntity(String id, String namespace, String type, List<String> types, String name,
+                             String aliases, String summary, String meta,
+                             Long createdAt, Long updatedAt) {}
+
+    /** 批量读取实体：文档知识图谱（namespace='knowledge'）直读 graph_entity 列（单一真相），仅私有实体回查 metadata claim。 */
+    private List<Entity> queryEntities(String template, Object... parameters) {
+        List<RawEntity> raws = scoped(template, (rs, i) -> {
+            long createdAt = rs.getLong("created_at");
+            boolean noCreated = rs.wasNull();
+            long updatedAt = rs.getLong("updated_at");
+            boolean noUpdated = rs.wasNull();
+            return new RawEntity(rs.getString("id"), rs.getString("namespace"), rs.getString("type"),
+                    parseStringList(rs.getString("types")), rs.getString("name"),
+                    rs.getString("aliases"), rs.getString("summary"), rs.getString("meta"),
+                    noCreated ? null : createdAt, noUpdated ? null : updatedAt);
+        }, parameters);
+        if (raws.isEmpty()) {
+            return List.of();
+        }
+        List<String> privateIds = raws.stream()
+                .filter(r -> !"knowledge".equals(r.namespace()))
+                .map(RawEntity::id).toList();
+        java.util.Map<String, String> bodies = java.util.Map.of();
+        if (!privateIds.isEmpty()) {
+            var exec = administrative ? cc.ginpika.rukksh.ai.core.MemoryExec.system(null) : MemoryGraphStore.readExec();
+            bodies = memoryGraph.entityMetadataBodies(privateIds, exec);
+        }
+        List<Entity> out = new ArrayList<>(raws.size());
+        for (RawEntity raw : raws) {
+            if ("knowledge".equals(raw.namespace())) {
+                out.add(new Entity(raw.id(), raw.type(), raw.types(), raw.name(),
+                        raw.aliases(), raw.summary(), parseProps(raw.meta()),
+                        raw.createdAt(), raw.updatedAt()));
+            } else {
+                out.add(toEntity(raw, bodies.get(raw.id())));
+            }
+        }
+        return out;
+    }
+
+    private Entity toEntity(RawEntity raw, String metadata) {
+        JsonNode canonical = null;
+        try { if (metadata != null) canonical = om.readTree(metadata); } catch (Exception ignored) { }
+        return new Entity(
+                raw.id(),
+                raw.type(),
+                raw.types(),
+                raw.name(),
+                canonical == null ? null : canonical.path("aliases").asText(null),
+                canonical == null ? null : canonical.path("summary").asText(null),
+                canonical == null ? List.of() : parseProps(canonical.path("meta").asText(null)),
+                raw.createdAt(),
+                raw.updatedAt());
+    }
 
     private Entity mapEntity(java.sql.ResultSet rs) throws java.sql.SQLException {
         /* wasNull 只反映紧邻的上一次读取，须在读取其它列前先取好标记 */
@@ -452,19 +520,18 @@ public class GraphStore {
         boolean noCreated = rs.wasNull();
         long updatedAt = rs.getLong("updated_at");
         boolean noUpdated = rs.wasNull();
-        String metadata=memoryGraph.entityMetadataBody(rs.getString("id"),administrative?cc.ginpika.rukksh.ai.core.MemoryExec.system(null):MemoryGraphStore.readExec());
-        JsonNode canonical=null;
-        try { if(metadata!=null) canonical=om.readTree(metadata); } catch(Exception ignored) { }
-        return new Entity(
-                rs.getString("id"),
-                rs.getString("type"),
-                parseStringList(rs.getString("types")),
-                rs.getString("name"),
-                canonical==null?null:canonical.path("aliases").asText(null),
-                canonical==null?null:canonical.path("summary").asText(null),
-                canonical==null?List.of():parseProps(canonical.path("meta").asText(null)),
-                noCreated ? null : createdAt,
-                noUpdated ? null : updatedAt);
+        RawEntity raw = new RawEntity(rs.getString("id"), rs.getString("namespace"), rs.getString("type"),
+                parseStringList(rs.getString("types")), rs.getString("name"),
+                rs.getString("aliases"), rs.getString("summary"), rs.getString("meta"),
+                noCreated ? null : createdAt, noUpdated ? null : updatedAt);
+        if ("knowledge".equals(raw.namespace())) {
+            return new Entity(raw.id(), raw.type(), raw.types(), raw.name(),
+                    raw.aliases(), raw.summary(), parseProps(raw.meta()),
+                    raw.createdAt(), raw.updatedAt());
+        }
+        String metadata = memoryGraph.entityMetadataBody(raw.id(),
+                administrative ? cc.ginpika.rukksh.ai.core.MemoryExec.system(null) : MemoryGraphStore.readExec());
+        return toEntity(raw, metadata);
     }
 
     /** 覆盖式更新实体 KV 属性（meta 列），并刷新 updated_at；返回受影响行数（0 = 实体不存在） */
@@ -637,14 +704,14 @@ public class GraphStore {
             int before=(int)sql.substring(0,at).chars().filter(ch->ch=='?').count();
             List<Object> scopeArgs=new ArrayList<>(); String replacement;
             if(relation) {
-                replacement="(SELECT gr.* FROM graph_relation gr JOIN graph_entity target ON target.id=gr.object_id JOIN graph_entity origin ON origin.id=gr.subject_id WHERE target.retired=0 AND origin.retired=0 AND target.type<>'STATEMENT' AND gr.claim_id IN ("+MemoryGraphStore.visibleClaims(exec)+"))";
+                replacement="(SELECT gr.* FROM graph_relation gr JOIN graph_entity target ON target.id=gr.object_id JOIN graph_entity origin ON origin.id=gr.subject_id WHERE target.retired=0 AND origin.retired=0 AND target.type<>'STATEMENT' AND (gr.claim_id IS NULL OR gr.claim_id IN (SELECT id FROM graph_claim WHERE owner='KNOWLEDGE' AND status='active') OR gr.claim_id IN ("+MemoryGraphStore.visibleClaims(exec)+")))";
                 scopeArgs.addAll(MemoryPolicy.visibleArgs(exec));
             } else if(metadata) {
-                replacement="metadata_claim_id IN ("+MemoryGraphStore.visibleClaims(exec)+")";
+                replacement="(namespace='knowledge' OR metadata_claim_id IN ("+MemoryGraphStore.visibleClaims(exec)+"))";
                 scopeArgs.addAll(MemoryPolicy.visibleArgs(exec));
             } else if(exec.human()) replacement="retired=0 AND type NOT IN ('CONTEXT','STATEMENT')";
             else {
-                // Entity metadata stays private; shared facts expose endpoint names through their scoped relations.
+                // 文档知识图谱实体（namespace='knowledge'）独立可见，私有记忆实体仍按记忆可见性过滤。
                 replacement="(retired=0 AND type NOT IN ('CONTEXT','STATEMENT') AND (namespace='knowledge' OR metadata_claim_id IN ("+MemoryGraphStore.visibleClaims(exec)+") OR id IN (SELECT subject_id FROM graph_relation WHERE claim_id IN ("+MemoryGraphStore.visibleClaims(exec)+")) "
                         +"OR id IN (SELECT object_id FROM graph_relation WHERE claim_id IN ("+MemoryGraphStore.visibleClaims(exec)+"))))";
                 scopeArgs.addAll(MemoryPolicy.visibleArgs(exec));
@@ -657,6 +724,10 @@ public class GraphStore {
     }
 
     private void persistMetadata(String id) {
+        List<String> ns = jdbc.queryForList("SELECT namespace FROM graph_entity WHERE id=?", String.class, id);
+        if (!ns.isEmpty() && "knowledge".equals(ns.getFirst())) {
+            return; // 文档知识图谱实体元数据直接以 graph_entity 列为准，不写入个人记忆表
+        }
         var node=jdbc.queryForMap("SELECT id,type,types,name,aliases,summary,meta FROM graph_entity WHERE id=?",id);
         memoryGraph.entityMetadata(id,MemoryGraphStore.encode(node));
     }

@@ -12,13 +12,14 @@ final class UsageParser {
         Long total=number(node,"total_tokens");
         Long cached=number(node.path("prompt_tokens_details"),"cached_tokens");
         if (cached==null) cached=number(node.path("input_tokens_details"),"cached_tokens");
-        if (cached==null) cached=number(node,"prompt_cache_hit_tokens");
+        if (cached==null) cached=number(node,"prompt_cache_hit_tokens","cache_read_input_tokens");
+        Long cacheCreation=number(node,"cache_creation_input_tokens");
         Long reasoning=number(node.path("completion_tokens_details"),"reasoning_tokens");
         if (reasoning==null) reasoning=number(node.path("output_tokens_details"),"reasoning_tokens");
-        Usage result=Usage.reported(input,output,total,inputOnly,cached==null ? 0 : cached,reasoning==null ? 0 : reasoning);
-        // 缓存写入等非标准计费信息不能用普通输入单价冒充完整计价。
-        if (result!=null && node.path("cache_creation_input_tokens").asLong(0)>0) return result.partial();
-        return result;
+        return Usage.reported(input,output,total,inputOnly,
+                cached==null ? 0 : cached,
+                reasoning==null ? 0 : reasoning,
+                cacheCreation==null ? 0 : cacheCreation);
     }
     private static Long number(JsonNode node,String... names) {
         for (String name:names) {

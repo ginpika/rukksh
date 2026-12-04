@@ -111,8 +111,8 @@ class ContextInjectionProviderTest {
                 .thenReturn(snapshot(List.of()));
 
         assertEquals("", new KnowledgeProvider(fast, props).systemSuffix(req("")));
-        /* v6：空查询也走快照构建（此时只注入恒定注入集），没有命中就注入空串 */
-        assertTrue(memoryProvider(builder, props).systemSuffix(req(null)).contains("<rukksh-memory>"));
+        /* 空快照绝不注入空壳 <rukksh-memory>，避免污染上下文与 rag_recall */
+        assertEquals("", memoryProvider(builder, props).systemSuffix(req(null)));
         verifyNoInteractions(fast);
     }
 

@@ -45,22 +45,18 @@ public class MemoryConsolidator {
     private final MemoryItemStore items;
     /** 知识边（双时态）：条目被取代时一并失效其支撑边；测试路径可为 null */
     private final MemoryEdgeStore edges;
-    /** 语义级巩固（P4）：可选，测试路径可为 null */
-    private final MemorySemanticConsolidator semantic;
 
-    /** Spring 装配：带知识边与语义巩固（memory-v5 P4） */
+    /** Spring 装配：确定性巩固（去重 + 情景裁剪 + 失效支撑边） */
     @Autowired
-    public MemoryConsolidator(MemoryProps props, MemoryItemStore items, MemoryEdgeStore edges,
-                              MemorySemanticConsolidator semantic) {
+    public MemoryConsolidator(MemoryProps props, MemoryItemStore items, MemoryEdgeStore edges) {
         this.props = props;
         this.items = items;
         this.edges = edges;
-        this.semantic = semantic;
     }
 
-    /** 兼容构造（测试 / 仅确定性巩固）：无语义层、无知识边 */
+    /** 兼容构造（测试 / 仅确定性巩固）：无知识边 */
     public MemoryConsolidator(MemoryProps props, MemoryItemStore items) {
-        this(props, items, null, null);
+        this(props, items, null);
     }
 
     /** 巩固扫描器（单线程：按固定周期醒来，判是否需巩固；真正的活丢给虚拟线程） */
@@ -108,12 +104,10 @@ public class MemoryConsolidator {
     public int consolidate() {
         int deduped = dedupe();
         int trimmed = trimEpisodes();
-        /* 语义级巩固（P4，默认关）：同域内「新值取代旧值 / 矛盾合并」，需一次 LLM；关时零成本跳过 */
-        int merged = semantic == null ? 0 : semantic.merge();
-        if (deduped > 0 || trimmed > 0 || merged > 0) {
-            log.info("记忆巩固：去重 {} 条、裁剪情景 {} 条、语义取代 {} 条", deduped, trimmed, merged);
+        if (deduped > 0 || trimmed > 0) {
+            log.info("记忆巩固：去重 {} 条、裁剪情景 {} 条", deduped, trimmed);
         }
-        return deduped + trimmed + merged;
+        return deduped + trimmed;
     }
 
     /** 去重：同一 (归属, scope, 正文) 的重复条目，保留最新（id 最大），其余标记被取代；protected 跳过 */

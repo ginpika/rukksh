@@ -27,9 +27,18 @@ import java.util.List;
  */
 public interface ContextProvider {
 
-    /** 追在 system 基底之后的尾段；返回空串表示本源不追加 system（默认不追加） */
+    /** 追在 system 基底之后的尾段；返回空串表示本源不追加（默认不追加） */
     default String systemSuffix(ContextRequest req) {
         return "";
+    }
+
+    /**
+     * 本源贡献的文本是否属于「每轮会变化的动态状态/检索数据」。
+     * 为 true 时 {@link ContextBuilder} 绝不将其拼入静态 system（保护前缀缓存与特权隔离），
+     * 而是放入历史之后、本轮输入之前的尾部 {@code <context-reminder>}。
+     */
+    default boolean dynamicTail() {
+        return false;
     }
 
     /** 插在 system 之后的消息；返回空列表表示本源不贡献消息（默认无） */
@@ -43,8 +52,10 @@ public interface ContextProvider {
         String source = getClass().getSimpleName();
         String suffix = systemSuffix(req);
         if (suffix != null && !suffix.isBlank()) {
-            fragments.add(ContextFragment.system(ContextFragment.Layer.TASK, source,
-                    ContextFragment.Trust.INSTRUCTION, suffix));
+            fragments.add(dynamicTail()
+                    ? ContextFragment.reminder(ContextFragment.Layer.WORK, source, ContextFragment.Trust.DATA, suffix)
+                    : ContextFragment.system(ContextFragment.Layer.TASK, source,
+                            ContextFragment.Trust.INSTRUCTION, suffix));
         }
         List<JsonNode> messages = messages(req);
         if (!messages.isEmpty()) {
@@ -52,5 +63,10 @@ public interface ContextProvider {
                     ContextFragment.Trust.DATA, List.of(), messages));
         }
         return fragments;
+    }
+
+    /** Context Engine v3：带水位下限的片段读取，默认回退 {@link #fragments(ContextRequest)}；历史源可据此 SQL 切片免读已压缩旧消息。 */
+    default List<ContextFragment> fragmentsAfter(ContextRequest req, long minExclusiveId) {
+        return fragments(req);
     }
 }

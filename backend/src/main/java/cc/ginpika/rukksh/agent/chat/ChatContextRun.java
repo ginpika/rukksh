@@ -22,9 +22,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataAccessException;
 
-/** Single-chat pilot state, scoped to one Turn and independent of the model protocol loop. */
+/** Single-chat unified context state, scoped to one Turn and independent of the model protocol loop. */
 final class ChatContextRun {
     private static final Logger log = LoggerFactory.getLogger(ChatContextRun.class);
     private static final JsonMapper JSON = new JsonMapper();
@@ -37,18 +36,15 @@ final class ChatContextRun {
     private final ContextPlan plan;
     private final ChatContextSources sources;
     private final ChatContextManifests manifests;
-    private final ChatContextContinuation continuation;
     private final Map<JsonNode, String> archived = new IdentityHashMap<>();
     private final Map<String, List<String>> toolReferences = new ConcurrentHashMap<>();
     private final Set<String> reportReferences;
     private final Set<String> sentReferences = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean usedScopedEvidence = new AtomicBoolean();
-    private final AtomicBoolean usedContinuation = new AtomicBoolean();
-    private final AtomicLong submittedCutoff = new AtomicLong();
+    private final AtomicLong lastEstimatedTokens = new AtomicLong();
 
     ChatContextRun(HubRow session, String actorId, long taskId, long turnId, ContextPlan plan,
-                   ChatContextSources sources, ChatContextManifests manifests,
-                   ChatContextContinuation continuation) {
+                   ChatContextSources sources, ChatContextManifests manifests) {
         this.session = session;
         this.agentId = ChatSessionService.ownerOf(session.agentId());
         this.actorId = actorId;
@@ -58,7 +54,6 @@ final class ChatContextRun {
         this.reportReferences = plan.delegatedReportReferences();
         this.sources = sources;
         this.manifests = manifests;
-        this.continuation = continuation;
     }
 
     PreparedRequest prepare(int round, ObjectNode body, Map<JsonNode, List<String>> references) {
@@ -92,26 +87,8 @@ final class ChatContextRun {
         return result;
     }
 
-    String saveContinuation(JsonNode call) {
-        requireCurrent();
-        return continuation.save(call);
-    }
-
-    void settleContinuation() {
-        try {
-            continuation.settle(turnId, submittedCutoff.get());
-        } catch (DataAccessException error) {
-            log.warn("阶段续接保存失败: session={}, turn={}", session.id(), turnId, error);
-        }
-    }
-
-    void verifyContinuation() {
-        continuation.requireCurrent(usedContinuation.get());
-    }
-
-    /** R9：本轮已产生待提交的 Epoch 水位——审批工具据此显式延后。 */
-    boolean hasSubmittedEpoch() {
-        return submittedCutoff.get() > 0;
+    long lastEstimatedTokens() {
+        return lastEstimatedTokens.get();
     }
 
     String runSubagent(JsonNode call, Supplier<String> dispatch) {
@@ -130,24 +107,17 @@ final class ChatContextRun {
 
     /**
      * 合并本次执行中实际使用、且此后可被撤回的材料（R3）：受保护的历史引用（子代理报告、
-     * 当前工具交换）、回读与委派带回的引用，以及实际装配过的续接摘录来源。多次模型调用合并。
+     * 当前工具交换）、回读与委派带回的引用。多次模型调用合并。
      */
     java.util.Set<String> dependencyRefs() {
         Set<String> refs = new HashSet<>(sentReferences);
         toolReferences.values().forEach(refs::addAll);
-        if (continuation != null && usedContinuation.get()) {
-            refs.addAll(continuation.dependencySources());
-        }
         return Set.copyOf(refs);
     }
 
-    /** The reply and its dependencies are published in the caller's settlement transaction. */
+    /** Round 3：移除 R3 派生级联隐藏，不再往 chat_message_dependency 写级联撤回链（R1 Role-Play Scene 隔离不受影响）。 */
     void persistDependencies(long replyId) {
-        Set<String> refs = dependencyRefs();
-        sources.recordDependencies(session.id(), agentId, session.projectId(), replyId, refs);
-        if (!refs.isEmpty()) {
-            log.info("[ctx] deps session={} reply={} refs={} {}", session.id(), replyId, refs.size(), refs);
-        }
+        // intentionally no-op after removing R3 cascade hiding
     }
 
     private void remember(JsonNode call, List<String> refs) {
@@ -197,10 +167,8 @@ final class ChatContextRun {
 
     private PreparedRequest prepared(String executionId, int round, ContextPlan.Fitted fitted) {
         var selection = fitted.selection();
+        lastEstimatedTokens.set(selection.estimatedInputTokens());
         var selected = selection.selected();
-        boolean usesStage = selected.stream().anyMatch(entry -> ContextPlan.CONTINUATION_SOURCE.equals(entry.source()));
-        var epoch = selection.epoch();
-        boolean activatesEpoch = epoch != null && epoch.id() == turnId && executionId.equals(Long.toString(taskId));
         Set<String> protectedRefs = new HashSet<>();
         for (var entry : selected) {
             if (SUBAGENT_REPORT.equals(entry.source()) || "live_tool_exchange".equals(entry.source())
@@ -211,32 +179,17 @@ final class ChatContextRun {
         }
         return new PreparedRequest(fitted.body(), retry -> {
             requireCurrent();
-            if (continuation != null) {
-                continuation.requireCurrent(usesStage);
-            }
             Set<String> required = new HashSet<>(sentReferences);
             required.addAll(protectedRefs);
             if (required.stream().anyMatch(ref ->
                     !sources.referenceAvailable(session.id(), agentId, session.projectId(), ref))) {
                 throw new DomainException(DomainException.ErrorKind.CONFLICT, "本轮引用的证据已失效，请刷新会话后重试");
             }
-            if (usesStage || !protectedRefs.isEmpty()) {
+            if (!protectedRefs.isEmpty()) {
                 usedScopedEvidence.set(true);
                 sentReferences.addAll(protectedRefs);
             }
-            if (usesStage) {
-                usedContinuation.set(true);
-            }
-            var listener = manifests.listener(session, actorId, turnId, executionId, round, retry, selection);
-            if (!activatesEpoch) {
-                return listener;
-            }
-            return (body, bytes) -> {
-                submittedCutoff.set(epoch.cutoff());
-                if (listener != null) {
-                    listener.submitted(body, bytes);
-                }
-            };
+            return manifests.listener(session, actorId, turnId, executionId, round, retry, selection);
         });
     }
 

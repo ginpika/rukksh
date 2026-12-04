@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { createProject } from '../api/client'
-import { listProjectWorkspaceBindings } from '../api/collaboration'
+import { listProjectWorkspaceBindings } from '../api/groups'
 import {
   addPersonalFocus, createTodo, deletePersonalFocus, editPersonalFocus, getTodoDetail,
   savePersonalDayNote, saveTodo, startPersonalFocus, stopPersonalFocus, transitionTodo,

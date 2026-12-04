@@ -30,6 +30,46 @@ public class MemoryProps {
     /** 相关性门控阈值：低于它不注入（对齐 Gemini「先判断有没有用」） */
     private double minScore = 0.35;
 
+    /** Rerank 精排相关性门控阈值：配置了 Rerank 模型时，普通候选低于此分视为无关噪声剔除 */
+    private double rerankMinScore = 0.15;
+
+    /**
+     * 面向个人模式（默认开）：
+     * <ul>
+     *   <li>提取出的项目事实 / 决策默认跨会话可见（PROJECT×L1 或 AGENT×L2），不再锁死在单会话 L3；</li>
+     *   <li>真实对话提取的个人偏好 / 指令默认自动生效并留版本审计（可随时编辑/遗忘），不再卡死在待审批池；</li>
+     *   <li>虚构/角色扮演隔离防火墙与显式遗忘墓碑依然严格生效。</li>
+     * </ul>
+     */
+    private boolean personalMode = true;
+
+    /** 是否继续双写旧版 memory_event + memory_event_embedding（默认关，消除每轮冗余写放大与重复向量调用） */
+    private boolean legacyEventStore = false;
+
+    public double getRerankMinScore() {
+        return rerankMinScore;
+    }
+
+    public void setRerankMinScore(double rerankMinScore) {
+        this.rerankMinScore = rerankMinScore;
+    }
+
+    public boolean isPersonalMode() {
+        return personalMode;
+    }
+
+    public void setPersonalMode(boolean personalMode) {
+        this.personalMode = personalMode;
+    }
+
+    public boolean isLegacyEventStore() {
+        return legacyEventStore;
+    }
+
+    public void setLegacyEventStore(boolean legacyEventStore) {
+        this.legacyEventStore = legacyEventStore;
+    }
+
     /** 信息量门槛：用户输入短于此且不含「记住」类指令时，不作为提炼素材 */
     private int noiseMinChars = 6;
 
@@ -55,71 +95,17 @@ public class MemoryProps {
     /** 上下文注入的 token 预算（memory-v5 §6.3）：按作用域分桶，替代「按条数」硬编码 */
     private Budget budget = new Budget();
 
-    /** 语义级巩固（memory-v5 §7.2 · P4）：同域内「新值取代旧值 / 矛盾合并」需一次 LLM，默认关以免意外成本 */
-    private boolean semanticConsolidate = false;
-
-    /** 语义巩固单轮扫描的条目上限（控 LLM 成本） */
-    private int semanticMaxItems = 40;
-
     /** 作用域守门（memory-v6 §4.2 · 不变量 I1）：无作用域的写入拒绝与处理策略 */
     private Scope scope = new Scope();
 
     /** 记忆快照（memory-v6 §4.3）：本轮只读视图的构建参数 */
     private Snapshot snapshot = new Snapshot();
 
-    /** 轮内写缓冲（memory-v6 §4.4）：本轮的写入推到轮末提交，不回改本轮注入 */
-    private Staging staging = new Staging();
-
-    /** 工作集（memory-v6 §13）：会话 / 任务级临时工作状态的保留与蒸馏策略 */
+    /** 工作集（memory-v6 §13）：会话 / 任务级临时工作状态的保留策略 */
     private Work work = new Work();
 
-    /** 召回权重（memory-v6 §8.2）：分值 = 余弦 × W_layer × W_domain × W_evidence */
+    /** 召回权重（memory-v6 §8.2）：分值 = 综合相关度 × W_layer × W_domain × W_evidence */
     private Weights weights = new Weights();
-
-    /** 提升层（memory-v6 §9.3）：L2 → L4 发布候选的生成参数 */
-    private Promote promote = new Promote();
-
-    public Promote getPromote() {
-        return promote;
-    }
-
-    public void setPromote(Promote promote) {
-        this.promote = promote;
-    }
-
-    /** 提升配置（rukksh.memory.promote.*） */
-    public static class Promote {
-        /** 是否自动放行（默认 false = 只产候选，落地需人/Agent 确认，见 I7） */
-        private boolean auto = false;
-        /** 置信度阈值：达到即视为值得沉淀 */
-        private double minConfidence = 0.8d;
-        /** 单轮扫描的条目上限（控 LLM / 写入成本） */
-        private int maxPerScan = 50;
-
-        public boolean isAuto() {
-            return auto;
-        }
-
-        public void setAuto(boolean auto) {
-            this.auto = auto;
-        }
-
-        public double getMinConfidence() {
-            return minConfidence;
-        }
-
-        public void setMinConfidence(double minConfidence) {
-            this.minConfidence = minConfidence;
-        }
-
-        public int getMaxPerScan() {
-            return maxPerScan;
-        }
-
-        public void setMaxPerScan(int maxPerScan) {
-            this.maxPerScan = maxPerScan;
-        }
-    }
 
     public Work getWork() {
         return work;
@@ -141,8 +127,6 @@ public class MemoryProps {
     public static class Work {
         /** 工作项 TTL（毫秒）：到期不再注入；≤0 = 不过期 */
         private long ttlMs = 604_800_000L;
-        /** 会话收尾是否自动蒸馏工作集进长期记忆 */
-        private boolean distillOnClose = true;
 
         public long getTtlMs() {
             return ttlMs;
@@ -150,14 +134,6 @@ public class MemoryProps {
 
         public void setTtlMs(long ttlMs) {
             this.ttlMs = ttlMs;
-        }
-
-        public boolean isDistillOnClose() {
-            return distillOnClose;
-        }
-
-        public void setDistillOnClose(boolean distillOnClose) {
-            this.distillOnClose = distillOnClose;
         }
     }
 
@@ -212,14 +188,6 @@ public class MemoryProps {
         this.snapshot = snapshot;
     }
 
-    public Staging getStaging() {
-        return staging;
-    }
-
-    public void setStaging(Staging staging) {
-        this.staging = staging;
-    }
-
     /** 快照配置（rukksh.memory.snapshot.*） */
     public static class Snapshot {
         /** 快照有效期（毫秒）：同轮内重复取用视为仍旧有效 */
@@ -254,20 +222,6 @@ public class MemoryProps {
         }
     }
 
-    /** 轮内写缓冲配置（rukksh.memory.staging.*） */
-    public static class Staging {
-        /** true = 轮内写入统一到轮末提交（本轮注入不受影响，下一轮才可见） */
-        private boolean enabled = true;
-
-        public boolean isEnabled() {
-            return enabled;
-        }
-
-        public void setEnabled(boolean enabled) {
-            this.enabled = enabled;
-        }
-    }
-
     public Scope getScope() {
         return scope;
     }
@@ -288,22 +242,6 @@ public class MemoryProps {
         public void setEnforce(boolean enforce) {
             this.enforce = enforce;
         }
-    }
-
-    public boolean isSemanticConsolidate() {
-        return semanticConsolidate;
-    }
-
-    public void setSemanticConsolidate(boolean semanticConsolidate) {
-        this.semanticConsolidate = semanticConsolidate;
-    }
-
-    public int getSemanticMaxItems() {
-        return semanticMaxItems;
-    }
-
-    public void setSemanticMaxItems(int semanticMaxItems) {
-        this.semanticMaxItems = semanticMaxItems;
     }
 
     public int getBodyMaxChars() {
@@ -327,9 +265,9 @@ public class MemoryProps {
         /** 总预算（token） */
         private int total = 1600;
         /** L1 共享权威桶（画像 + 项目事实 + 全局规则） */
-        private int shared = 400;
+        private int shared = 500;
         /** L2 Agent 私有桶 */
-        private int agent = 300;
+        private int agent = 400;
         /** L3 任务 / 工作集桶 */
         private int task = 300;
         /** L4 发布（交接 / 知识）桶 */

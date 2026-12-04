@@ -3,51 +3,25 @@ package cc.ginpika.rukksh.ai.memory;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cc.ginpika.rukksh.TestSqliteDb;
 import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.memory.store.MemoryEdgeStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 /**
  * 双时态的回归（memory-v6 §7.1 / §12.4 · T7）：旧值只关闭有效期、历史可点查、取代链可回溯。
  */
 class MemoryTemporalTest {
 
-    private static final String DDL = """
-            CREATE TABLE graph_claim(
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              agent_id TEXT, scope TEXT NOT NULL, title TEXT, body TEXT NOT NULL,
-              confidence REAL NOT NULL DEFAULT 0.5, source TEXT NOT NULL DEFAULT 'auto',
-              pinned INTEGER NOT NULL DEFAULT 0, valid_from INTEGER NOT NULL,
-              valid_until INTEGER, superseded_by INTEGER, source_refs TEXT,
-              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-              user_id TEXT, owner TEXT, domain TEXT, layer TEXT, project_id TEXT, session_id TEXT,
-              task_id INTEGER, producer_agent TEXT, source_kind TEXT, evidence_level TEXT,
-              status TEXT, retention TEXT, version INTEGER, fingerprint TEXT,
-              valid_at INTEGER, invalid_at INTEGER, learned_at INTEGER, expired_at INTEGER,
-              identity TEXT, promoted_from INTEGER, expires_soft INTEGER)
-            CREATE TABLE memory_edge(
-              id TEXT PRIMARY KEY, user_id TEXT, owner TEXT NOT NULL, project_id TEXT, agent_id TEXT,
-              subject TEXT NOT NULL, predicate TEXT NOT NULL, object TEXT NOT NULL,
-              confidence REAL NOT NULL DEFAULT 0.5, valid_at INTEGER, invalid_at INTEGER,
-              learned_at INTEGER NOT NULL, expired_at INTEGER, source_item INTEGER,
-              created_at INTEGER NOT NULL)""";
-
     private record Fixture(JdbcTemplate jdbc, MemoryItemStore items, MemoryEdgeStore edges,
                            MemoryTemporalService temporal) {
     }
 
     private static Fixture fixture() {
-        SingleConnectionDataSource ds = new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
-        JdbcTemplate j = new JdbcTemplate(ds);
-        for (String stmt : DDL.split("\\n(?=CREATE )")) {
-            j.execute(stmt);
-        }
-        try { org.springframework.jdbc.datasource.init.ScriptUtils.executeSqlScript(ds.getConnection(),new org.springframework.core.io.ClassPathResource("schema.sql")); }
-        catch(Exception e) { throw new IllegalStateException(e); }
+        JdbcTemplate j = TestSqliteDb.jdbc();
         MemoryItemStore items = new MemoryItemStore(j);
         MemoryEdgeStore edges = new MemoryEdgeStore(j);
         return new Fixture(j, items, edges, new MemoryTemporalService(items, edges));

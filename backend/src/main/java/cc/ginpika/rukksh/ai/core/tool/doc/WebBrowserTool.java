@@ -12,6 +12,9 @@ public class WebBrowserTool implements AiTool {
     public String name(){return NAME;}
     public Set<ToolSurface> surfaces(){return Set.of(ToolSurface.CHAT);}
     public ToolDomain domain(){return ToolDomain.DOC;}
+    public ToolRisk risk(){return ToolRisk.EXEC;}
+    /** 会话隔离浏览器强依赖当前聊天会话上下文，不暴露给无会话的心跳/计划面 */
+    public boolean agentsMayCall(){return false;}
     public String description(){return "控制当前会话隔离、跨对话轮保留的浏览器，搜索 Google、阅读和筛选公开网页。"
             + "继续网页任务时先 list 查看已有页面，再 read 获取当前内容和最新 ref，不要为了恢复浏览器而重复打开网页。"
             + "省略 browser_id 默认使用当前会话最近操作的页面；指定 browser_id 可切换已有页面。"

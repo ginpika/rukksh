@@ -15,6 +15,8 @@ public class ChromeTool implements AiTool {
     public Set<ToolSurface> surfaces() { return Set.of(ToolSurface.CHAT); }
     public ToolDomain domain() { return ToolDomain.COMPUTER; }
     public ToolRisk risk() { return ToolRisk.EXEC; }
+    /** 仅单聊/群聊经 ChatToolDispatcher 路由，不暴露给心跳/子代理后台面（避免拿到 schema 却报未知工具） */
+    public boolean agentsMayCall() { return false; }
     public String description() {
         return "在后台控制 Chrome，不移动系统鼠标、不激活或聚焦窗口。先 status 查看环境。Web / 远程部署只允许 isolated；user 仅限已配对的桌面端本机模式。"
                 + "environment=user 使用用户连接的 Chrome 扩展，在同一浏览器配置中创建独立后台标签页，沿用该浏览器的 Cookie / 登录态，"

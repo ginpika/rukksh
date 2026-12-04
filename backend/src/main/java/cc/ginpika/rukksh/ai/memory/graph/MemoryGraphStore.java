@@ -25,22 +25,46 @@ public class MemoryGraphStore {
         catch (Exception e) { throw new IllegalStateException(e); }
     }
 
-    /** A name only identifies an entity inside a namespace; namespaces include identity and ownership. */
+    /**
+     * 统一图谱实体命名空间（面向个人 Graph Memory）：
+     * <ul>
+     *   <li>{@code FICTION}：按创作项目隔离（{@code fiction:<projectId>}），绝不与现实实体混淆；</li>
+     *   <li>现实项目：同一项目内所有会话、所有层级（L1/L2/L3）与主动写入共享 {@code project:<projectId>}，
+     *       消除同一实体在不同会话/层级被哈希切割成孤岛的问题；</li>
+     *   <li>全局个人：非项目现实记忆共享 {@code personal:<userId>}，文档知识共享 {@code knowledge}，
+     *       并在 {@link #related} 遍历时按标准实体名打通连接（同时严格受 {@code visibleClaims} 约束）。</li>
+     * </ul>
+     */
     public static String namespace(MemoryExec exec) {
         if (exec == null || exec.human()) return "knowledge";
-        return "context:" + digest(JSON.valueToTree(List.of(Objects.toString(exec.userId(), ""),
-                Objects.toString(exec.projectId(), ""), exec.agentOrBuiltin(),
-                Objects.toString(exec.sessionId(), ""), exec.identityOrInferred().name())).toString());
+        boolean fiction = exec.identityOrInferred() == MemoryIdentity.FICTION;
+        if (fiction) {
+            if (exec.projectId() != null && !exec.projectId().isBlank()) {
+                return "fiction:" + exec.projectId();
+            }
+            return "fiction:session:" + Objects.toString(exec.sessionId(), "");
+        }
+        if (exec.projectId() != null && !exec.projectId().isBlank()) {
+            return "project:" + exec.projectId();
+        }
+        return "personal:" + Objects.toString(exec.userId(), "");
     }
 
     public static String namespace(MemoryItemStore.ItemRow claim) {
-        return switch (claim.owner()) {
-            case "KNOWLEDGE" -> "knowledge";
-            case "USER" -> "user:" + Objects.toString(claim.userId(), "");
-            default -> "claim-domain:" + digest(JSON.valueToTree(Arrays.asList(claim.userId(), claim.owner(),
-                    claim.projectId(), claim.agentId(), "L3".equals(claim.layer()) ? claim.sessionId() : null,
-                    "L3".equals(claim.layer()) ? claim.taskId() : null, claim.identity())).toString());
-        };
+        if ("KNOWLEDGE".equals(claim.owner())) {
+            return "knowledge";
+        }
+        boolean fiction = "FICTION".equals(claim.identity());
+        if (fiction) {
+            if (claim.projectId() != null && !claim.projectId().isBlank()) {
+                return "fiction:" + claim.projectId();
+            }
+            return "fiction:session:" + Objects.toString(claim.sessionId(), "");
+        }
+        if (claim.projectId() != null && !claim.projectId().isBlank()) {
+            return "project:" + claim.projectId();
+        }
+        return "personal:" + Objects.toString(claim.userId(), "");
     }
 
     public MemoryItemStore claims() {
@@ -94,20 +118,9 @@ public class MemoryGraphStore {
         }
     }
 
-    /** Every memory statement is a node linked to its subject even when no semantic triple was extracted. */
+    /** 绑定记忆条目的来源证据与 FTS5 索引（不再为每条 claim 造无检索价值的 CONTEXT/STATEMENT 合成节点，保持图谱纯净） */
     public void bind(long claimId) {
         var claim = claims().findById(claimId).orElseThrow();
-        String ns = namespace(claim);
-        String owner = switch (claim.owner()) {
-            case "USER" -> "用户";
-            case "PROJECT" -> "项目:" + claim.projectId();
-            case "KNOWLEDGE" -> "知识库";
-            default -> "Agent:" + claim.agentId();
-        };
-        String subject = entity(ns, owner, "CONTEXT", null, null);
-        // The statement node has no duplicate body: readers obtain it from graph_claim.
-        String object = entity(ns, "claim:" + claimId, "STATEMENT", null, null);
-        relation(claimId, subject, claim.scope(), object, null);
         attachEvidence(claimId, claim.sourceRefs());
         index(claimId);
     }
@@ -169,10 +182,27 @@ public class MemoryGraphStore {
         return entityMetadataBody(id,readExec());
     }
     public String entityMetadataBody(String id,MemoryExec exec) {
-        String sql="SELECT body FROM graph_claim WHERE id=(SELECT metadata_claim_id FROM graph_entity WHERE id=?) AND "+MemoryPolicy.visibleSql("graph_claim");
+        String sql="SELECT body FROM graph_claim WHERE id=(SELECT metadata_claim_id FROM graph_entity WHERE id=?) AND "+MemoryPolicy.visibleSql("graph_claim", false, true);
         List<Object> args=new ArrayList<>();args.add(id);args.addAll(MemoryPolicy.visibleArgs(exec));
         var found=jdbc.query(sql,(r,n)->r.getString(1),args.toArray());
         return found.isEmpty()?null:found.getFirst();
+    }
+
+    /** 批量加载一批实体的可见元数据正文，消除 GraphStore.mapEntity 的 N+1 SQL 查询。 */
+    public Map<String, String> entityMetadataBodies(Collection<String> entityIds, MemoryExec exec) {
+        if (entityIds == null || entityIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = entityIds.stream().map(id -> "?").collect(java.util.stream.Collectors.joining(","));
+        String sql = "SELECT ge.id, gc.body FROM graph_entity ge JOIN graph_claim gc ON gc.id = ge.metadata_claim_id "
+                + "WHERE ge.id IN (" + placeholders + ") AND " + MemoryPolicy.visibleSql("gc", false, true);
+        List<Object> args = new ArrayList<>(entityIds);
+        args.addAll(MemoryPolicy.visibleArgs(exec));
+        Map<String, String> out = new java.util.HashMap<>();
+        jdbc.query(sql, rs -> {
+            out.put(rs.getString(1), rs.getString(2));
+        }, args.toArray());
+        return out;
     }
 
     public void triples(long claim, JsonNode triples) {
@@ -190,7 +220,7 @@ public class MemoryGraphStore {
 
     /** The exact same visibility predicate controls graph expansion and memory retrieval. */
     public static String visibleClaims(MemoryExec exec) {
-        return "SELECT id FROM graph_claim WHERE " + MemoryPolicy.visibleSql("graph_claim");
+        return "SELECT id FROM graph_claim WHERE " + MemoryPolicy.visibleSql("graph_claim", false, true);
     }
 
     public static MemoryExec readExec() {
@@ -200,18 +230,166 @@ public class MemoryGraphStore {
 
     public List<Long> related(MemoryExec exec, Collection<Long> seeds, int limit) {
         if (seeds.isEmpty()) return List.of();
-        String marks=String.join(",",Collections.nCopies(seeds.size(),"?"));
-        // Scope-filter both the seed graph and target claims before traversing shared entities.
-        return jdbc.query("WITH visible AS ("+visibleClaims(exec)+"), nodes AS (SELECT subject_id AS id FROM graph_relation WHERE claim_id IN ("+marks+") AND claim_id IN (SELECT id FROM visible) AND subject_id IN (SELECT id FROM graph_entity WHERE type NOT IN ('CONTEXT','STATEMENT')) "
-                        +"UNION SELECT object_id FROM graph_relation WHERE claim_id IN (SELECT id FROM visible) AND claim_id IN ("+marks+") AND object_id IN (SELECT id FROM graph_entity WHERE type NOT IN ('CONTEXT','STATEMENT'))) "
-                        +"SELECT DISTINCT claim_id FROM graph_relation WHERE claim_id IN ("+visibleClaims(exec)+") AND "
-                        +"(subject_id IN (SELECT id FROM nodes) OR object_id IN (SELECT id FROM nodes)) LIMIT ?",
-                (r,n)->r.getLong(1), relatedArgs(exec,seeds,limit));
+        String marks = String.join(",", Collections.nCopies(seeds.size(), "?"));
+        boolean fiction = exec != null && exec.identityOrInferred() == MemoryIdentity.FICTION;
+        if (fiction) {
+            // 虚构作用域仅按同命名空间实体 ID 跳查，绝不按名字跨越到现实世界实体
+            return jdbc.query("WITH visible AS (" + visibleClaims(exec) + "), "
+                            + "nodes AS (SELECT subject_id AS id FROM graph_relation WHERE claim_id IN (" + marks + ") AND claim_id IN (SELECT id FROM visible) "
+                            + "AND subject_id IN (SELECT id FROM graph_entity WHERE retired=0 AND type NOT IN ('CONTEXT','STATEMENT')) "
+                            + "UNION SELECT object_id FROM graph_relation WHERE claim_id IN (" + marks + ") AND claim_id IN (SELECT id FROM visible) "
+                            + "AND object_id IN (SELECT id FROM graph_entity WHERE retired=0 AND type NOT IN ('CONTEXT','STATEMENT'))) "
+                            + "SELECT DISTINCT claim_id FROM graph_relation WHERE claim_id IN (" + visibleClaims(exec) + ") AND "
+                            + "(subject_id IN (SELECT id FROM nodes) OR object_id IN (SELECT id FROM nodes)) LIMIT ?",
+                    (r, n) -> r.getLong(1), relatedArgs(exec, seeds, limit));
+        }
+        // 现实作用域：既按同 UUID 实体跳查，也按规范化实体名打通 knowledge / personal / project 之间的可见关系，形成真正的统一 Graph Memory
+        return jdbc.query("WITH visible AS (" + visibleClaims(exec) + "), "
+                        + "seed_nodes AS (SELECT subject_id AS id FROM graph_relation WHERE claim_id IN (" + marks + ") AND claim_id IN (SELECT id FROM visible) "
+                        + "UNION SELECT object_id FROM graph_relation WHERE claim_id IN (" + marks + ") AND claim_id IN (SELECT id FROM visible)), "
+                        + "seed_names AS (SELECT DISTINCT LOWER(TRIM(name)) AS cname FROM graph_entity WHERE id IN (SELECT id FROM seed_nodes) AND retired=0 AND type NOT IN ('CONTEXT','STATEMENT') AND LENGTH(TRIM(name)) > 0), "
+                        + "linked_nodes AS (SELECT id FROM graph_entity WHERE retired=0 AND type NOT IN ('CONTEXT','STATEMENT') AND namespace NOT LIKE 'fiction:%' "
+                        + "AND (id IN (SELECT id FROM seed_nodes) OR LOWER(TRIM(name)) IN (SELECT cname FROM seed_names))) "
+                        + "SELECT DISTINCT claim_id FROM graph_relation WHERE claim_id IN (" + visibleClaims(exec) + ") AND "
+                        + "(subject_id IN (SELECT id FROM linked_nodes) OR object_id IN (SELECT id FROM linked_nodes)) LIMIT ?",
+                (r, n) -> r.getLong(1), relatedArgs(exec, seeds, limit));
     }
 
     private static Object[] relatedArgs(MemoryExec exec, Collection<Long> seeds, int limit) {
         List<Object> args=new ArrayList<>(MemoryPolicy.visibleArgs(exec)); args.addAll(seeds); args.addAll(seeds);
         args.addAll(MemoryPolicy.visibleArgs(exec)); args.add(limit); return args.toArray();
+    }
+
+    /**
+     * 两跳图谱关联扩展（Hop 1 + Hop 2）：从种子记忆出发沿真实实体做有界两跳联想，
+     * 返回 {@code claimId -> hop(1|2)}（不含种子自身），虚构与现实严格隔离。
+     */
+    public Map<Long, Integer> relatedWithHops(MemoryExec exec, Collection<Long> seeds, int limit) {
+        if (seeds == null || seeds.isEmpty() || limit <= 0) {
+            return Map.of();
+        }
+        Set<Long> seedSet = new LinkedHashSet<>(seeds);
+        Map<Long, Integer> hops = new LinkedHashMap<>();
+        List<Long> hop1 = related(exec, seedSet, limit);
+        List<Long> hop1Seeds = new ArrayList<>();
+        for (Long id : hop1) {
+            if (!seedSet.contains(id)) {
+                hops.putIfAbsent(id, 1);
+                if (hop1Seeds.size() < 8) {
+                    hop1Seeds.add(id);
+                }
+                if (hops.size() >= limit) {
+                    return hops;
+                }
+            }
+        }
+        if (!hop1Seeds.isEmpty() && hops.size() < limit) {
+            int remaining = limit - hops.size();
+            List<Long> hop2 = related(exec, hop1Seeds, remaining + hop1Seeds.size() + seedSet.size());
+            for (Long id : hop2) {
+                if (!seedSet.contains(id) && !hops.containsKey(id)) {
+                    hops.put(id, 2);
+                    if (hops.size() >= limit) {
+                        break;
+                    }
+                }
+            }
+        }
+        return hops;
+    }
+
+    public record EntityProfile(String id, String namespace, String name, String type, String summary) {}
+    public record EntityClaimEntry(long id, String scope, String title, String body, String status,
+                                   String layer, Long supersededBy, Long validAt, Long invalidAt, long createdAt) {}
+    public record EntityNeighbor(String entityId, String name, String type, String predicate,
+                                 String direction, long claimId, String claimStatus) {}
+    public record EntityTimeline(EntityProfile entity, List<EntityClaimEntry> claims, List<EntityNeighbor> neighbors) {}
+
+    /**
+     * 按实体 ID 或规范化实体名查询其在统一图谱中的演化时间线（含 active + superseded 冲突历史 + 一跳邻居实体）。
+     */
+    public Optional<EntityTimeline> entityTimeline(String entityIdOrName, int limit) {
+        if (entityIdOrName == null || entityIdOrName.isBlank()) {
+            return Optional.empty();
+        }
+        String key = entityIdOrName.strip();
+        int cap = Math.max(1, Math.min(limit, 100));
+        List<EntityProfile> matched = jdbc.query(
+                "SELECT id, namespace, name, type, summary FROM graph_entity WHERE id = ? LIMIT 1",
+                (rs, n) -> new EntityProfile(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getString(4), rs.getString(5)), key);
+        if (matched.isEmpty()) {
+            matched = jdbc.query(
+                    "SELECT id, namespace, name, type, summary FROM graph_entity "
+                            + "WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND retired = 0 "
+                            + "AND type NOT IN ('CONTEXT','STATEMENT') ORDER BY updated_at DESC LIMIT 1",
+                    (rs, n) -> new EntityProfile(rs.getString(1), rs.getString(2), rs.getString(3),
+                            rs.getString(4), rs.getString(5)), key);
+        }
+        if (matched.isEmpty()) {
+            return Optional.empty();
+        }
+        EntityProfile entity = matched.getFirst();
+        boolean isFiction = entity.namespace() != null && entity.namespace().startsWith("fiction:");
+
+        List<String> entityIds;
+        if (isFiction) {
+            entityIds = List.of(entity.id());
+        } else {
+            entityIds = jdbc.queryForList(
+                    "SELECT id FROM graph_entity WHERE retired = 0 AND type NOT IN ('CONTEXT','STATEMENT') "
+                            + "AND namespace NOT LIKE 'fiction:%' AND (id = ? OR LOWER(TRIM(name)) = LOWER(TRIM(?)))",
+                    String.class, entity.id(), entity.name());
+            if (entityIds.isEmpty()) {
+                entityIds = List.of(entity.id());
+            }
+        }
+        String marks = String.join(",", Collections.nCopies(entityIds.size(), "?"));
+        List<Object> claimArgs = new ArrayList<>();
+        claimArgs.addAll(entityIds);
+        claimArgs.addAll(entityIds);
+        claimArgs.add(cap);
+        List<EntityClaimEntry> timeline = jdbc.query(
+                "SELECT DISTINCT gc.id, gc.scope, gc.title, gc.body, gc.status, gc.layer, "
+                        + "gc.superseded_by, gc.valid_at, gc.invalid_at, gc.created_at "
+                        + "FROM graph_relation gr JOIN graph_claim gc ON gc.id = gr.claim_id "
+                        + "WHERE (gr.subject_id IN (" + marks + ") OR gr.object_id IN (" + marks + ")) "
+                        + "ORDER BY gc.created_at DESC, gc.id DESC LIMIT ?",
+                (rs, n) -> new EntityClaimEntry(
+                        rs.getLong("id"), rs.getString("scope"), rs.getString("title"),
+                        rs.getString("body"), rs.getString("status"), rs.getString("layer"),
+                        nullableLong(rs, "superseded_by"), nullableLong(rs, "valid_at"),
+                        nullableLong(rs, "invalid_at"), rs.getLong("created_at")),
+                claimArgs.toArray());
+
+        List<Object> neighborArgs = new ArrayList<>();
+        neighborArgs.addAll(entityIds);
+        neighborArgs.addAll(entityIds);
+        neighborArgs.addAll(entityIds);
+        neighborArgs.addAll(entityIds);
+        neighborArgs.add(cap);
+        List<EntityNeighbor> neighbors = jdbc.query(
+                "SELECT other.id AS eid, other.name AS ename, other.type AS etype, gr.predicate, "
+                        + "CASE WHEN gr.subject_id IN (" + marks + ") THEN 'out' ELSE 'in' END AS dir, "
+                        + "gc.id AS cid, gc.status AS cstatus "
+                        + "FROM graph_relation gr "
+                        + "JOIN graph_claim gc ON gc.id = gr.claim_id "
+                        + "JOIN graph_entity other ON other.id = CASE WHEN gr.subject_id IN (" + marks + ") THEN gr.object_id ELSE gr.subject_id END "
+                        + "WHERE (gr.subject_id IN (" + marks + ") OR gr.object_id IN (" + marks + ")) "
+                        + "AND other.retired = 0 AND other.type NOT IN ('CONTEXT','STATEMENT') "
+                        + "ORDER BY gc.created_at DESC LIMIT ?",
+                (rs, n) -> new EntityNeighbor(
+                        rs.getString("eid"), rs.getString("ename"), rs.getString("etype"),
+                        rs.getString("predicate"), rs.getString("dir"),
+                        rs.getLong("cid"), rs.getString("cstatus")),
+                neighborArgs.toArray());
+
+        return Optional.of(new EntityTimeline(entity, timeline, neighbors));
+    }
+
+    private static Long nullableLong(java.sql.ResultSet rs, String col) throws java.sql.SQLException {
+        Object val = rs.getObject(col);
+        return val instanceof Number n ? n.longValue() : null;
     }
 
     /** Import one source-backed document relation or one explicitly scoped Agent assertion. */
@@ -268,8 +446,18 @@ public class MemoryGraphStore {
     /** Source removal preserves independently supported claims and revokes unsupported derivatives. */
     public void retractSources(Collection<String> refs) {
         for(String ref:refs) jdbc.update("UPDATE graph_episode SET status='retracted' WHERE source_ref=?",ref);
-        jdbc.update("UPDATE graph_claim SET status='revoked',version=COALESCE(version,0)+1,updated_at=? "
-                +"WHERE id IN (SELECT claim_id FROM graph_support) AND NOT EXISTS(SELECT 1 FROM graph_support s JOIN graph_episode e ON e.id=s.episode_id WHERE s.claim_id=graph_claim.id AND e.status='active')",System.currentTimeMillis());
+        List<Long> newlyRevoked = jdbc.query(
+                "SELECT id FROM graph_claim WHERE status <> 'revoked' AND id IN (SELECT claim_id FROM graph_support) "
+                        + "AND NOT EXISTS(SELECT 1 FROM graph_support s JOIN graph_episode e ON e.id=s.episode_id WHERE s.claim_id=graph_claim.id AND e.status='active')",
+                (r, n) -> r.getLong(1));
+        if (!newlyRevoked.isEmpty()) {
+            long now = System.currentTimeMillis();
+            for (Long id : newlyRevoked) {
+                jdbc.update("UPDATE graph_claim SET status='revoked',version=COALESCE(version,0)+1,updated_at=? WHERE id=?", now, id);
+                jdbc.update("DELETE FROM graph_claim_fts WHERE rowid=?", id);
+                jdbc.update("DELETE FROM memory_item_embedding WHERE item_id=?", id);
+            }
+        }
     }
 
     public record Evidence(String id,String sourceRef,String status,String payload,boolean readable,long observedAt) {}

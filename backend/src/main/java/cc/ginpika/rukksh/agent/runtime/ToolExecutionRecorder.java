@@ -71,8 +71,17 @@ public class ToolExecutionRecorder {
      * 供「结果不确定时先查状态、再决定要不要重试」使用（见 {@link ToolExecutionStore#byIdemKey}）。
      */
     private static String idemKey(String sessionId, String batchRunId, String name, String args) {
+        String rawArgs = args == null ? "" : args;
+        String digest;
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(rawArgs.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            digest = java.util.HexFormat.of().formatHex(h, 0, 8);
+        } catch (Exception e) {
+            digest = Integer.toHexString(rawArgs.hashCode());
+        }
         return (sessionId == null ? "" : sessionId) + "|" + (batchRunId == null ? "" : batchRunId)
-                + "|" + name + "|" + Integer.toHexString((args == null ? "" : args).hashCode());
+                + "|" + name + "|" + digest;
     }
 
     /** 结果摘要：压平空白并截断，避免把大段产物塞进事件正本 */

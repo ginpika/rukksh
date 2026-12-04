@@ -253,6 +253,10 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
     public boolean unknownOperations(String id) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM coding_operation WHERE run_id=? AND status='UNKNOWN'", Integer.class, id) > 0;
     }
+    /** 人工确认恢复后清除历史 UNKNOWN 状态，避免后续续跑与 Agent 恢复被永久锁死。 */
+    public void acknowledgeUnknownOperations(String id) {
+        jdbc.update("UPDATE coding_operation SET status='INTERRUPTED' WHERE run_id=? AND status='UNKNOWN'", id);
+    }
     public String resultForCall(String id,String callId) {
         return jdbc.query("SELECT status,result FROM coding_operation WHERE run_id=? AND call_id=? AND attempt=(SELECT checkpoint_attempt FROM coding_run WHERE id=?) AND round=(SELECT round FROM coding_run WHERE id=?) ORDER BY id DESC LIMIT 1",
                 (r,n)->switch(r.getString("status")){

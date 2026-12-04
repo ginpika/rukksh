@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.ai.core.tool.heartbeat;
 
 import cc.ginpika.rukksh.ai.core.tool.AiTool;
+import cc.ginpika.rukksh.ai.core.tool.ToolRisk;
 import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -32,6 +33,11 @@ public class DeletePlanTool implements AiTool {
     @Override
     public Set<ToolSurface> surfaces() {
         return Set.of(ToolSurface.CHAT, ToolSurface.HEARTBEAT);
+    }
+
+    @Override
+    public ToolRisk risk() {
+        return ToolRisk.WRITE;
     }
 
     @Override

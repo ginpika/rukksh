@@ -190,9 +190,10 @@ public class SchemaMigrations {
                     projNoId);
         }
 
-        // 3) profile/directive 且 explicit/manual → 正式画像
+        // 3) profile/directive 且 explicit/manual → 正式画像（同时清除 agent_id 满足 owner=USER 矩阵不变量）
         jdbc.update("""
                 UPDATE graph_claim SET owner='USER', domain='USER_PROFILE', layer='L1',
+                    agent_id=NULL, project_id=NULL,
                     source_kind='inferred', evidence_level='explicit'
                 WHERE status IS NULL AND scope IN ('profile','directive')
                 """);

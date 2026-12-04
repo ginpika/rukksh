@@ -47,6 +47,8 @@ public class MemoryWriter {
     private final MemoryEmbeddingWriter embeddings;
     @org.springframework.beans.factory.annotation.Autowired
     private cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore graph;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.config.MemoryProps memoryProps;
 
     public MemoryWriter(MemoryEventStore events, MemoryEmbeddingWriter embeddings) {
         this.events = events;
@@ -78,6 +80,10 @@ public class MemoryWriter {
         try {
             if(!events.sourceAllowed(refType,refId)) return;
             if(graph!=null) graph.episode(eventKey,payload,cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get(),System.currentTimeMillis());
+            // 默认关闭旧版 memory_event + memory_event_embedding 双写，消除每轮额外 DB 写放大与重复 Embedding API 调用
+            if (memoryProps != null && !memoryProps.isLegacyEventStore()) {
+                return;
+            }
             if (events.append(cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get(),
                     eventKey, kind, actor, trim(title), truncate(payload), refType, refId)) {
                 /* 只有真的写入（非幂等重放）才值得花一次 embedding 调用 */

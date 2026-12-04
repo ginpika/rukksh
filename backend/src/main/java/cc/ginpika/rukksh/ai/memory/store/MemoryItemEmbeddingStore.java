@@ -71,9 +71,15 @@ public class MemoryItemEmbeddingStore {
                 "SELECT e.* FROM graph_claim e "
                         + "LEFT JOIN memory_item_embedding v ON v.item_id = e.id AND v.model = ? "
                         + "AND COALESCE(v.item_version,0) = COALESCE(e.version,0) "
-                        + "WHERE v.item_id IS NULL AND e.status = 'active' ORDER BY e.id LIMIT ?",
+                        + "WHERE v.item_id IS NULL AND e.status = 'active' "
+                        + "AND COALESCE(e.owner,'') <> 'KNOWLEDGE' "
+                        + "AND COALESCE(e.source_kind,'') NOT IN ('graph_metadata','project_document','system_anchor') "
+                        + "ORDER BY e.id LIMIT ?",
                 (rs, rowNum) -> MemoryItemStore.map(rs), model, limit);
     }
+
+    /** 单遍流式扫描结果：直接携带已计算好的精确余弦分，避免读侧二次取向量与二次算余弦。 */
+    public record ScoredItem(MemoryItemStore.ItemRow item, double cosine) {}
 
     /** Stream every authorized current-version vector, keeping only a bounded top-k heap in memory. */
     public List<MemoryItemStore.ItemRow> nearest(cc.ginpika.rukksh.ai.core.MemoryExec exec,String scope,String model,float[] query,int limit) {
@@ -81,28 +87,44 @@ public class MemoryItemEmbeddingStore {
     }
 
     public List<MemoryItemStore.ItemRow> nearest(cc.ginpika.rukksh.ai.core.MemoryExec exec,String scope,String model,float[] query,int limit,Long from,Long to,String kind) {
-        if(query==null || model==null || limit<=0) return List.of();
-        record Scored(long id,double score) {}
-        var heap=new java.util.PriorityQueue<Scored>(java.util.Comparator.comparingDouble(Scored::score));
-        var args=new java.util.ArrayList<Object>();args.add(model);
+        return nearestScored(exec, scope, model, query, limit, from, to, kind).stream()
+                .map(ScoredItem::item).toList();
+    }
+
+    public List<ScoredItem> nearestScored(cc.ginpika.rukksh.ai.core.MemoryExec exec, String scope, String model,
+                                          float[] query, int limit, Long from, Long to, String kind) {
+        if (query == null || model == null || limit <= 0) return List.of();
+        var topK = new cc.ginpika.rukksh.ai.core.util.HybridFusion.TopK(limit);
+        var args = new java.util.ArrayList<Object>();
+        args.add(model);
         args.addAll(cc.ginpika.rukksh.ai.memory.MemoryPolicy.visibleArgs(exec));
-        String sql="SELECT item_id,dim,vec FROM memory_item_embedding WHERE model=? AND item_id IN (SELECT id FROM graph_claim WHERE "
-                +cc.ginpika.rukksh.ai.memory.MemoryPolicy.visibleSql("graph_claim",from!=null || to!=null);
-        sql+=cc.ginpika.rukksh.ai.memory.MemoryTime.filter(from,to,kind,args);
-        if(scope!=null && !scope.isBlank()) {sql+=" AND scope=?";args.add(scope);}
-        sql+=") AND COALESCE(item_version,0)=(SELECT COALESCE(version,0) FROM graph_claim WHERE id=item_id)";
-        jdbc.query(sql,rs->{
-            while(rs.next()) {
-                double score=VectorMath.cosine(query,VectorMath.decode(rs.getBytes("vec"),rs.getInt("dim")));
-                if(score>0 && (heap.size()<limit || score>heap.peek().score())) {
-                    heap.add(new Scored(rs.getLong("item_id"),score)); if(heap.size()>limit) heap.poll();
-                }
+        String sql = "SELECT item_id,dim,vec FROM memory_item_embedding WHERE model=? AND item_id IN (SELECT id FROM graph_claim WHERE "
+                + cc.ginpika.rukksh.ai.memory.MemoryPolicy.visibleSql("graph_claim", from != null || to != null);
+        sql += cc.ginpika.rukksh.ai.memory.MemoryTime.filter(from, to, kind, args);
+        if (scope != null && !scope.isBlank()) {
+            sql += " AND scope=?";
+            args.add(scope);
+        }
+        sql += ") AND COALESCE(item_version,0)=(SELECT COALESCE(version,0) FROM graph_claim WHERE id=item_id)";
+        jdbc.query(sql, rs -> {
+            while (rs.next()) {
+                double score = VectorMath.cosine(query, VectorMath.decode(rs.getBytes("vec"), rs.getInt("dim")));
+                topK.offer(rs.getLong("item_id"), score);
             }
             return null;
-        },args.toArray());
-        var ordered=new java.util.ArrayList<>(heap);ordered.sort(java.util.Comparator.comparingDouble(Scored::score).reversed());
-        var items=new MemoryItemStore(jdbc).byIds(ordered.stream().map(Scored::id).toList());
-        var byId=items.stream().collect(java.util.stream.Collectors.toMap(MemoryItemStore.ItemRow::id,i->i));
-        return ordered.stream().map(s->byId.get(s.id())).filter(java.util.Objects::nonNull).toList();
+        }, args.toArray());
+        var ordered = topK.ordered();
+        if (ordered.isEmpty()) return List.of();
+        var items = new MemoryItemStore(jdbc).byIds(
+                ordered.stream().map(cc.ginpika.rukksh.ai.core.util.HybridFusion.ScoredId::id).toList());
+        var byId = items.stream().collect(java.util.stream.Collectors.toMap(MemoryItemStore.ItemRow::id, i -> i));
+        List<ScoredItem> out = new java.util.ArrayList<>(ordered.size());
+        for (var scored : ordered) {
+            var item = byId.get(scored.id());
+            if (item != null) {
+                out.add(new ScoredItem(item, scored.score()));
+            }
+        }
+        return out;
     }
 }

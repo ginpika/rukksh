@@ -271,15 +271,15 @@ public class TaskStore {
     }
 
     /**
-     * 启动恢复：把上次进程遗留的在途任务（pending / running）置为 interrupted——
+     * 启动恢复：把上次进程遗留的在途任务（pending / running）置为 interrupted（排除由 CodingService.recover 独立管理的 code 任务）——
      * 它们背后的线程随进程一起没了，状态还留着只是残影；标成 interrupted 前端才看得见
      * 「已中断、可重跑」，而不是永远显示「进行中」。
      *
      * @return 改动的行数
      */
     public int interruptRunning() {
-        return jdbc.update("UPDATE task SET status = ?, updated_at = ? WHERE status IN (?, ?)",
-                ST_INTERRUPTED, System.currentTimeMillis(), ST_PENDING, ST_RUNNING);
+        return jdbc.update("UPDATE task SET status = ?, updated_at = ? WHERE status IN (?, ?) AND COALESCE(kind, '') <> ?",
+                ST_INTERRUPTED, System.currentTimeMillis(), ST_PENDING, ST_RUNNING, KIND_CODE);
     }
 
     private static TaskRow map(ResultSet rs, int rowNum) throws SQLException {

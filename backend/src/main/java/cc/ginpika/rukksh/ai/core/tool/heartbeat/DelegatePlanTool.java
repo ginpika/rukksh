@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.ai.core.tool.heartbeat;
 
 import cc.ginpika.rukksh.ai.core.tool.AiTool;
+import cc.ginpika.rukksh.ai.core.tool.ToolRisk;
 import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -37,6 +38,11 @@ public class DelegatePlanTool implements AiTool {
     @Override
     public Set<ToolSurface> surfaces() {
         return Set.of(ToolSurface.CHAT, ToolSurface.HEARTBEAT);
+    }
+
+    @Override
+    public ToolRisk risk() {
+        return ToolRisk.EXEC;
     }
 
     /** 计划实例不能再派计划：派活是「大模型自己那一层」的事，不然会一层套一层 */

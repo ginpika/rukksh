@@ -91,6 +91,13 @@ public class ToolExecutionStore {
                 ToolExecutionStore::map, idemKey).stream().findFirst();
     }
 
+    /** 启动恢复：将进程崩溃时遗留的在途工具执行标为 uncertain（副作用结果未知，须先查状态再决定是否重试） */
+    public int markRunningUncertain() {
+        return jdbc.update("UPDATE tool_execution SET status = ?, error = COALESCE(error, ?), finished_at = ? "
+                        + "WHERE status = ?",
+                STATUS_UNCERTAIN, "进程重启中断，工具副作用结果未知", System.currentTimeMillis(), STATUS_RUNNING);
+    }
+
     /** 删除某会话的执行记录（删会话时清理） */
     public int deleteBySession(String sessionId) {
         return jdbc.update("DELETE FROM tool_execution WHERE session_id = ?", sessionId);

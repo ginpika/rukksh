@@ -166,17 +166,49 @@ public final class ChatDtos {
     public record RawContext(ObjectNode body, List<TurnSpan> turns) {
     }
 
-    /** 一条任务段（R1）：id / 名称 / 临时角色 / 任务约束 / 状态（active|ended）/ 创建时间 */
+    /** 一条任务段 / 副本窗口（R1）：id / 名称 / 临时角色 / 任务约束 / 状态（active|ended）/ 创建时间 / 是否主线分叉副本 */
     public record SceneItem(Long id, String name, String rolePrompt, String constraints,
-                            String status, String createdAt) {
+                            String status, String createdAt, boolean forked) {
+        public SceneItem(Long id, String name, String rolePrompt, String constraints,
+                         String status, String createdAt) {
+            this(id, name, rolePrompt, constraints, status, createdAt, false);
+        }
     }
 
-    /** GET /api/sessions/{id}/scenes 返回：当前活动任务段（无则 null）+ 可恢复任务段 */
-    public record SceneState(SceneItem active, List<SceneItem> resumable) {
+    /** GET /api/sessions/{id}/scenes 返回：当前活动段 + 可恢复历史段 + 可抛弃副本开关状态 */
+    public record SceneState(SceneItem active, List<SceneItem> resumable,
+                             boolean forkEnabled, Boolean forkOverride) {
+        public SceneState(SceneItem active, List<SceneItem> resumable) {
+            this(active, resumable, false, null);
+        }
     }
 
     /** POST /api/sessions/{id}/scenes 请求体：开始任务段（名称 + 可选临时角色 / 任务约束） */
     public record SceneStartRequest(String name, String rolePrompt, String constraints) {
+    }
+
+    /** POST /api/sessions/{id}/scenes/fork 请求体：从主线分叉可抛弃副本窗口 */
+    public record SceneForkRequest(String name, String rolePrompt, String constraints, Integer inheritTurns) {
+    }
+
+    /** POST /api/sessions/{id}/scenes/{sceneId}/settle 请求体：结算副本（merge_summary | discard） */
+    public record SceneSettleRequest(String mode, String outcome) {
+    }
+
+    /** POST /api/sessions/{id}/scenes/{sceneId}/settle 返回 */
+    public record SceneSettleResult(SceneItem scene, String mode, String summary, Long mergedMessageId) {
+    }
+
+    /** PUT /api/sessions/{id}/scenes/branching 请求体：切换会话级可抛弃副本窗口开关（true/false/null=自动） */
+    public record SceneBranchingRequest(Boolean enabled) {
+    }
+
+    /** POST /api/sessions/{id}/compact 请求体：keepTurns 为保留原文的最近轮数（缺省 2） */
+    public record CompactRequest(Integer keepTurns) {
+    }
+
+    /** POST /api/sessions/{id}/compact 返回：压缩是否生效、新的 cutoffMessageId、已压缩消息数与摘要 */
+    public record CompactResult(boolean compacted, Long cutoffMessageId, int compactedCount, String summary) {
     }
 
     private ChatDtos() {

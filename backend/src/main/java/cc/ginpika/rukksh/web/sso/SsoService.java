@@ -124,7 +124,17 @@ public class SsoService {
             }
             SsoUser user = SsoUser.from(profile);
             userStore.upsert(user);
-            cache.put(token, new Cached(user, System.currentTimeMillis() + ttlMillis()));
+            long now = System.currentTimeMillis();
+            if (cache.size() >= 256) {
+                cache.entrySet().removeIf(e -> e.getValue().expiresAt <= now);
+                if (cache.size() >= 256) {
+                    var it = cache.keySet().iterator();
+                    if (it.hasNext()) {
+                        cache.remove(it.next());
+                    }
+                }
+            }
+            cache.put(token, new Cached(user, now + ttlMillis()));
             return Optional.of(user);
         }
     }

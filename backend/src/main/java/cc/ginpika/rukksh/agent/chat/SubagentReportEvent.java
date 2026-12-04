@@ -17,14 +17,20 @@ import java.util.List;
  */
 public record SubagentReportEvent(String hubId, String title, long execId, String status,
                                   String output, String error, boolean contextScoped,
-                                  List<String> sourceRefs) {
+                                  List<String> sourceRefs, Long sceneId) {
     public SubagentReportEvent(String hubId, String title, long execId, String status,
                                String output, String error) {
-        this(hubId, title, execId, status, output, error, false, List.of());
+        this(hubId, title, execId, status, output, error, false, List.of(), null);
     }
 
     public SubagentReportEvent(String hubId, String title, long execId, String status,
                                String output, String error, boolean contextScoped) {
-        this(hubId, title, execId, status, output, error, contextScoped, List.of());
+        this(hubId, title, execId, status, output, error, contextScoped, List.of(), null);
+    }
+
+    public SubagentReportEvent(String hubId, String title, long execId, String status,
+                               String output, String error, boolean contextScoped,
+                               List<String> sourceRefs) {
+        this(hubId, title, execId, status, output, error, contextScoped, sourceRefs, null);
     }
 }

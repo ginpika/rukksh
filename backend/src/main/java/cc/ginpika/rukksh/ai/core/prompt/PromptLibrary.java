@@ -168,15 +168,10 @@ public final class PromptLibrary {
                     "按工作状态启用的提示词。由实际运行场景激活，不根据聊天关键词自动加载。",
                     List.of(CTX_IDE)),
             new PromptCategory(CAT_DEV, "开发者选项",
-                    "文档→图谱流水线上的自动环节（切分、摘要、知识抽取与入库、chunk 增强），"
+                    "文档→图谱流水线上的自动环节（切分、摘要、知识抽取、chunk 增强），"
                             + "与工具和知识图谱强相关；不了解 agentic 流程的话，通常无需改动。",
-                    List.of(CTX_ANALYZE, CTX_COMMIT, CTX_QUESTIONS, CTX_CHUNK_SUMMARY,
-                            CTX_CHUNKER, CTX_DOC_SUMMARY)),
-            new PromptCategory(CAT_ROUNDTABLE, "圆桌",
-                    "圆桌上的成员说话时用的上下文：人格之后接一段协作规程，再往下是调度文书"
-                            + "（公开记录与此刻局面）。协作规程逐成员一份（在智能体内部页维护），"
-                            + "没配的位回退全局这一份。",
-                    List.of(CTX_ROUNDTABLE)));
+                    List.of(CTX_ANALYZE, CTX_QUESTIONS, CTX_CHUNK_SUMMARY,
+                            CTX_CHUNKER, CTX_DOC_SUMMARY)));
 
     private static final Map<String, PromptContext> CONTEXT_BY_KEY = CONTEXTS.stream()
             .collect(Collectors.toUnmodifiableMap(PromptContext::key, Function.identity()));

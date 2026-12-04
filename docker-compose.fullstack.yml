@@ -19,7 +19,6 @@ services:
         required: false
     environment:
       RUKKSH_DB_PATH: "${RUKKSH_DB_PATH:-/data/rukksh.db}"
-      RUKKSH_ARTICLE_DIR: /data/article
       RUKKSH_PORT: "18081"
     ports:
       - "${RUKKSH_HOST_PORT:-18081}:18081"

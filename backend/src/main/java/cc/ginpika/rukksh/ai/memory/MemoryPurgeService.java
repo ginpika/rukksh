@@ -42,6 +42,8 @@ public class MemoryPurgeService {
     private final MemoryRevocationStore revocations;
     @org.springframework.beans.factory.annotation.Autowired
     private cc.ginpika.rukksh.ai.memory.store.MemoryShareStore shares;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     public MemoryPurgeService(MemoryItemStore items, MemoryRevocationStore revocations) {
         this.items = items;
@@ -81,6 +83,15 @@ public class MemoryPurgeService {
             if (shares != null) { shares.revokeByItem(it.id()); }
             items.setStatus(it.id(), MemoryVocabulary.STATUS_REVOKED);
             revocations.add(it.id(), it.fingerprint(), reason(filter), false);
+            if (jdbc != null) {
+                // 清除历史快照正文中的被遗忘条目明文（同时兼容新格式 JSON 数组与历史逗号分隔串，避免 json_each 抛 malformed JSON）
+                jdbc.update("UPDATE memory_snapshot SET content_json = NULL "
+                                + "WHERE content_json IS NOT NULL AND ("
+                                + "CASE WHEN json_valid(item_ids) AND json_type(item_ids) = 'array' "
+                                + "THEN EXISTS (SELECT 1 FROM json_each(item_ids) WHERE CAST(value AS INTEGER) = ?) "
+                                + "ELSE (',' || REPLACE(COALESCE(item_ids, ''), ' ', '') || ',') LIKE ('%,' || ? || ',%') END)",
+                        it.id(), it.id());
+            }
             n++;
         }
         if (n > 0) {

@@ -29,16 +29,24 @@ public class TokenUsageService {
     public static final String SOURCE_CHUNK_SUMMARY = "chunk-summary";
     public static final String SOURCE_CHUNKER = "chunker";
     public static final String SOURCE_HEARTBEAT = "heartbeat";
+    public static final String SOURCE_SUBAGENT = "subagent";
+    public static final String SOURCE_PLAN = "plan";
+    public static final String SOURCE_COMPACT = "context-compact";
     public static final String SOURCE_EMBEDDING = "embedding";
     public static final String SOURCE_RERANK = "rerank";
     public static final String SOURCE_MODEL_TEST = "model-test";
 
-    /** reasoningTokens 已包含在输出里，cachedTokens 已包含在输入里，均不再加到 total。 */
+    /** reasoningTokens 已包含在输出里，cachedTokens 与 cacheCreationTokens 均已包含在输入里，不再重复加到 total。 */
     public record Usage(long promptTokens, long completionTokens, long totalTokens,
-                        boolean estimated, String quality, long cachedTokens, long reasoningTokens) {
+                        boolean estimated, String quality, long cachedTokens, long reasoningTokens,
+                        long cacheCreationTokens) {
+        public Usage(long promptTokens, long completionTokens, long totalTokens,
+                     boolean estimated, String quality, long cachedTokens, long reasoningTokens) {
+            this(promptTokens, completionTokens, totalTokens, estimated, quality, cachedTokens, reasoningTokens, 0L);
+        }
         public Usage(long prompt, long completion, long total, boolean estimated) {
             this(Math.max(0,prompt), Math.max(0,completion), Math.max(Math.max(0,total),Math.max(0,prompt)+Math.max(0,completion)),
-                    estimated, estimated ? "estimated" : total == prompt+completion ? "reported" : "partial", 0, 0);
+                    estimated, estimated ? "estimated" : total == prompt+completion ? "reported" : "partial", 0, 0, 0);
         }
         public static Usage real(long prompt, long completion, long total) {
             return new Usage(prompt, completion, total > 0 ? total : prompt+completion, false);
@@ -47,22 +55,29 @@ public class TokenUsageService {
             return new Usage(prompt, completion, prompt+completion, true);
         }
         public Usage partial() {
-            return new Usage(promptTokens, completionTokens, totalTokens, estimated, "partial", cachedTokens, reasoningTokens);
+            return new Usage(promptTokens, completionTokens, totalTokens, estimated, "partial",
+                    cachedTokens, reasoningTokens, cacheCreationTokens);
         }
-        /** 缺失字段仍保留为不完整；只有明确的纯输入接口可用 total 回填输入。 */
         public static Usage reported(Long input, Long output, Long total, boolean inputOnly,
                                      long cached, long reasoning) {
+            return reported(input, output, total, inputOnly, cached, reasoning, 0L);
+        }
+        /** 缺失字段仍保留为不完整；支持显式记录 cache_creation_input_tokens，不再因开启提示词缓存把完整回报误判为 partial。 */
+        public static Usage reported(Long input, Long output, Long total, boolean inputOnly,
+                                     long cached, long reasoning, long cacheCreation) {
             if (input == null && output == null && total == null) return null;
             boolean invalid = input != null && input < 0 || output != null && output < 0
-                    || total != null && total < 0 || cached < 0 || reasoning < 0;
+                    || total != null && total < 0 || cached < 0 || reasoning < 0 || cacheCreation < 0;
             if (inputOnly && input == null && total != null) input = total;
             if (inputOnly) output = 0L;
             long p = input == null ? 0 : Math.max(0,input), c = output == null ? 0 : Math.max(0,output);
             long t = total == null ? p+c : Math.max(0,total);
+            long safeCached = Math.max(0, Math.min(p, cached));
+            long safeWrite = Math.max(0, Math.min(p - safeCached, cacheCreation));
             boolean complete = !invalid && input != null && output != null && t == p+c
-                    && cached <= p && reasoning <= c;
+                    && cached + cacheCreation <= p && reasoning <= c;
             return new Usage(p,c,Math.max(t,p+c),false,complete ? "reported" : "partial",
-                    Math.max(0,Math.min(p,cached)),Math.max(0,Math.min(c,reasoning)));
+                    safeCached, Math.max(0,Math.min(c,reasoning)), safeWrite);
         }
     }
 
@@ -86,7 +101,7 @@ public class TokenUsageService {
         try {
             store.insert(source, provider, model == null ? "" : model, usage.promptTokens(),
                     usage.completionTokens(), usage.totalTokens(), usage.estimated(), usage.quality(),
-                    status, usage.cachedTokens(), usage.reasoningTokens());
+                    status, usage.cachedTokens(), usage.reasoningTokens(), usage.cacheCreationTokens());
         } catch (Exception e) {
             recordingFailures.incrementAndGet();
             log.warn("token 用量落库失败：source={} model={} error={}",source,model,e.getMessage());
@@ -144,7 +159,7 @@ public class TokenUsageService {
                     var price=prices.stream().filter(p->p.provider().equals(r.provider()) && p.model().equals(r.model())
                             && p.effectiveFrom()<=r.createdAt()).findFirst().orElse(null);
                     BigDecimal cost=cost(price,r.quality(),r.status(),r.promptTokens(),r.completionTokens(),
-                            r.totalTokens(),r.cachedTokens());
+                            r.totalTokens(),r.cachedTokens(),r.cacheCreationTokens());
                     return new StatsDtos.Call(r.id(),r.createdAt(),r.source(),r.provider(),r.model(),r.promptTokens(),
                             r.completionTokens(),r.totalTokens(),r.quality(),r.status(),r.cachedTokens(),r.reasoningTokens(),
                             cost == null ? null : price.currency(),cost);
@@ -197,13 +212,19 @@ public class TokenUsageService {
     private static DomainException bad(String message) { return new DomainException(DomainException.ErrorKind.BAD_REQUEST,message); }
     private static final Comparator<StatsDtos.Bucket> BY_TOKENS=Comparator.comparingLong(StatsDtos.Bucket::totalTokens).reversed();
 
-    /** 部分/失败记录不计价；缓存单价未知时也不把缓存当成普通输入收费。 */
-    private static BigDecimal cost(PriceRow p,String quality,String status,long input,long output,long total,long cached) {
+    /** 部分/失败记录不计价；缓存写入按显式 cacheWrite 单价或 Anthropic 5m ephemeral 标准 1.25× 输入单价计费。 */
+    private static final BigDecimal CACHE_WRITE_MULTIPLIER = new BigDecimal("1.25");
+
+    private static BigDecimal cost(PriceRow p,String quality,String status,long input,long output,long total,long cached,long cacheWrite) {
         if (p==null || "partial".equals(quality) || !"success".equals(status) || input+output!=total
-                || cached>input || cached>0 && p.cached()==null) return null;
-        return p.input().multiply(BigDecimal.valueOf(input-cached))
+                || cached + cacheWrite > input || cached>0 && p.cached()==null) return null;
+        long regularInput = input - cached - cacheWrite;
+        BigDecimal writeUnit = p.cacheWrite() != null ? p.cacheWrite() : p.input().multiply(CACHE_WRITE_MULTIPLIER);
+        return p.input().multiply(BigDecimal.valueOf(regularInput))
                 .add(p.output().multiply(BigDecimal.valueOf(output)))
-                .add(cached>0 ? p.cached().multiply(BigDecimal.valueOf(cached)) : BigDecimal.ZERO).divide(MILLION);
+                .add(cached>0 ? p.cached().multiply(BigDecimal.valueOf(cached)) : BigDecimal.ZERO)
+                .add(cacheWrite>0 ? writeUnit.multiply(BigDecimal.valueOf(cacheWrite)) : BigDecimal.ZERO)
+                .divide(MILLION);
     }
     private static final class Accumulator {
         long input,output,total,calls,reported,estimated,partial,unsuccessful,cached,reasoning,unpriced;
@@ -213,7 +234,7 @@ public class TokenUsageService {
             cached+=a.cachedTokens(); reasoning+=a.reasoningTokens();
             switch(a.quality()) { case "reported"->reported+=a.calls(); case "estimated"->estimated+=a.calls(); default->partial+=a.calls(); }
             if (!"success".equals(a.status())) unsuccessful+=a.calls();
-            var amount=cost(a.price(),a.quality(),a.status(),a.promptTokens(),a.completionTokens(),a.totalTokens(),a.cachedTokens());
+            var amount=cost(a.price(),a.quality(),a.status(),a.promptTokens(),a.completionTokens(),a.totalTokens(),a.cachedTokens(),a.cacheCreationTokens());
             if (amount==null) unpriced+=a.calls();
             else costs.merge(a.price().currency(),amount,BigDecimal::add);
         }
@@ -223,9 +244,6 @@ public class TokenUsageService {
     }
 
     public static long estimateTokens(String text) {
-        if (text==null || text.isEmpty()) return 0;
-        int cjk=0;
-        for(int i=0;i<text.length();i++) if(text.charAt(i)>=0x3400 && text.charAt(i)<=0x9FFF) cjk++;
-        return cjk+(long)Math.ceil((text.length()-cjk)/4.0);
+        return cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.estimateText(text);
     }
 }

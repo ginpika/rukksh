@@ -121,8 +121,14 @@ public class HeartbeatService implements HeartbeatToolPort {
     /** 自启动以来因「无到点职责」被跳过的拍数：纯省下的空转，页面据此看得见预筛在做什么 */
     private final AtomicLong idleSkips = new AtomicLong();
 
+    /** 心跳主会话与单条职责的默认轮数上限，防止后台无界烧 token */
+    private static final int DEFAULT_BEAT_MAX_ROUNDS = 16;
+
     /** 正在跑拍的 Agent：同一时刻每个 Agent 至多一拍，避免自动与手动叠加 */
     private final Set<String> inflight = ConcurrentHashMap.newKeySet();
+
+    /** 正在运行的心跳/职责底层 HTTP 取消句柄（停机时统一取消） */
+    private final Set<cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl> activeControls = ConcurrentHashMap.newKeySet();
 
     /** 正在跑拍的计数（全局观测台显示「后台是否在忙」） */
     private final AtomicInteger running = new AtomicInteger();
@@ -168,6 +174,7 @@ public class HeartbeatService implements HeartbeatToolPort {
 
     @PreDestroy
     void stop() {
+        activeControls.forEach(cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl::cancel);
         if (scanner != null) {
             scanner.shutdownNow();
         }
@@ -294,7 +301,8 @@ public class HeartbeatService implements HeartbeatToolPort {
             plans.markHeartbeatBeat(agentId, System.currentTimeMillis());
 
             PlanStore.HeartbeatRow hb = heartbeat(agentId);
-            HeartbeatContextBuilder.Built built = builder.build(hb.content(), agentId);
+            MemoryExec scope = heartbeatScope(agentId);
+            HeartbeatContextBuilder.Built built = MemoryScopeCtx.run(scope, () -> builder.build(hb.content(), agentId));
             String title = heartbeatTitle(agentId);
 
             AtomicInteger agents = new AtomicInteger();
@@ -306,14 +314,23 @@ public class HeartbeatService implements HeartbeatToolPort {
                     (call, execId) -> heartbeatTool(agentId, runId, call, agents, failed, heartbeatTask),
                     null, null, agentId, null);
             AgentRunner.Outcome outcome;
+            long openedExecId = -1;
+            var control = new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl();
+            activeControls.add(control);
             try {
-                long execId = runner.openExec(req);
+                openedExecId = runner.openExec(req);
+                long execId = openedExecId;
                 heartbeatTask.set(execId);
-                outcome = MemoryScopeCtx.run(heartbeatScope(agentId),
-                        () -> AgentScope.run(agentId, () -> runner.run(req, execId)));
+                outcome = MemoryScopeCtx.run(scope,
+                        () -> AgentScope.run(agentId, () -> runner.run(req, execId, control, DEFAULT_BEAT_MAX_ROUNDS)));
             } catch (RuntimeException e) {
                 log.warn("心跳主会话执行失败：agent={} {}", agentId, e.getMessage());
-                outcome = new AgentRunner.Outcome(-1, "failed", null, e.getMessage());
+                if (openedExecId > 0) {
+                    execs.failExec(openedExecId, e.getMessage());
+                }
+                outcome = new AgentRunner.Outcome(openedExecId, "failed", null, e.getMessage());
+            } finally {
+                activeControls.remove(control);
             }
 
             /* 这一拍真正跑起来的执行数：减去主会话自己那一行 */
@@ -368,6 +385,14 @@ public class HeartbeatService implements HeartbeatToolPort {
         String name = call.path("function").path("name").asText("");
         String args = call.path("function").path("arguments").asText("");
         if (ReadSubagentRunTool.NAME.equals(name) || DelegateSubagentTool.NAME.equals(name)) {
+            if (DelegateSubagentTool.NAME.equals(name)) {
+                /* 与 delegate_heartbeat 共享单拍派活上限，防止借 delegate_subagent 绕过 maxAgentsPerBeat */
+                if (agents.get() >= Math.max(1, props.getMaxAgentsPerBeat())) {
+                    return new ToolResult(name, args,
+                            "这一拍派出去的活已达上限，请就现有结果收束。", false);
+                }
+                agents.incrementAndGet();
+            }
             /* 子代理那套由子代理模块执行；它派出的执行与前两类同属这一批 run，并挂在心跳任务下 */
             return new ToolResult(name, args,
                     subagent.runTool(agentId, call, runId, "beat", heartbeatTask.get()), false);
@@ -446,7 +471,8 @@ public class HeartbeatService implements HeartbeatToolPort {
     private AgentRunner.Outcome runChild(String agentId, String runId, PlanStore.PlanRow plan,
                                         Long parentTaskId) {
         AgentRunner.Outcome outcome = execute(agentId, runId, plan, parentTaskId);
-        if (plan.id() != null) {
+        // 仅成功执行时推进职责的 lastBeatAt，避免失败后静默跳过下一个周期
+        if (plan.id() != null && "done".equals(outcome.status())) {
             plans.markPlanBeat(plan.id(), System.currentTimeMillis());
         }
         return outcome;
@@ -460,41 +486,64 @@ public class HeartbeatService implements HeartbeatToolPort {
     /** 执行一份职责：组装它那份上下文（正文 + 本轮交代）→ 开一次执行 → 交给执行引擎 */
     private AgentRunner.Outcome execute(String agentId, String runId, PlanStore.PlanRow plan,
                                        Long parentTaskId) {
-        HeartbeatContextBuilder.Built built = builder.build(plan, agentId);
+        MemoryExec scope = heartbeatScope(agentId);
+        HeartbeatContextBuilder.Built built = MemoryScopeCtx.run(scope, () -> builder.build(plan, agentId));
         AgentRunner.Request req = new AgentRunner.Request(runId, ExecStore.KIND_PLAN, plan.id(),
                 plan.name(), plan.modelId(), built.messages(), toolSchemas(plan),
-                (call, execId) -> planTool(agentId, call), parentTaskId, null, agentId, null);
+                (call, execId) -> planTool(plan, agentId, call), parentTaskId, null, agentId, null);
         /* 开执行与跑的整段都在 try 内：写库出问题时兜成一次失败执行，
            与原来的行为一致，而不是把异常一路抛到页面上 */
+        long openedExecId = -1;
+        var control = new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl();
+        activeControls.add(control);
         try {
-            long execId = runner.openExec(req);
-            return MemoryScopeCtx.run(heartbeatScope(agentId),
-                    () -> AgentScope.run(agentId, () -> runner.run(req, execId)));
+            openedExecId = runner.openExec(req);
+            long execId = openedExecId;
+            return MemoryScopeCtx.run(scope,
+                    () -> AgentScope.run(agentId, () -> runner.run(req, execId, control, DEFAULT_BEAT_MAX_ROUNDS)));
         } catch (RuntimeException e) {
             log.warn("职责「{}」执行失败：{}", plan.name(), e.getMessage());
-            return new AgentRunner.Outcome(-1, "failed", null, e.getMessage());
+            if (openedExecId > 0) {
+                execs.failExec(openedExecId, e.getMessage());
+            }
+            return new AgentRunner.Outcome(openedExecId, "failed", null, e.getMessage());
+        } finally {
+            activeControls.remove(control);
         }
     }
 
     // ---------- 职责的工具分发 ----------
 
     /**
-     * 职责实例的工具分发：会话工具（open_thread / send_message）的语义属于后台自己，先在这里接住；
-     * 其余（检索、读文档、写库……）交给知识库工具箱。
+     * 职责实例的工具分发：严格按 plan 声明的 channels 与 tools 白名单鉴权，防止提示注入越权调用未授权工具。
      */
-    private ToolResult planTool(String agentId, JsonNode call) {
+    private ToolResult planTool(PlanStore.PlanRow plan, String agentId, JsonNode call) {
         String name = call.path("function").path("name").asText("");
+        String args = call.path("function").path("arguments").asText("");
         boolean threadTool = OpenThreadTool.NAME.equals(name)
                 || SendMessageTool.NAME.equals(name);
-        if (!threadTool) {
-            return toolbox.run(call, "plan");
+        if (threadTool) {
+            if (!channels(plan.channels()).contains(CH_THREAD)) {
+                return new ToolResult(name, args,
+                        "拒绝执行：该职责未授权 thread 交付渠道，无法调用 " + name, false);
+            }
+            JsonNode parsed = readTree(args);
+            String content = OpenThreadTool.NAME.equals(name)
+                    ? openThread(parsed)
+                    : sendMessage(parsed);
+            return new ToolResult(name, args, content, false);
         }
-        String args = call.path("function").path("arguments").asText("");
-        JsonNode parsed = readTree(args);
-        String content = OpenThreadTool.NAME.equals(name)
-                ? openThread(parsed)
-                : sendMessage(parsed);
-        return new ToolResult(name, args, content, false);
+        Set<String> allowed = new LinkedHashSet<>(names(plan.tools()));
+        boolean permitted = allowed.contains(name)
+                && tools.find(name).filter(t -> t.available() && t.agentsMayCall()
+                        && t.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.CODING
+                        && t.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.COMPUTER
+                        && t.surfaces().contains(ToolSurface.CHAT)).isPresent();
+        if (!permitted) {
+            return new ToolResult(name, args,
+                    "拒绝执行：职责「" + plan.name() + "」未授权工具 " + name, false);
+        }
+        return toolbox.run(call, "plan");
     }
 
     /**
@@ -756,7 +805,11 @@ public class HeartbeatService implements HeartbeatToolPort {
         if (channels(plan.channels()).contains(CH_THREAD)) {
             picked.addAll(tools.toolsOf(ToolSurface.THREAD));
         }
-        picked.addAll(tools.toolsOf(names(plan.tools()), ToolSurface.CHAT));
+        List<String> safeNames = names(plan.tools()).stream()
+                .filter(n -> tools.find(n).filter(t -> t.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.CODING
+                        && t.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.COMPUTER).isPresent())
+                .toList();
+        picked.addAll(tools.toolsOf(safeNames, ToolSurface.CHAT));
         return picked.isEmpty() ? null : picked;
     }
 

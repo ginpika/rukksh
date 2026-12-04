@@ -1,22 +1,52 @@
 package cc.ginpika.rukksh.ai.core.tool;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import org.springframework.stereotype.Component;
 
 /**
  * 工具管理器：把散落在各工具类里的工具定义汇总成一次 LLM 调用所需的 tools 数组。
  *
- * <p>它只认两件事：工具归属哪些工具面（{@link AiTool#surfaces()}）与是否写库（{@link AiTool#writes()}）。
- * 新增一个工具＝新增一个 {@link AiTool} 实现类，本类无需任何改动——于是「工具的清单」永远等于
- * 「已存在的工具类」，不会出现登记遗漏或登记不一致。
+ * <p>支持核心常驻工具 + 按需延迟加载（Deferred Tools）：单聊默认只展开核心工具，其余专用工具通过
+ * 静态目录提示与 {@link LoadToolsTool} 按需加载，大幅降低每轮输入 token 税并保持前缀缓存稳定。
  */
 @Component
 public class ToolRegistry {
+
+    /** 单聊默认常驻展开的高频核心工具集（稳定集合，其余走按需加载） */
+    public static final Set<String> CORE_CHAT_TOOLS = Set.of(
+            LoadToolsTool.NAME,
+            "read_context_source",
+            "recall_memory",
+            "update_memory",
+            "forget_memory",
+            "search_vector_chunks",
+            "read_document",
+            "search_web",
+            "fetch_web",
+            "write_todos",
+            "request_user_input",
+            "manage_scene",
+            "delegate_subagent",
+            "read_subagent_run",
+            "run_command",
+            "coding_task",
+            "now"
+    );
+
+    private static final int MAX_QUERY_LOAD = 6;
+    private static final int CATALOG_DESC_CHARS = 56;
 
     private final List<AiTool> tools;
     private final ObjectMapper om;
@@ -137,8 +167,39 @@ public class ToolRegistry {
         return tools.stream().anyMatch(t -> t.writes() && t.name().equals(name));
     }
 
-    /** 该工具声明可并行执行吗（见 {@link AiTool#parallelizable()}）；未登记的工具按不可并行算 */
+    /** 纯只读、无副作用、彼此独立的查询类工具：多路调用时可安全并行提速 */
+    private static final Set<String> PARALLEL_READ_TOOLS = Set.of(
+            "search_vector_chunks",
+            "read_document",
+            "list_documents",
+            "search_documents",
+            "search_web",
+            "fetch_web",
+            "read_web_snapshot",
+            "recall_memory",
+            "search_graph_entities",
+            "query_entity_relations",
+            "query_entity_path",
+            "explore_subgraph",
+            "read_my_anchor",
+            "read_subagent_run",
+            "read_context_source",
+            "read_project_knowledge",
+            "read_personal_todos",
+            "list_agents",
+            "read_agent_message",
+            "list_terminals",
+            "now"
+    );
+
+    /** 该工具是否可并行执行：显式声明 parallelizable 或属于无副作用只读检索工具均可并行 */
     public boolean isParallelizable(String name) {
+        if (name == null || name.isBlank()) {
+            return false;
+        }
+        if (PARALLEL_READ_TOOLS.contains(name)) {
+            return true;
+        }
         return tools.stream().anyMatch(t -> t.parallelizable() && t.name().equals(name));
     }
 
@@ -151,5 +212,147 @@ public class ToolRegistry {
             }
         }
         return out;
+    }
+
+    /** 仅返回核心常驻工具定义（保持名称排序，最大化前缀缓存稳定性） */
+    public ArrayNode coreToolsOf(ToolSurface surface, Predicate<AiTool> allow) {
+        ArrayNode out = om.createArrayNode();
+        for (AiTool tool : tools) {
+            if (tool.available() && tool.surfaces().contains(surface)
+                    && (allow == null || allow.test(tool))
+                    && CORE_CHAT_TOOLS.contains(tool.name())) {
+                out.add(tool.schema(om));
+            }
+        }
+        return out;
+    }
+
+    /** 返回被延迟展开的工具清单（已按名称稳定排序） */
+    public List<AiTool> deferredToolsOf(ToolSurface surface, Predicate<AiTool> allow) {
+        List<AiTool> out = new ArrayList<>();
+        for (AiTool tool : tools) {
+            if (tool.available() && tool.surfaces().contains(surface)
+                    && (allow == null || allow.test(tool))
+                    && !CORE_CHAT_TOOLS.contains(tool.name())) {
+                out.add(tool);
+            }
+        }
+        return out;
+    }
+
+    /** 生成可放入静态 system 前缀的极简延迟工具目录（确定性排序，不影响前缀缓存） */
+    public String deferredCatalog(ToolSurface surface, Predicate<AiTool> allow) {
+        List<AiTool> deferred = deferredToolsOf(surface, allow);
+        if (deferred.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(
+                "【按需扩展工具目录】以下专用工具未默认展开参数定义；需要时先调用 " + LoadToolsTool.NAME
+                        + "(names=[...]) 或 " + LoadToolsTool.NAME + "(query=\"...\") 加载后再调用：\n");
+        for (AiTool tool : deferred) {
+            sb.append("- ").append(tool.name())
+                    .append(" [").append(tool.domain().name()).append("]: ")
+                    .append(shortDesc(tool.description())).append('\n');
+        }
+        return sb.toString().stripTrailing();
+    }
+
+    /**
+     * 按名称或关键词将延迟工具的完整 schema 追加到当前请求体的 {@code tools} 末尾（不打乱已有工具前缀顺序）。
+     */
+    public String loadTools(ArrayNode activeSchemas, ToolSurface surface, Predicate<AiTool> allow,
+                            Collection<String> requestedNames, String query) {
+        Set<String> already = new LinkedHashSet<>();
+        if (activeSchemas != null) {
+            for (JsonNode node : activeSchemas) {
+                String n = node.path("function").path("name").asText("");
+                if (!n.isEmpty()) {
+                    already.add(n);
+                }
+            }
+        }
+        List<AiTool> pool = tools.stream()
+                .filter(t -> t.available() && t.surfaces().contains(surface) && (allow == null || allow.test(t)))
+                .toList();
+        List<String> loaded = new ArrayList<>();
+        List<String> alreadyLoaded = new ArrayList<>();
+        List<String> notFound = new ArrayList<>();
+
+        if (requestedNames != null) {
+            for (String raw : requestedNames) {
+                String name = raw == null ? "" : raw.strip();
+                if (name.isEmpty()) continue;
+                Optional<AiTool> found = pool.stream().filter(t -> t.name().equals(name)).findFirst();
+                if (found.isEmpty()) {
+                    notFound.add(name);
+                    continue;
+                }
+                if (already.contains(name)) {
+                    alreadyLoaded.add(name);
+                    continue;
+                }
+                if (activeSchemas != null) {
+                    activeSchemas.add(found.get().schema(om));
+                }
+                already.add(name);
+                loaded.add(name);
+            }
+        }
+
+        if (query != null && !query.isBlank()) {
+            String q = query.strip().toLowerCase(Locale.ROOT);
+            String[] parts = q.split("[\\s,，、/|]+");
+            int addedByQuery = 0;
+            for (AiTool tool : pool) {
+                if (addedByQuery >= MAX_QUERY_LOAD) break;
+                if (already.contains(tool.name())) continue;
+                String hay = (tool.name() + " " + tool.domain().name() + " "
+                        + (tool.description() == null ? "" : tool.description())).toLowerCase(Locale.ROOT);
+                boolean hit = hay.contains(q);
+                if (!hit) {
+                    for (String part : parts) {
+                        if (part.length() >= 2 && hay.contains(part)) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (hit) {
+                    if (activeSchemas != null) {
+                        activeSchemas.add(tool.schema(om));
+                    }
+                    already.add(tool.name());
+                    loaded.add(tool.name());
+                    addedByQuery++;
+                }
+            }
+        }
+
+        ObjectNode result = om.createObjectNode();
+        result.put("status", loaded.isEmpty() && alreadyLoaded.isEmpty() ? "no_match" : "ok");
+        ArrayNode loadedArr = result.putArray("loaded");
+        loaded.forEach(loadedArr::add);
+        if (!alreadyLoaded.isEmpty()) {
+            ArrayNode arr = result.putArray("already_loaded");
+            alreadyLoaded.forEach(arr::add);
+        }
+        if (!notFound.isEmpty()) {
+            ArrayNode arr = result.putArray("not_found");
+            notFound.forEach(arr::add);
+        }
+        result.put("hint", loaded.isEmpty()
+                ? "未加载新工具；请核对「按需扩展工具目录」中的工具名或换关键词。"
+                : "以上工具定义已加载至本轮工具列表，下一轮可直接调用。");
+        return result.toString();
+    }
+
+    private static String shortDesc(String desc) {
+        if (desc == null || desc.isBlank()) return "";
+        String clean = desc.replace('\n', ' ').replace('\r', ' ').strip();
+        int cut = clean.indexOf('。');
+        if (cut > 0 && cut <= CATALOG_DESC_CHARS) {
+            return clean.substring(0, cut);
+        }
+        return clean.length() <= CATALOG_DESC_CHARS ? clean : clean.substring(0, CATALOG_DESC_CHARS) + "…";
     }
 }

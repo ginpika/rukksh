@@ -47,11 +47,14 @@ public class CodingSubagents {
     private final ExecutorService pool=Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore slots;
     private final ConcurrentMap<String,Job> active=new ConcurrentHashMap<>();
+    private final Object[] rootLocks=new Object[32];
     public CodingSubagents(CodingRoles roles,CodingExecutionStore executions,CodingStore store,CodingWorkspace files,
                           CodingTools tools,CodingContext context,ModelLoop loop,SettingsService settings,CodingProps props,ObjectMapper json){
         this.roles=roles;this.executions=executions;this.store=store;this.files=files;this.tools=tools;this.context=context;this.loop=loop;this.settings=settings;this.props=props;this.json=json;
+        for(int i=0;i<rootLocks.length;i++){rootLocks[i]=new Object();}
         slots=new Semaphore(props.getMaxConcurrentSubagents(),true);
     }
+    private Object rootLock(String rootId){return rootLocks[Math.floorMod(rootId.hashCode(),rootLocks.length)];}
     @PostConstruct public void recover(){executions.recover();}
     public ArrayNode schemas(String owner){
         ArrayNode result=json.createArrayNode();
@@ -78,13 +81,15 @@ public class CodingSubagents {
             switch(name){
                 case "delegate_agent" -> {
                     String prompt=args.path("prompt").asText("");if(prompt.isBlank() || prompt.length()>20_000){throw new IllegalArgumentException("请提供不超过 20000 字符的子任务目标");}
-                    if(active.values().stream().filter(j->j.root.id().equals(root.id())).count()>=8){throw new IllegalArgumentException("当前会话已有 8 个在途子任务，请先读取已有结果");}
                     Role role=roles.get(root.ownerId(),args.path("role").asText());String model=role.modelId()==null?root.modelId():role.modelId();
                     if(!settings.resolveChatModel(model).configured()){throw new IllegalArgumentException("子 Agent 模型未配置");}
                     String title=args.path("title").asText(role.name());if(title.isBlank()){title=role.name();}title=title.substring(0,Math.min(100,title.length()));
                     String key=root.id()+":"+root.attempt()+":"+store.runInternal(root.id()).round()+":"+call.path("id").asText();
-                    child=executions.create(root,role,title,prompt,model,key,args.toString());
-                    if(child.status().equals("QUEUED") && !active.containsKey(child.id())){launch(root,repo,child,parent,null,budget);}
+                    synchronized(rootLock(root.id())) {
+                        if(active.values().stream().filter(j->j.root.id().equals(root.id())).count()>=8){throw new IllegalArgumentException("当前会话已有 8 个在途子任务，请先读取已有结果");}
+                        child=executions.create(root,role,title,prompt,model,key,args.toString());
+                        if(child.status().equals("QUEUED") && !active.containsKey(child.id())){launch(root,repo,child,parent,null,budget);}
+                    }
                     if(!args.path("background").asBoolean(false)){waitFor(child.id(),parent,-1);}
                 }
                 case "resume_agent" -> {child=resume(root,repo,args.path("executionId").asText(),args.path("input").asText("继续原任务，先核对当前版本。"),parent,budget);}
@@ -122,12 +127,13 @@ public class CodingSubagents {
             ArrayNode messages=messages(run,repo,child,input);ObjectNode body=json.createObjectNode();body.set("messages",messages);
             Set<String> allowed=new HashSet<>(roles.get(run.ownerId(),child.role()).tools());ArrayNode schemas=json.createArrayNode();
             tools.schemas(Mode.PLAN).forEach(schema->{if(allowed.contains(schema.path("function").path("name").asText())){schemas.add(schema);}});body.set("tools",schemas);
+            var target=settings.resolveChatModel(child.modelId());
             int window=settings.chatContextWindow(child.modelId());CodingOutput.configure(body,props,window,settings.chatOutputTokens(child.modelId()));
             CodingOutput output=new CodingOutput(props,store,run,(history,round)->executions.checkpoint(child.id(),history,round));
             CodingBudget budget=job.budget;
             store.event(run.id(),"agent.model_selected",Map.of("modelId",child.modelId()==null?"":child.modelId(),"contextWindow",window,"configVersion",child.configVersion()));
             ModelLoop.Hooks hooks=new ModelLoop.Hooks(){
-                @Override public void beforeRound(int round,ObjectNode request){check(job);context.compact(run,request,window);ModelLoop.ensureReasoning(messages);executions.checkpoint(child.id(),messages,round);budget.beforeRound();}
+                @Override public void beforeRound(int round,ObjectNode request){check(job);context.compact(run,request,window,target);ModelLoop.ensureReasoning(messages);executions.checkpoint(child.id(),messages,round);budget.beforeRound();}
                 @Override public OpenAiChatClient.DeltaListener deltas(int round){return (reasoning,text)->{check(job);stream.delta(round,reasoning,text);};}
                 @Override public int maxRequestRetries(){return props.getMaxModelRetries();}
                 @Override public void retrying(int round,int retry,int maximum,long delay,RuntimeException error){check(job);stream.restart(round);store.event(run.id(),"model.retry",Map.of("attempt",run.attempt(),"round",round,"retry",retry,"maximum",maximum,"delayMs",delay,"error",error.getMessage()));}
@@ -140,8 +146,8 @@ public class CodingSubagents {
                 @Override public void beforeTools(){check(job);}
                 @Override public void progress(){executions.checkpoint(child.id(),messages,require(run,child.id()).round());}
             };
-            ModelLoop.Result result=loop.run(new ModelLoop.Spec(settings.resolveChatModel(child.modelId()),"coding-subagent",body,false,
-                    calls->{List<String> results=new ArrayList<>();for(JsonNode call:calls){if(allowed.contains(call.path("function").path("name").asText())){results.addAll(tools.execute(run,repo,List.of(call),job.stopped));}else{String denied="{\"status\":\"DENIED\",\"error\":\"该角色未授权此工具\"}";store.event(run.id(),"tool.denied",Map.of("tool",call.path("function").path("name").asText(),"args",call.path("function").path("arguments").asText("{}"),"status","DENIED","result",denied));results.add(denied);}}return results;},hooks,job.control));
+            ModelLoop.Result result=loop.run(new ModelLoop.Spec(target,"coding-subagent",body,false,
+                    calls->{List<String> results=new ArrayList<>();for(JsonNode call:calls){if(job.parentStopped.get()){job.stopped.set(true);}check(job);if(allowed.contains(call.path("function").path("name").asText())){results.addAll(tools.execute(run,repo,List.of(call),job.stopped));}else{String denied="{\"status\":\"DENIED\",\"error\":\"该角色未授权此工具\"}";store.event(run.id(),"tool.denied",Map.of("tool",call.path("function").path("name").asText(),"args",call.path("function").path("arguments").asText("{}"),"status","DENIED","result",denied));results.add(denied);}}return results;},hooks,job.control));
             check(job);
             if(result.content()!=null){messages.add(result.message().deepCopy());executions.answer(child.id(),output.answer(result.content()));}
             executions.checkpoint(child.id(),messages,result.round());String end=hash(run.id());executions.hashes(child.id(),base,end);

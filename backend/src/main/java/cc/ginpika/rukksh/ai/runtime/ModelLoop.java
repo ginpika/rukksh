@@ -48,6 +48,12 @@ public class ModelLoop {
         default String answerAfterTools(int round, List<JsonNode> calls, List<String> results) { return null; }
         default boolean continueAfterAnswer(int round, String content) { return false; }
         default boolean continueAfterAnswer(int round, JsonNode message, String content) { return continueAfterAnswer(round,content); }
+        /** Maximum model rounds before forcing a final no-tools wrap-up; <= 0 means unbounded. */
+        default int maxRounds() { return 0; }
+        /** Maximum automatic output continuations when finish_reason is length/max_tokens; <= 0 disables built-in continuation. */
+        default int maxOutputContinuations() { return 0; }
+        /** Optional tool-output character guardrail (spills full output to disk with head/tail preview); <= 0 disables. */
+        default int maxToolOutputChars() { return 0; }
         /** Retries apply only to the current model request, before any tools are dispatched. */
         default int maxRequestRetries(){return 0;}
         default long retryDelayMillis(int retry){return 500L << Math.min(4,retry-1);}
@@ -87,12 +93,33 @@ public class ModelLoop {
         Hooks hooks = spec.hooks() == null ? new Hooks() {} : spec.hooks();
         Steering steering = spec.steering();
         String lastRaw = null;
+        int maxRounds = hooks.maxRounds();
+        OutputContinuation continuation = new OutputContinuation(hooks.maxOutputContinuations());
+        boolean wrapUpSent = false;
         for (int round = 0; ; round++) {
             checkCancelled(spec.control());
             if (steering != null) {
-                for (int remaining = steering.applyInputs(); remaining > 0; remaining--) {
+                int applied = steering.applyInputs();
+                if (applied > 0) {
+                    continuation.reset();
+                }
+                for (int remaining = applied; remaining > 0; remaining--) {
                     hooks.interjection();
                 }
+            }
+            if (maxRounds > 0 && round >= maxRounds && !wrapUpSent) {
+                wrapUpSent = true;
+                // 保留 tools 前缀以维持 KV Cache 并兼容 Anthropic（含 tool_use/tool_result 历史时删 tools 会触发 HTTP 400），
+                // 仅通过 tool_choice="none" 禁止继续发起工具调用。
+                spec.body().remove("parallel_tool_calls");
+                if (spec.body().path("tools").isArray() && !spec.body().path("tools").isEmpty()) {
+                    spec.body().put("tool_choice", "none");
+                } else {
+                    spec.body().remove("tool_choice");
+                }
+                ObjectNode wrap = messages.addObject().put("role", "user")
+                        .put("content", "已达到本轮工具调用步数上限，请基于已有观察结果直接给出最终总结与未决事项，不再调用工具。");
+                hooks.message(wrap);
             }
             if (spec.preparation() == null) {
                 cc.ginpika.rukksh.ai.core.tool.ToolOutput.retainRecentImages(messages, 2);
@@ -106,25 +133,44 @@ public class ModelLoop {
             }
             lastRaw = raw.rawResponse();
             if (hooks.continueAfterResponse(round, body, raw)) { continue; }
+            if (continuation.handle(body, raw, hooks::message)) { continue; }
             JsonNode message = raw.message();
             String reasoning = message.path("reasoning_content").asText("");
             if (steering == null && !reasoning.isBlank()) { hooks.reasoning(round, reasoning); }
             JsonNode requested = message.path("tool_calls");
-            if (!requested.isArray() || requested.isEmpty()) {
+            if (wrapUpSent || !requested.isArray() || requested.isEmpty()) {
+                if (steering != null && steering.hasPending()) {
+                    steering.resetOutput(round);
+                    continue;
+                }
+                String content = message.path("content").asText("");
+                if (content.isBlank()) {
+                    String merged = continuation.mergeAnswer("");
+                    if (!merged.isBlank()) {
+                        content = merged;
+                    } else if (reasoning.isBlank() || !spec.allowReasoningAnswer()) {
+                        if (steering != null && !steering.tryFinish()) {
+                            steering.resetOutput(round);
+                            continue;
+                        }
+                        if (steering != null && !reasoning.isBlank()) { hooks.reasoning(round, reasoning); }
+                        return new Result(null, lastRaw, End.EMPTY_CONTENT, round);
+                    } else {
+                        hooks.fallback(round, reasoning, lastRaw);
+                        content = reasoning;
+                    }
+                } else {
+                    content = continuation.mergeAnswer(content);
+                }
+                ObjectNode answer = assistant(message);
+                answer.put("content", content);
+                if (hooks.continueAfterAnswer(round, answer, content)) { continue; }
                 if (steering != null && !steering.tryFinish()) {
                     steering.resetOutput(round);
                     continue;
                 }
                 if (steering != null && !reasoning.isBlank()) { hooks.reasoning(round, reasoning); }
-                String content = message.path("content").asText("");
-                if (content.isBlank()) {
-                    if (reasoning.isBlank() || !spec.allowReasoningAnswer()) { return new Result(null, lastRaw, End.EMPTY_CONTENT, round); }
-                    hooks.fallback(round, reasoning, lastRaw);
-                    content = reasoning;
-                }
-                ObjectNode answer=assistant(message);answer.put("content",content);
-                if (hooks.continueAfterAnswer(round, answer, content)) { continue; }
-                return new Result(content, lastRaw, End.ANSWERED, round,answer);
+                return new Result(content, lastRaw, End.ANSWERED, round, answer);
             }
             checkCancelled(spec.control());
             hooks.beforeTools();
@@ -147,11 +193,14 @@ public class ModelLoop {
             }
             if (results.size() != calls.size()) { throw new IllegalStateException("工具结果数量不匹配"); }
             List<ObjectNode> observations = new ArrayList<>();
+            int toolCap = hooks.maxToolOutputChars();
             for (int i = 0; i < calls.size(); i++) {
                 var output = cc.ginpika.rukksh.ai.core.tool.ToolOutput.decode(results.get(i));
+                String toolName = calls.get(i).path("function").path("name").asText("tool");
+                String text = toolCap > 0 ? ToolOutputSpill.guard(output.text(), toolCap, toolName) : output.text();
                 ObjectNode result = messages.addObject().put("role", "tool")
                         .put("tool_call_id", calls.get(i).path("id").asText(""))
-                        .put("content", output.text());
+                        .put("content", text);
                 hooks.message(result);
                 if (!output.images().isEmpty()) observations.add(cc.ginpika.rukksh.ai.core.tool.ToolOutput.observation(
                         JSON, calls.get(i).path("id").asText(), output.images()));
@@ -177,19 +226,32 @@ public class ModelLoop {
     private OpenAiChatClient.RawResult requestRound(Spec spec, Hooks hooks, int round) {
         PreparedRequest prepared = null;
         Steering steering = spec.steering();
-        OpenAiChatClient.CallControl control = steering == null ? spec.control() : new OpenAiChatClient.CallControl();
+        OpenAiChatClient.CallControl parentControl = spec.control();
+        OpenAiChatClient.CallControl control = steering == null
+                ? parentControl
+                : (parentControl == null ? new OpenAiChatClient.CallControl() : parentControl.derive());
         OpenAiChatClient.RawResult raw;
         if (steering != null) { steering.requestStarted(control); }
         try {
             try {
+                checkCancelled(parentControl);
                 if (steering != null && control.cancelled()) { return null; }
                 prepared = spec.preparation() == null ? new PreparedRequest(spec.body(), null)
                         : spec.preparation().prepare(round, spec.body());
                 raw = request(spec, prepared, hooks, round, control);
             } finally {
-                if (steering != null) { steering.requestFinished(control); }
+                if (steering != null) {
+                    steering.requestFinished(control);
+                    if (parentControl != null) { parentControl.detach(control); }
+                }
             }
         } catch (RuntimeException error) {
+            // 若是外层主动取消（如用户停止/超时），优先按取消抛出，绝不误吞成 steering 重试
+            if (parentControl != null && parentControl.cancelled()) {
+                if (prepared != null) { hooks.interrupted(round, prepared.body(), hasTools(prepared.body())); }
+                if (error instanceof java.util.concurrent.CancellationException) { throw error; }
+                throw new java.util.concurrent.CancellationException("模型请求已停止");
+            }
             if (steering != null && (control.cancelled() || !steering.tryFinish())) {
                 if (prepared != null) { hooks.interrupted(round, prepared.body(), hasTools(prepared.body())); }
                 return null;
@@ -198,6 +260,7 @@ public class ModelLoop {
             throw error;
         }
         hooks.response(round, prepared.body(), raw, hasTools(prepared.body()));
+        checkCancelled(parentControl);
         return steering != null && control.cancelled() ? null : raw;
     }
 
@@ -222,7 +285,13 @@ public class ModelLoop {
             catch(RuntimeException error){
                 checkCancelled(control);
                 if(retry>=maximum || !(error instanceof OpenAiChatClient.ChatFailure failure) || !failure.retryable()){throw error;}
-                long delay=Math.max(0,Math.min(30_000,hooks.retryDelayMillis(retry+1)));
+                Long retryAfter = failure.retryAfterMillis();
+                long base = retryAfter != null ? retryAfter : hooks.retryDelayMillis(retry + 1);
+                // 加入 0.75x ~ 1.25x 抖动，避免并发子代理同刻重试雪崩（遵循 Retry-After 时保留服务端下限）
+                long jittered = retryAfter != null
+                        ? base
+                        : Math.round(base * (0.75 + java.util.concurrent.ThreadLocalRandom.current().nextDouble(0.5)));
+                long delay=Math.max(0,Math.min(30_000,jittered));
                 hooks.retrying(round,retry+1,maximum,delay,error);
                 long remaining=delay;
                 while(remaining>0){checkCancelled(control);long step=Math.min(100,remaining);try{Thread.sleep(step);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException("模型重试已停止");}remaining-=step;}

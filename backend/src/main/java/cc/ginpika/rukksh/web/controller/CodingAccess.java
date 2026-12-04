@@ -16,9 +16,16 @@ final class CodingAccess {
     }
 
     static String administrator(HttpServletRequest request) {
-        SsoUser user=user(request);
-        if(!"admin".equals(user.getRole())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"仓库路径登记需要管理员身份");
+        return administrator(request, null);
+    }
+
+    static String administrator(HttpServletRequest request, cc.ginpika.rukksh.config.SsoProps sso) {
+        SsoUser user = user(request);
+        boolean admin = sso != null
+                ? sso.isAdminUser(user.getUsername(), user.getRole())
+                : "admin".equalsIgnoreCase(user.getRole());
+        if (!admin) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仓库路径登记需要管理员身份");
         }
         return user.getId();
     }

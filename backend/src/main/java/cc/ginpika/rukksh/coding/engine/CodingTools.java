@@ -51,7 +51,14 @@ public class CodingTools {
     private void add(ArrayNode tools,String name,String description,ObjectNode params) {
         tools.addObject().put("type","function").putObject("function").put("name",name).put("description",description).set("parameters",params);
     }
+    public static final Set<String> READ_ONLY_TOOLS = Set.of(
+            "list_files", "read_file", "search_text", "git_status", "git_diff");
+
     public List<String> execute(Run run,Repository repository,List<JsonNode> calls,AtomicBoolean stopped) {
+        // 纯只读批次不抢写锁，支持并行读文件/搜代码；混入写或命令执行时串行持锁保证一致性
+        if (calls.size() == 1 && READ_ONLY_TOOLS.contains(calls.getFirst().path("function").path("name").asText(""))) {
+            return executeLocked(run, repository, calls, stopped);
+        }
         synchronized(files.mutex(run.id())){return executeLocked(run,repository,calls,stopped);}
     }
     private List<String> executeLocked(Run run,Repository repository,List<JsonNode> calls,AtomicBoolean stopped) {
@@ -82,7 +89,10 @@ public class CodingTools {
                     }
                     default -> throw new IllegalArgumentException("工具不存在");
                 };
-                String result=encode(output); if(result.length()>170_000){ result=encode(Map.of("status","OUTPUT_TOO_LARGE","message","请分段读取，结果未完整发送")); }
+                String result=encode(output);
+                if(result.length()>40_000){
+                    result = spillLargeOutput(run, call.path("id").asText("op"), name, result);
+                }
                 store.endOperation(operation,"DONE",result); store.event(run.id(),"tool.finished",Map.of("operationId",operation,"tool",name,"args",args,"attempt",run.attempt(),"status","DONE","result",result)); results.add(result);
             } catch(CancellationException error){ store.endOperation(operation,"UNKNOWN",encode(Map.of("error","取消期间工具副作用需核验"))); throw error; }
             catch(Exception error){ String result=encode(Map.of("status","FAILED","error",String.valueOf(error.getMessage()))); store.endOperation(operation,"FAILED",result); store.event(run.id(),"tool.finished",Map.of("operationId",operation,"tool",name,"args",args,"attempt",run.attempt(),"status","FAILED","result",result)); results.add(result); }
@@ -126,5 +136,28 @@ public class CodingTools {
         Map<String,Object> report=Map.of("status",status,"treeHash",tree,"command",command,"process",output);
         store.event(run.id(),"validation.finished",report); return report;
     }
+    /** 将超长工具输出落盘到运行目录下的独立 spill 文件（不污染 git 工作树），仅把头尾预览与总长度回传给模型。 */
+    private String spillLargeOutput(Run run, String callId, String toolName, String raw) {
+        String safeId = (callId == null ? "op" : callId).replaceAll("[^A-Za-z0-9._-]", "_");
+        String pathNote = "";
+        try {
+            var dir = files.task(run.id()).resolve("spill");
+            java.nio.file.Files.createDirectories(dir);
+            var out = dir.resolve(toolName + "-" + safeId + ".log");
+            java.nio.file.Files.writeString(out, raw, java.nio.charset.StandardCharsets.UTF_8);
+            pathNote = out.toString();
+        } catch (Exception ignored) { /* best-effort spill */ }
+        String head = raw.substring(0, Math.min(3_000, raw.length()));
+        String tail = raw.length() > 6_000 ? raw.substring(raw.length() - 2_000) : "";
+        return encode(Map.of(
+                "status", "SPILLED",
+                "tool", toolName,
+                "totalChars", raw.length(),
+                "spillFile", pathNote,
+                "previewHead", head,
+                "previewTail", tail,
+                "message", "输出过长已溢出保存；请改用更小范围的参数（如 startLine/lineCount 或更精确的 search_text）分段读取。"));
+    }
+
     private String encode(Object value){ try{return json.writeValueAsString(value);}catch(Exception e){throw new IllegalArgumentException(e);} }
 }

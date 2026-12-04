@@ -1,0 +1,341 @@
+package cc.ginpika.rukksh.agent.group;
+
+import cc.ginpika.rukksh.agent.group.GroupSessionStore.CompactionStage;
+import cc.ginpika.rukksh.agent.group.GroupSessionStore.GroupMessageRow;
+import cc.ginpika.rukksh.agent.group.GroupSessionStore.GroupRow;
+import cc.ginpika.rukksh.agent.member.AgentDirectory;
+import cc.ginpika.rukksh.agent.member.AgentPromptService;
+import cc.ginpika.rukksh.agent.member.AgentStore.AgentRow;
+import cc.ginpika.rukksh.ai.core.MemoryExec;
+import cc.ginpika.rukksh.ai.core.MemoryIdentity;
+import cc.ginpika.rukksh.ai.core.MemorySurface;
+import cc.ginpika.rukksh.ai.core.UserScope;
+import cc.ginpika.rukksh.ai.core.tool.AiTool;
+import cc.ginpika.rukksh.ai.core.tool.ToolDomain;
+import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
+import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
+import cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool;
+import cc.ginpika.rukksh.ai.core.tool.chat.RequestUserInputTool;
+import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
+import cc.ginpika.rukksh.ai.memory.MemorySnapshot;
+import cc.ginpika.rukksh.ai.memory.MemorySnapshotBuilder;
+import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
+import cc.ginpika.rukksh.ai.memory.store.MemoryWorkStore;
+import cc.ginpika.rukksh.ai.runtime.ContextCompactor;
+import cc.ginpika.rukksh.config.ContextProps;
+import cc.ginpika.rukksh.config.MemoryProps;
+import cc.ginpika.rukksh.config.ModelTarget;
+import cc.ginpika.rukksh.project.ProjectStore;
+import cc.ginpika.rukksh.project.ProjectWorkspaceService;
+import cc.ginpika.rukksh.stats.TokenUsageService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+
+/**
+ * Prefix-Cache-First 群聊上下文组装与 Epoch 压缩器：
+ * <ul>
+ *   <li><b>静态前缀</b>：{@code tools} + {@code system}（成员单聊同一份人格提示词 + 静态群成员名册与协作约定），
+ *       跨轮字节稳定；</li>
+ *   <li><b>严格只追加时间线</b>：将共享 {@code chat_message} 按发言者视角映射（自己 = {@code assistant}，
+ *       用户与其他成员 = {@code user} 并合并连续 {@code user} 段），兼容 Anthropic / OpenAI / DeepSeek 全协议；</li>
+ *   <li><b>尾部动态记忆提醒</b>：单条 {@code <context-reminder>} 挂载 {@link MemorySnapshotBuilder} 召回快照，
+ *       绑项目时全群自动共享统一 Graph Memory（{@code project:<id>}）同时保留各自 L2 私有记忆；</li>
+ *   <li><b>统一 Epoch 压缩</b>：复用 {@link ContextCompactor} 在超过高水位或手动触发时折叠旧段，避免逐轮头删击穿 KV Cache。</li>
+ * </ul>
+ */
+@Component
+public class GroupContextAssembler {
+
+    private static final Logger log = LoggerFactory.getLogger(GroupContextAssembler.class);
+    private static final Set<String> EXCLUDED_TOOLS = Set.of(RequestUserInputTool.NAME, ManageSceneTool.NAME);
+    private static final int KEEP_RECENT_ON_COMPACT = 6;
+
+    public record AssembledTurn(ObjectNode body, MemoryExec exec, Predicate<AiTool> toolFilter,
+                                int estimatedTokens) {
+    }
+
+    private final ObjectMapper om;
+    private final AgentPromptService peerPrompts;
+    private final ToolRegistry tools;
+    private final ProjectStore projects;
+    private final MemorySnapshotBuilder memorySnapshots;
+    private final ContextCompactor compactor;
+    private final ContextProps contextProps;
+    private final MemoryProps memoryProps;
+    private ProjectWorkspaceService workspaceService;
+
+    public GroupContextAssembler(ObjectMapper om, AgentPromptService peerPrompts, ToolRegistry tools,
+                                 ProjectStore projects, MemorySnapshotBuilder memorySnapshots,
+                                 ContextCompactor compactor, ContextProps contextProps, MemoryProps memoryProps) {
+        this.om = om;
+        this.peerPrompts = peerPrompts;
+        this.tools = tools;
+        this.projects = projects;
+        this.memorySnapshots = memorySnapshots;
+        this.compactor = compactor;
+        this.contextProps = contextProps;
+        this.memoryProps = memoryProps;
+    }
+
+    @Autowired(required = false)
+    public void setWorkspaceService(ProjectWorkspaceService workspaceService) {
+        this.workspaceService = workspaceService;
+    }
+
+    /**
+     * 为当前即将发言的成员组装完整 Prefix-Stable 请求体。
+     */
+    public AssembledTurn assemble(GroupRow group, AgentRow speaker, List<AgentRow> members,
+                                  List<GroupMessageRow> history, CompactionStage stage,
+                                  ModelTarget target, String latestUserQuery, String turnId) {
+        return assemble(group, speaker, members, history, stage, target, latestUserQuery, turnId, 0);
+    }
+
+    public AssembledTurn assemble(GroupRow group, AgentRow speaker, List<AgentRow> members,
+                                  List<GroupMessageRow> history, CompactionStage stage,
+                                  ModelTarget target, String latestUserQuery, String turnId,
+                                  int contextWindow) {
+        boolean narrative = group.projectId() != null && !group.projectId().isBlank()
+                && projects.isNarrative(group.projectId());
+        String userId = UserScope.get();
+        MemoryExec exec = new MemoryExec(userId, speaker.id(), group.projectId(), group.id(),
+                null, MemorySurface.CHAT, false, turnId, MemoryIdentity.ofNarrative(narrative));
+
+        boolean hasUser = userId != null && !userId.isBlank();
+        Predicate<AiTool> allow = tool -> !EXCLUDED_TOOLS.contains(tool.name())
+                && (hasUser || tool.domain() != ToolDomain.WORK);
+
+        String systemPrompt = buildStaticSystem(speaker, members, allow);
+        ArrayNode toolSchemas = buildTools(allow);
+
+        ObjectNode body = om.createObjectNode();
+        body.put("model", target.model());
+        ArrayNode messages = body.putArray("messages");
+        messages.addObject().put("role", "system").put("content", systemPrompt);
+
+        // 1. Epoch 压缩交接块（若存在）
+        long cutoffId = stage == null ? 0L : stage.cutoffMessageId();
+        List<ChatTurn> timeline = new ArrayList<>();
+        if (stage != null && stage.summary() != null && !stage.summary().isBlank()) {
+            timeline.add(new ChatTurn("user",
+                    ContextCompactor.formatHandoff(stage.summary(), stage.compactedCount())));
+        }
+
+        // 2. 共享只追加时间线（按当前发言者视角映射，合并连续 user 保持角色交替）
+        for (GroupMessageRow row : history) {
+            if (row.id() <= cutoffId) {
+                continue;
+            }
+            if ("event".equals(row.role()) || row.content() == null || row.content().isBlank()) {
+                continue;
+            }
+            boolean isSelf = ("peer".equals(row.role()) || "assistant".equals(row.role()))
+                    && speaker.id().equals(row.peerId());
+            if (isSelf) {
+                appendTurn(timeline, "assistant", row.content());
+            } else if ("user".equals(row.role())) {
+                appendTurn(timeline, "user", "[用户] " + row.content());
+            } else {
+                String name = (row.peerName() != null && !row.peerName().isBlank()) ? row.peerName() : "成员";
+                appendTurn(timeline, "user", "[" + name + "] " + row.content());
+            }
+        }
+
+        for (ChatTurn turn : timeline) {
+            messages.addObject().put("role", turn.role()).put("content", turn.content());
+        }
+
+        // 3. 尾部动态上下文提醒（记忆快照 + 绑定项目工作目录），绝不污染前置静态 system 与历史前缀
+        String reminder = buildDynamicReminder(group, exec, latestUserQuery);
+        if (!reminder.isBlank()) {
+            String block = "<context-reminder trust=\"data\">\n" + reminder + "\n</context-reminder>";
+            if (messages.size() > 1 && "user".equals(messages.get(messages.size() - 1).path("role").asText())) {
+                ObjectNode last = (ObjectNode) messages.get(messages.size() - 1);
+                last.put("content", last.path("content").asText("") + "\n\n" + block);
+            } else {
+                messages.addObject().put("role", "user").put("content", block);
+            }
+        } else if (messages.size() == 1 || "assistant".equals(messages.get(messages.size() - 1).path("role").asText())) {
+            messages.addObject().put("role", "user").put("content", "请继续回应上面的群聊讨论。");
+        }
+
+        if (toolSchemas != null && !toolSchemas.isEmpty()) {
+            body.set("tools", toolSchemas);
+        }
+        String provider = target == null ? "" : TokenUsageService.providerOf(target.baseUrl());
+        String modelName = target == null ? "" : target.model();
+        if (contextWindow > 0) {
+            cc.ginpika.rukksh.ai.runtime.ContextWindowManager.compactInPlace(
+                    om, body, contextWindow, (int) contextProps.getReserveOutputTokens(), compactor, target);
+        }
+        long est = cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.estimateRequest(provider, modelName, body);
+        int estimatedTokens = (int) Math.min(Integer.MAX_VALUE, est);
+        return new AssembledTurn(body, exec, allow, estimatedTokens);
+    }
+
+    /**
+     * 判断群聊是否需要触发 Epoch 压缩（达到 ContextProps 高水位）。
+     */
+    public boolean shouldAutoCompact(int estimatedTokens, int contextWindow, int activeMessageCount) {
+        if (!contextProps.isCompressHistory() || activeMessageCount <= KEEP_RECENT_ON_COMPACT + 2) {
+            return false;
+        }
+        long pctThreshold = (long) contextWindow * Math.max(20, contextProps.getCompactHighWaterPercent()) / 100L;
+        long threshold = Math.min(pctThreshold, Math.max(8_000L, contextProps.getCompactHighWaterTokens()));
+        return estimatedTokens >= threshold;
+    }
+
+    /**
+     * 对群聊旧消息执行结构化 Epoch 压缩，生成新的 {@link CompactionStage}。
+     */
+    public CompactionStage compactMessages(List<GroupMessageRow> history, CompactionStage previous,
+                                           ModelTarget target, int contextWindow) {
+        long prevCutoff = previous == null ? 0L : previous.cutoffMessageId();
+        List<GroupMessageRow> active = history.stream()
+                .filter(m -> m.id() > prevCutoff && !"event".equals(m.role())
+                        && m.content() != null && !m.content().isBlank())
+                .toList();
+        if (active.size() <= KEEP_RECENT_ON_COMPACT) {
+            return null;
+        }
+        int cut = active.size() - KEEP_RECENT_ON_COMPACT;
+        List<GroupMessageRow> toFold = active.subList(0, cut);
+        List<JsonNode> nodes = new ArrayList<>(toFold.size());
+        for (GroupMessageRow row : toFold) {
+            String who = "user".equals(row.role()) ? "用户"
+                    : (row.peerName() != null && !row.peerName().isBlank() ? row.peerName() : "成员");
+            nodes.add(om.createObjectNode()
+                    .put("role", "user".equals(row.role()) ? "user" : "assistant")
+                    .put("content", "[" + who + "] " + row.content()));
+        }
+        int summaryBudget = Math.min(1800, Math.max(600, contextWindow / 16));
+        String prevSummary = previous == null ? null : previous.summary();
+        String summary = compactor.compact(target, nodes, prevSummary, summaryBudget);
+        if (summary == null || summary.isBlank()) {
+            return null;
+        }
+        long newCutoff = toFold.getLast().id();
+        int totalCompacted = (previous == null ? 0 : previous.compactedCount()) + toFold.size();
+        return new CompactionStage(newCutoff, totalCompacted, summary, System.currentTimeMillis());
+    }
+
+    private String buildStaticSystem(AgentRow speaker, List<AgentRow> members, Predicate<AiTool> allow) {
+        String base = AgentDirectory.isBuiltin(speaker.id())
+                ? peerPrompts.builtinSystem(null)
+                : peerPrompts.system(speaker.id());
+        StringBuilder sb = new StringBuilder(base == null ? "" : base.strip());
+        sb.append("\n\n---\n\n【多智能体群聊协作协议】\n");
+        sb.append("你正在一个多智能体群聊中，你的身份是「").append(speaker.name()).append("」");
+        if (speaker.role() != null && !speaker.role().isBlank()) {
+            sb.append("（").append(speaker.role()).append("）");
+        }
+        sb.append("。\n群内成员：\n");
+        for (AgentRow m : members) {
+            sb.append("- ").append(m.name());
+            if (m.role() != null && !m.role().isBlank()) {
+                sb.append("（").append(m.role()).append("）");
+            }
+            if (m.id().equals(speaker.id())) {
+                sb.append(" ← 你");
+            }
+            sb.append('\n');
+        }
+        sb.append("""
+                发言规则：
+                1. 直接以你的第一人称视角发言，不要在开头重复加上「[你的名字]」前缀。
+                2. 你可以自然回应用户或其他成员的观点；若希望某位特定成员接力补充或审核，可在正文中使用 `@成员名` 点名。
+                3. 保持简洁有增量：如果前一位成员已经把问题回答完整且你没有新视角/补充，请仅回复 `[PASS]`，系统会静默跳过你的发言。
+                """);
+        if (contextProps.isDeferredTools()) {
+            String catalog = tools.deferredCatalog(ToolSurface.CHAT, allow);
+            if (catalog != null && !catalog.isBlank()) {
+                sb.append("\n---\n\n").append(catalog);
+            }
+        }
+        return sb.toString();
+    }
+
+    private ArrayNode buildTools(Predicate<AiTool> allow) {
+        if (contextProps.isDeferredTools()) {
+            return tools.coreToolsOf(ToolSurface.CHAT, allow);
+        }
+        ArrayNode all = tools.toolsOf(ToolSurface.CHAT);
+        if (all == null) {
+            return om.createArrayNode();
+        }
+        ArrayNode filtered = om.createArrayNode();
+        for (JsonNode schema : all) {
+            String name = schema.path("function").path("name").asText("");
+            if (tools.find(name).filter(allow).isPresent()) {
+                filtered.add(schema.deepCopy());
+            }
+        }
+        return filtered;
+    }
+
+    private String buildDynamicReminder(GroupRow group, MemoryExec exec, String query) {
+        StringBuilder sb = new StringBuilder();
+        if (!group.memoryOff() && contextProps.isInjectMemory() && memoryProps.isEnabled()
+                && memorySnapshots != null) {
+            try {
+                MemorySnapshot snap = memorySnapshots.build(exec, query == null ? "" : query, exec.turnId());
+                if (snap != null && (!snap.items().isEmpty() || !snap.work().isEmpty())) {
+                    int maxChars = Math.max(120, memoryProps.getBodyMaxChars());
+                    String itemsText = snap.items().stream()
+                            .map(it -> MemoryItemRecall.oneLine(it, maxChars))
+                            .collect(Collectors.joining("\n"));
+                    String workText = snap.work().stream()
+                            .map(w -> "- [" + w.kind() + "] " + w.title()
+                                    + (w.body() == null || w.body().isBlank() ? "" : "：" + w.body()))
+                            .collect(Collectors.joining("\n"));
+                    sb.append(MemoryLiveContext.START).append('\n');
+                    if (exec.narrative()) {
+                        sb.append("（创作/虚构项目上下文：以下用户画像仅作参考，勿将剧情设定写入真实画像）\n");
+                    }
+                    if (!itemsText.isBlank()) {
+                        sb.append(itemsText).append('\n');
+                    }
+                    if (!workText.isBlank()) {
+                        sb.append(workText).append('\n');
+                    }
+                    sb.append(MemoryLiveContext.END);
+                }
+            } catch (RuntimeException e) {
+                log.warn("群聊记忆快照构建失败（降级跳过）：{}", e.getMessage());
+            }
+        }
+        if (workspaceService != null && group.projectId() != null && !group.projectId().isBlank()) {
+            String wsCtx = workspaceService.contextForProject(group.projectId());
+            if (wsCtx != null && !wsCtx.isBlank()) {
+                if (!sb.isEmpty()) {
+                    sb.append('\n');
+                }
+                sb.append(wsCtx.strip());
+            }
+        }
+        return sb.toString().strip();
+    }
+
+    private static void appendTurn(List<ChatTurn> timeline, String role, String content) {
+        if (!timeline.isEmpty() && timeline.getLast().role().equals(role)) {
+            ChatTurn last = timeline.removeLast();
+            timeline.add(new ChatTurn(role, last.content() + "\n\n" + content));
+        } else {
+            timeline.add(new ChatTurn(role, content));
+        }
+    }
+
+    private record ChatTurn(String role, String content) {
+    }
+}

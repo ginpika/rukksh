@@ -49,9 +49,6 @@ public class MemoryExtractor {
     /** token 统计的来源标签 */
     private static final String SOURCE = "memory-extract";
 
-    /** 送提炼的助手回复截断长度（正文过长只取开头即可概括） */
-    private static final int ASSISTANT_CLIP = 1200;
-
     /** 显式记忆的触发词：命中即视为用户明确要求记住 */
     private static final Pattern EXPLICIT = Pattern.compile("记住|牢记|记一下|帮我记|记录下来");
 
@@ -92,6 +89,29 @@ public class MemoryExtractor {
     private final UserProfileService profiles;
     private final cc.ginpika.rukksh.ai.memory.store.MemoryRevocationStore revocations;
     private final cc.ginpika.rukksh.ai.memory.store.MemoryRetractionStore retractions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.store.MemoryItemEmbeddingStore itemVectors;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.llm.EmbeddingClient embeddingClient;
+
+    public void setSemanticMatcher(cc.ginpika.rukksh.ai.memory.store.MemoryItemEmbeddingStore itemVectors,
+                                   cc.ginpika.rukksh.ai.llm.EmbeddingClient embeddingClient) {
+        this.itemVectors = itemVectors;
+        this.embeddingClient = embeddingClient;
+    }
+
+    private static final String CONSOLIDATE_SOURCE = "memory-consolidate";
+    private static final String CONSOLIDATE_SYSTEM = """
+            你是一个图谱长期记忆的语义冲突与合并裁决器。输入包含一条「新记忆」和若干条「已有活跃记忆」。
+            请判断新记忆与已有记忆的关系，只输出一个 JSON 对象，不要输出任何其它文字：
+            {"action":"ADD|UPDATE|SUPERSEDE|NOOP","target_id":null,"merged_body":null}
+
+            判定标准：
+            - NOOP：已有某条记忆已经完整表达了相同含义（只是措辞不同），无需新增；target_id 填该已有记忆 id。
+            - UPDATE：新记忆是对已有某条记忆的补充细节、完善或细化（未推翻原意）；target_id 填原记忆 id，merged_body 写合并后的完整一句中文陈述。
+            - SUPERSEDE：新记忆与已有某条记忆关于同一主题/偏好/状态/决策发生明确变化或矛盾（例如搬家、换技术栈、改变偏好、改变决定），应由新记忆取代旧记忆；target_id 填被取代的旧记忆 id。
+            - ADD：新记忆是独立的新事实、不同偏好共存或无关主题；target_id 与 merged_body 填 null。
+            """;
 
     public MemoryExtractor(MemoryProps props, SettingsService settings, OpenAiChatClient chat,
                            ObjectMapper om, MemoryItemStore items,
@@ -107,42 +127,6 @@ public class MemoryExtractor {
         this.profiles = profiles;
         this.revocations = revocations;
         this.retractions = retractions;
-    }
-
-    /**
-     * 异步提炼一轮对话（调用方 push 触发；失败隔离，不阻塞、不抛错）。
-     *
-     * @param exec          执行作用域（谁 / 哪个项目 / 会话 / 任务；决定归属与 source_kind）
-     * @param userText      本轮用户输入（信息量门槛的依据）
-     * @param assistantText 本轮助手回复（可空）
-     */
-    public void extractAsync(MemoryExec exec, String userText, String assistantText) {
-        if (!props.isEnabled() || userText == null) {
-            return;
-        }
-        /* memory-v6 §4.2：深层写点拿不到透传作用域时，取执行入口圈定的当前作用域（MemoryScopeCtx）；
-           两者皆空则放弃这次提炼（绝不写无归属的记忆；I1 的告警/拒绝在 MemoryIngest.tap 处已发生） */
-        MemoryExec scope = ScopeGuard.resolve(exec);
-        if (scope == null) {
-            log.debug("记忆提炼跳过：无执行作用域（memory-v6 I1）");
-            return;
-        }
-        String u = userText.strip();
-        boolean explicit = isExplicit(u);
-        if (u.length() < props.getNoiseMinChars() && !explicit) {
-            return;
-        }
-        long generation=retractions.generation();
-        List<ChatMessage> messages = buildMessages(u, assistantText, explicit);
-        POOL.submit(() -> {
-            try {
-                /* 提炼跑在异步虚拟线程上：把作用域一并带过去，写入审计（revision）才记得住「是哪个
-                   Agent / 哪一轮」写的（memory-v6 §6.1）；ThreadLocal 在此线程内自带清理 */
-                MemoryScopeCtx.runVoid(scope, () -> extract(scope, messages, explicit, null, false, generation));
-            } catch (RuntimeException e) {
-                log.warn("记忆提炼失败（不影响主流程）：{}", e.getMessage());
-            }
-        });
     }
 
     /**
@@ -190,7 +174,7 @@ public class MemoryExtractor {
         return text != null && EXPLICIT.matcher(text).find();
     }
 
-    /** 真提炼：一次 LLM 往返 → 解析 → 按归属落条目 / 画像候选（+ 异步补向量） */
+    /** 真提炼：一次 LLM 往返 → 事务外语义去重/冲突裁决（ADD/UPDATE/SUPERSEDE/NOOP）→ 短事务落库（+ 异步补向量） */
     private boolean extract(MemoryExec exec, List<ChatMessage> messages, boolean explicit, String refs, boolean distilling, long generation) {
         String sources = exec.taskId() == null ? refs
                 : MemoryEvidence.merge(refs, MemoryEvidence.ref("task", exec.taskId(), null));
@@ -203,51 +187,258 @@ public class MemoryExtractor {
         }
         String content = chat.chat(target, messages, SOURCE).content();
         List<Draft> drafts = parse(content);
-        return retractions.writeIfCurrent(generation, sources, () -> persist(exec, drafts, explicit, refs, distilling));
+        // 语义查重与冲突裁决（含向量化与可选 LLM 裁决）全部在 SQLite 事务外完成，绝不持写锁等网络 I/O
+        List<PlannedDraft> planned = planWrites(exec, drafts, refs, distilling, target);
+        return retractions.writeIfCurrent(generation, sources, () -> persist(exec, planned, explicit, refs));
     }
 
-    private boolean persist(MemoryExec exec, List<Draft> drafts, boolean explicit, String refs, boolean distilling) {
+    private enum Action { ADD, UPDATE, SUPERSEDE, NOOP }
+    private record PlannedDraft(Draft draft, MemoryTime.Frame time, String body, Action action,
+                                Long targetId, Long targetVersion, String mergedBody) {}
+
+    private List<PlannedDraft> planWrites(MemoryExec exec, List<Draft> drafts, String refs,
+                                          boolean distilling, ModelTarget target) {
         if (drafts.isEmpty()) {
+            return List.of();
+        }
+        List<PlannedDraft> out = new ArrayList<>(drafts.size());
+        for (Draft raw : drafts) {
+            MemoryTime.Frame time = MemoryTime.extract(raw.temporal(), refs, raw.body(), raw.scope());
+            if ("state".equals(time.kind()) && time.end() == null && raw.validUntil() != null) {
+                time = new MemoryTime.Frame(time.kind(), time.start(), raw.validUntil(), time.precision(),
+                        time.partOfDay(), time.zone(), time.anchorAt(), time.sourceRef(), time.expression(), time.attribution());
+            }
+            String timedScope = "event".equals(time.kind()) ? "episode" : raw.scope();
+            Draft d = new Draft(timedScope, raw.title(), MemoryTime.normalize(raw.body(), time), raw.confidence(),
+                    "event".equals(time.kind()) ? null : raw.validUntil(), raw.quote(), raw.relations(), raw.temporal());
+            if (distilling && !List.of("method", "open_issue").contains(d.scope())) {
+                continue;
+            }
+            if (d.confidence() < 0.6) {
+                continue;
+            }
+            String body = truncate(d.body());
+            PlannedDraft plan = decideAction(exec, d, time, body, target);
+            out.add(plan);
+        }
+        return out;
+    }
+
+    /** Extract → Retrieve Top-K Similar → Decide(ADD / UPDATE / SUPERSEDE / NOOP) */
+    private PlannedDraft decideAction(MemoryExec exec, Draft d, MemoryTime.Frame time, String body, ModelTarget target) {
+        // 一次性情景事件默认追加，不主动相互取代
+        if ("episode".equals(d.scope()) || "checkpoint".equals(d.scope())) {
+            return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+        }
+        boolean isProfile = MemoryVocabulary.PROFILE_SCOPES.contains(d.scope())
+                && !exec.narrative() && exec.identityOrInferred() != MemoryIdentity.PROJECT_PREF;
+        if (isProfile && !props.isPersonalMode()) {
+            return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+        }
+        List<MemoryItemStore.ItemRow> candidates = new ArrayList<>();
+        java.util.Map<Long, Double> cosines = new java.util.HashMap<>();
+        try {
+            if (itemVectors != null && embeddingClient != null && embeddingClient.configured()) {
+                var vec = embeddingClient.embed(body).orElse(null);
+                if (vec != null) {
+                    for (var scored : itemVectors.nearestScored(exec, null, embeddingClient.model(), vec, 8, null, null, null)) {
+                        if (compatibleForReconcile(exec, isProfile, d.scope(), scored.item())) {
+                            candidates.add(scored.item());
+                            cosines.put(scored.item().id(), scored.cosine());
+                        }
+                    }
+                }
+            }
+            for (var kw : items.keywordCandidates(exec, null, body, 8, null, null, null)) {
+                if (compatibleForReconcile(exec, isProfile, d.scope(), kw)
+                        && candidates.stream().noneMatch(c -> c.id() == kw.id())) {
+                    candidates.add(kw);
+                }
+            }
+            if (d.title() != null && !d.title().isBlank()) {
+                for (var kw : items.keywordCandidates(exec, null, d.title(), 6, null, null, null)) {
+                    if (compatibleForReconcile(exec, isProfile, d.scope(), kw)
+                            && candidates.stream().noneMatch(c -> c.id() == kw.id())) {
+                        candidates.add(kw);
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            log.debug("记忆语义查重候选获取失败，回退 ADD：{}", e.getMessage());
+            return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+        }
+        if (candidates.isEmpty()) {
+            return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+        }
+        // 零成本快速去重：精确正文匹配或高余弦 >= 0.92 直接 NOOP 归并证据
+        for (var c : candidates) {
+            double cos = cosines.getOrDefault(c.id(), 0d);
+            if (body.trim().equals(c.body() == null ? "" : c.body().trim()) || cos >= 0.92d) {
+                return new PlannedDraft(d, time, body, Action.NOOP, c.id(), c.version(), null);
+            }
+        }
+        // 筛选存在潜在更新/冲突的 Top-4 候选送轻量 LLM 裁决
+        List<MemoryItemStore.ItemRow> review = candidates.stream()
+                .filter(c -> cosines.getOrDefault(c.id(), 0d) >= 0.62d
+                        || (d.title() != null && !d.title().isBlank() && d.title().equals(c.title()))
+                        || (cosines.isEmpty() && shareMeaningfulOverlap(d.title(), body, c)))
+                .limit(4)
+                .toList();
+        if (review.isEmpty()) {
+            return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+        }
+        return reconcileWithLlm(d, time, body, review, target);
+    }
+
+    private static boolean compatibleForReconcile(MemoryExec exec, boolean isProfile, String draftScope,
+                                                  MemoryItemStore.ItemRow item) {
+        if (!"active".equals(item.status()) || item.supersededBy() != null) return false;
+        if ("KNOWLEDGE".equals(item.owner())) return false;
+        if (isProfile) {
+            return MemoryVocabulary.OWNER_USER.equals(item.owner())
+                    && MemoryVocabulary.PROFILE_SCOPES.contains(item.scope());
+        }
+        if (MemoryVocabulary.OWNER_USER.equals(item.owner())) return false;
+        if (exec.projectId() != null && !exec.projectId().isBlank()) {
+            return exec.projectId().equals(item.projectId());
+        }
+        return (item.projectId() == null || item.projectId().isBlank())
+                && !"episode".equals(item.scope()) && !"checkpoint".equals(item.scope());
+    }
+
+    private static boolean shareMeaningfulOverlap(String title, String body, MemoryItemStore.ItemRow item) {
+        if (title != null && !title.isBlank() && item.title() != null && !item.title().isBlank()
+                && (item.title().contains(title) || title.contains(item.title()))) {
+            return true;
+        }
+        var qTerms = cc.ginpika.rukksh.ai.core.util.QueryTerms.ftsTrigramTerms(body, 12);
+        String hay = ((item.title() == null ? "" : item.title()) + " " + (item.body() == null ? "" : item.body()))
+                .toLowerCase(java.util.Locale.ROOT);
+        int hits = 0;
+        for (String t : qTerms) {
+            if (hay.contains(t)) {
+                hits++;
+                if (hits >= 2) return true;
+            }
+        }
+        return false;
+    }
+
+    private PlannedDraft reconcileWithLlm(Draft d, MemoryTime.Frame time, String body,
+                                          List<MemoryItemStore.ItemRow> review, ModelTarget target) {
+        try {
+            StringBuilder user = new StringBuilder();
+            user.append("【新记忆】scope=").append(d.scope());
+            if (d.title() != null) user.append(" title=").append(d.title());
+            user.append("\nbody=").append(body).append("\n\n【已有活跃记忆】\n");
+            java.util.Map<Long, MemoryItemStore.ItemRow> byId = new java.util.HashMap<>();
+            for (var c : review) {
+                byId.put(c.id(), c);
+                user.append("- id=").append(c.id()).append(" scope=").append(c.scope());
+                if (c.title() != null) user.append(" title=").append(c.title());
+                user.append(" body=").append(c.body()).append('\n');
+            }
+            String resp = chat.chat(target, List.of(
+                    new ChatMessage("system", CONSOLIDATE_SYSTEM),
+                    new ChatMessage("user", user.toString())), CONSOLIDATE_SOURCE).content();
+            if (resp == null || resp.isBlank()) {
+                return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+            }
+            String trimmed = resp.replace("```json", "").replace("```", "").trim();
+            int s = trimmed.indexOf('{'), e = trimmed.lastIndexOf('}');
+            if (s < 0 || e <= s) {
+                return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+            }
+            JsonNode node = om.readTree(trimmed.substring(s, e + 1));
+            if (!node.isObject() || !node.has("action")) {
+                return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+            }
+            String act = node.path("action").asText("ADD").trim().toUpperCase(java.util.Locale.ROOT);
+            long tid = node.path("target_id").asLong(0L);
+            MemoryItemStore.ItemRow targetRow = tid > 0 ? byId.get(tid) : null;
+            if (targetRow == null) {
+                return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+            }
+            return switch (act) {
+                case "NOOP" -> new PlannedDraft(d, time, body, Action.NOOP, targetRow.id(), targetRow.version(), null);
+                case "SUPERSEDE" -> new PlannedDraft(d, time, body, Action.SUPERSEDE, targetRow.id(), targetRow.version(), null);
+                case "UPDATE" -> {
+                    String merged = node.path("merged_body").asText("").trim();
+                    yield merged.isEmpty()
+                            ? new PlannedDraft(d, time, body, Action.SUPERSEDE, targetRow.id(), targetRow.version(), null)
+                            : new PlannedDraft(d, time, body, Action.UPDATE, targetRow.id(), targetRow.version(), truncate(merged));
+                }
+                default -> new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+            };
+        } catch (Exception e) {
+            log.debug("记忆语义冲突裁决回退 ADD：{}", e.getMessage());
+            return new PlannedDraft(d, time, body, Action.ADD, null, null, null);
+        }
+    }
+
+    private boolean persist(MemoryExec exec, List<PlannedDraft> planned, boolean explicit, String refs) {
+        if (planned.isEmpty()) {
             return true;
         }
         String source = explicit ? MemoryItemStore.SOURCE_EXPLICIT : MemoryItemStore.SOURCE_AUTO;
-        for (Draft d : drafts) {
-            MemoryTime.Frame time = MemoryTime.extract(d.temporal(), refs, d.body(), d.scope());
-            if("state".equals(time.kind()) && time.end()==null && d.validUntil()!=null) {
-                time=new MemoryTime.Frame(time.kind(),time.start(),d.validUntil(),time.precision(),time.partOfDay(),
-                        time.zone(),time.anchorAt(),time.sourceRef(),time.expression(),time.attribution());
+        for (PlannedDraft p : planned) {
+            Draft d = p.draft();
+            MemoryTime.Frame time = p.time();
+            String body = p.body();
+            if (p.action() == Action.NOOP && p.targetId() != null) {
+                items.attachEvidence(p.targetId(), refs);
+                items.attachTriples(p.targetId(), d.relations());
+                continue;
             }
-            String timedScope = "event".equals(time.kind()) ? "episode" : d.scope();
-            d = new Draft(timedScope, d.title(), MemoryTime.normalize(d.body(), time), d.confidence(),
-                    "event".equals(time.kind()) ? null : d.validUntil(), d.quote(), d.relations(), d.temporal());
-            if (distilling && !List.of("method", "open_issue").contains(d.scope())) { continue; }
-            if (d.confidence() < 0.6) { continue; }
+            if (p.action() == Action.UPDATE && p.targetId() != null && p.mergedBody() != null) {
+                long ver = p.targetVersion() == null ? 0L : p.targetVersion();
+                int updated = MemoryScopeCtx.run(MemoryExec.system(exec.userId()), () ->
+                        items.updateContentCas(p.targetId(), d.title(), p.mergedBody(), ver, source));
+                if (updated > 0) {
+                    items.attachEvidence(p.targetId(), refs);
+                    items.attachTriples(p.targetId(), d.relations());
+                    embeddings.complementAsync(p.targetId());
+                    continue;
+                }
+                // 乐观锁冲突则安全回退为新增/取代
+            }
             if (MemoryVocabulary.PROFILE_SCOPES.contains(d.scope())) {
-                /* 画像类：只提交候选（不直写正式画像）——用户明说的证据等级为 explicit */
                 if (exec.narrative() || exec.identityOrInferred() == MemoryIdentity.PROJECT_PREF) {
                     if (exec.projectId() != null) {
-                        MemoryItemStore.Ownership own = ownershipFor(exec, "project");
+                        MemoryItemStore.Ownership own = ownershipFor(exec, "project", props.isPersonalMode());
                         String fp = MemoryVocabulary.fingerprint(own.owner(), own.projectId(), own.agentId(),
-                                own.domain(), "project", d.body(), own.layer(), own.sessionId(), own.taskId());
+                                own.domain(), "project", body, own.layer(), own.sessionId(), own.taskId());
                         if (!revocations.blocked(fp) && items.findByFingerprint(fp).isEmpty()) {
-                            items.insert(own, new MemoryItemStore.Governance(exec.agentOrBuiltin(),
+                            long nid = insertTrustedIfPersonal(exec, own, new MemoryItemStore.Governance(exec.agentOrBuiltin(),
                                     exec.narrative() ? "fiction" : "project_pref", "inferred", "normal",
-                                    exec.identityOrInferred()), "project", d.title(), d.body(), d.confidence(),
+                                    exec.identityOrInferred()), "project", d.title(), body, d.confidence(),
                                     source, d.validUntil(), refs);
+                            items.setTemporal(nid, time);
+                            items.attachTriples(nid, d.relations());
+                            if (p.action() == Action.SUPERSEDE && p.targetId() != null) {
+                                items.supersede(p.targetId(), nid);
+                            }
+                            embeddings.complementAsync(nid);
                         }
                     }
                 } else {
                     String quoteRefs = MemoryEvidence.userQuote(refs, d.quote());
-                    profiles.submit(exec, d.scope(), d.title(), truncate(d.body()),
-                            MemoryEvidence.count(quoteRefs) > 0 ? "explicit" : "inferred",
-                            quoteRefs, d.validUntil());
+                    String level = MemoryEvidence.count(quoteRefs) > 0 || explicit ? "explicit" : "inferred";
+                    String effectiveRefs = MemoryEvidence.count(quoteRefs) > 0 ? quoteRefs : refs;
+                    if (props.isPersonalMode()) {
+                        // 若裁决器明确判 ADD 则不按同标题盲目覆盖；仅显式 SUPERSEDE 时才取代目标旧条目
+                        profiles.applyPersonal(exec, d.scope(), d.title(), body, level, effectiveRefs,
+                                d.validUntil(), d.relations(), p.action() == Action.SUPERSEDE ? p.targetId() : null,
+                                false);
+                    } else {
+                        profiles.submit(exec, d.scope(), d.title(), body,
+                                MemoryEvidence.count(quoteRefs) > 0 ? "explicit" : "inferred",
+                                quoteRefs, d.validUntil());
+                    }
                 }
                 continue;
             }
-            MemoryItemStore.Ownership own = ownershipFor(exec, d.scope());
-            String body = truncate(d.body());
-            /* memory-v6 §3.3/I3–I6：草稿归属不合法（如无项目的 L3、无绑定的 TASK）→ 跳过这条草稿，
-               不让模型输出把非法归属灌进库（写侧矩阵在 store 也会兜底拒绝） */
+            MemoryItemStore.Ownership own = ownershipFor(exec, d.scope(), props.isPersonalMode());
             String violation = MemoryPolicy.violation(own.owner(), own.domain(), own.layer(),
                     own.projectId(), own.agentId(), own.sessionId(), own.taskId());
             if (violation != null) {
@@ -256,16 +447,15 @@ public class MemoryExtractor {
             }
             String fp = MemoryVocabulary.fingerprint(own.owner(), own.projectId(), own.agentId(),
                     own.domain(), d.scope(), body, own.layer(), own.sessionId(), own.taskId());
-            var existing=items.findByFingerprint(fp);
-            if(existing.isPresent()) {
-                items.attachEvidence(existing.get().id(),refs);
+            var existing = items.findByFingerprint(fp);
+            if (existing.isPresent()) {
+                items.attachEvidence(existing.get().id(), refs);
+                items.attachTriples(existing.get().id(), d.relations());
                 continue;
             }
             if (revocations.blocked(fp)) {
-                /* 幂等：同域同内容已存在，不重复建 */
                 continue;
             }
-            /* 来源类型由身份上下文派生（memory-v6 §3.4）：fiction → 只落项目域且永不入画像 */
             MemoryIdentity identity = exec.identityOrInferred();
             String sourceKind = switch (identity) {
                 case FICTION -> MemoryVocabulary.SRC_FICTION;
@@ -276,50 +466,84 @@ public class MemoryExtractor {
                     exec.agentId(), sourceKind,
                     explicit ? MemoryVocabulary.EVIDENCE_EXPLICIT : MemoryVocabulary.EVIDENCE_INFERRED,
                     MemoryVocabulary.RETENTION_NORMAL, identity);
-            long id = items.insert(own, gov, d.scope(), d.title(), body, d.confidence(),
+            long id = insertTrustedIfPersonal(exec, own, gov, d.scope(), d.title(), body, d.confidence(),
                     source, d.validUntil(), refs);
             items.setTemporal(id, time);
-            items.attachTriples(id,d.relations());
+            items.attachTriples(id, d.relations());
+            if (p.action() == Action.SUPERSEDE && p.targetId() != null && p.targetId() != id) {
+                items.supersede(p.targetId(), id);
+            }
             embeddings.complementAsync(id);
         }
-        log.debug("记忆提炼完成：agent={} 产出 {} 条（explicit={}）",
-                exec == null ? null : exec.agentId(), drafts.size(), explicit);
+        log.debug("记忆提炼完成：agent={} 处理 {} 条（explicit={} personalMode={}）",
+                exec == null ? null : exec.agentId(), planned.size(), explicit, props.isPersonalMode());
         return true;
     }
 
+    private long insertTrustedIfPersonal(MemoryExec exec, MemoryItemStore.Ownership own,
+                                         MemoryItemStore.Governance gov, String scope, String title, String body,
+                                         double confidence, String source, Long validUntil, String refs) {
+        if (props.isPersonalMode() && "L1".equals(own.layer())) {
+            // Memory v7：诚实保留 Agent 作用域与 turnId，不再假冒 MemoryExec.system() 污染审计与回退
+            return items.insertPersonal(own, gov, scope, title, body, confidence, source, validUntil, refs);
+        }
+        return items.insert(own, gov, scope, title, body, confidence, source, validUntil, refs);
+    }
+
     /**
-     * 由执行作用域 + scope 派生归属（memory-v5 §4.4）：有项目 → PROJECT×PROJECT；否则 → AGENT×AGENT。
-     * 事实/进度先留任务 L3；方法/未解决事项留 Agent 私有 L2，有项目时绑定该项目。
+     * 由执行作用域 + scope 派生归属（默认面向个人模式）：
+     * <ul>
+     *   <li>面向个人模式（{@code personalMode=true}）：项目下的 {@code project/fact/decision} 归入跨会话共享的
+     *       {@code PROJECT×L1}，无项目时归入跨会话可见的 {@code AGENT×L2}，彻底解决跨会话失忆；
+     *       仅 {@code checkpoint} 留在会话级 {@code L3}；</li>
+     *   <li>严格治理模式（{@code personalMode=false}）：保留旧版事实/决策留 L3 待人工确认的语义。</li>
+     * </ul>
      */
     static MemoryItemStore.Ownership ownershipFor(MemoryExec exec, String scope) {
+        return ownershipFor(exec, scope, true);
+    }
+
+    static MemoryItemStore.Ownership ownershipFor(MemoryExec exec, String scope, boolean personalMode) {
         String project = exec.projectId();
-        boolean temporary = List.of("project", "fact", "decision", "episode", "checkpoint").contains(scope);
-        String layer = temporary ? "L3" : "L2";
-        if (project != null && !project.isBlank()) {
-            return new MemoryItemStore.Ownership(exec.userId(), "PROJECT", "PROJECT", layer,
-                    project, exec.sessionId(), exec.taskId(), exec.agentOrBuiltin());
+        boolean hasProject = project != null && !project.isBlank();
+        if (!personalMode) {
+            boolean temporary = List.of("project", "fact", "decision", "episode", "checkpoint").contains(scope);
+            String layer = temporary ? "L3" : "L2";
+            if (hasProject) {
+                return new MemoryItemStore.Ownership(exec.userId(), "PROJECT", "PROJECT", layer,
+                        project, exec.sessionId(), exec.taskId(), exec.agentOrBuiltin());
+            }
+            return new MemoryItemStore.Ownership(exec.userId(), temporary ? "TASK" : "AGENT",
+                    temporary ? "TASK_EPISODIC" : "AGENT", layer, null,
+                    exec.sessionId(), exec.taskId(), exec.agentOrBuiltin());
         }
-        return new MemoryItemStore.Ownership(exec.userId(), temporary ? "TASK" : "AGENT",
-                temporary ? "TASK_EPISODIC" : "AGENT", layer, null,
-                exec.sessionId(), exec.taskId(), exec.agentOrBuiltin());
+        // 面向个人模式：只有 checkpoint 绑单会话 L3，其余事实/决策/项目/情景/方法全部跨会话持久可用
+        if ("checkpoint".equals(scope)) {
+            if (hasProject) {
+                return new MemoryItemStore.Ownership(exec.userId(), "PROJECT", "PROJECT", "L3",
+                        project, exec.sessionId(), exec.taskId(), exec.agentOrBuiltin());
+            }
+            return new MemoryItemStore.Ownership(exec.userId(), "TASK", "TASK_EPISODIC", "L3",
+                    null, exec.sessionId(), exec.taskId(), exec.agentOrBuiltin());
+        }
+        if (hasProject) {
+            boolean sharedProjectFact = List.of("project", "fact", "decision").contains(scope);
+            if (sharedProjectFact) {
+                return new MemoryItemStore.Ownership(exec.userId(), "PROJECT", "PROJECT", "L1",
+                        project, null, null, null);
+            }
+            return new MemoryItemStore.Ownership(exec.userId(), "PROJECT", "PROJECT", "L2",
+                    project, null, null, exec.agentOrBuiltin());
+        }
+        return new MemoryItemStore.Ownership(exec.userId(), "AGENT", "AGENT", "L2",
+                null, null, null, exec.agentOrBuiltin());
     }
 
     private String truncate(String body) {
-        return body;
-    }
-
-    private List<ChatMessage> buildMessages(String userText, String assistantText, boolean explicit) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("【用户】").append(userText).append('\n');
-        if (assistantText != null && !assistantText.isBlank()) {
-            String a = assistantText.strip();
-            sb.append("【助手】").append(a.length() > ASSISTANT_CLIP
-                    ? a.substring(0, ASSISTANT_CLIP) + "…" : a);
-        }
-        if (explicit) {
-            sb.append("\n（注意：用户在本次对话中明确要求记住，请务必产出对应条目。）");
-        }
-        return List.of(new ChatMessage("system", SYSTEM), new ChatMessage("user", sb.toString()));
+        if (body == null) return "";
+        int max = props.getBodyMaxChars();
+        if (max <= 0 || body.length() <= max) return body;
+        return body.substring(0, max) + "…";
     }
 
     /** 提炼用模型：配置了 extract-model 且就绪就用它，否则沿用聊天默认模型 */

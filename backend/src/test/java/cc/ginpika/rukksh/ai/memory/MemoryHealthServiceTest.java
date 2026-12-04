@@ -4,53 +4,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cc.ginpika.rukksh.TestSqliteDb;
 import cc.ginpika.rukksh.ai.memory.store.MemoryCandidateStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryWorkStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 /**
  * 记忆体检的回归（memory-v6 §15.4 · T30）：三病指标真的能从数据里读出来。
  */
 class MemoryHealthServiceTest {
 
-    private static final String DDL = """
-            CREATE TABLE graph_claim(
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              agent_id TEXT, scope TEXT NOT NULL, title TEXT, body TEXT NOT NULL,
-              confidence REAL NOT NULL DEFAULT 0.5, source TEXT NOT NULL DEFAULT 'auto',
-              pinned INTEGER NOT NULL DEFAULT 0, valid_from INTEGER NOT NULL,
-              valid_until INTEGER, superseded_by INTEGER, source_refs TEXT,
-              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-              user_id TEXT, owner TEXT, domain TEXT, layer TEXT, project_id TEXT, session_id TEXT,
-              task_id INTEGER, producer_agent TEXT, source_kind TEXT, evidence_level TEXT,
-              status TEXT, retention TEXT, version INTEGER, fingerprint TEXT,
-              valid_at INTEGER, invalid_at INTEGER, learned_at INTEGER, expired_at INTEGER,
-              identity TEXT, promoted_from INTEGER, expires_soft INTEGER)
-            CREATE TABLE memory_candidate(valid_until INTEGER,
-              id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT NOT NULL, user_id TEXT,
-              owner TEXT NOT NULL DEFAULT 'USER', scope TEXT NOT NULL, title TEXT, body TEXT NOT NULL,
-              source_kind TEXT NOT NULL DEFAULT 'inferred', evidence_level TEXT NOT NULL,
-              evidence_count INTEGER NOT NULL DEFAULT 1, evidence_refs TEXT,
-              status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL,
-              updated_at INTEGER NOT NULL)
-            CREATE TABLE memory_work(
-              id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, task_id INTEGER,
-              agent_id TEXT, project_id TEXT, kind TEXT NOT NULL, title TEXT, body TEXT NOT NULL,
-              ref_type TEXT, ref_id INTEGER, status TEXT NOT NULL DEFAULT 'open',
-              expires_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""";
-
     private record Fixture(MemoryItemStore items, MemoryCandidateStore candidates, MemoryWorkStore works, JdbcTemplate jdbc) {
     }
 
     private static Fixture fixture() {
-        SingleConnectionDataSource ds = new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
-        JdbcTemplate j = new JdbcTemplate(ds);
-        for (String stmt : DDL.split("\\n(?=CREATE )")) {
-            j.execute(stmt);
-        }
+        JdbcTemplate j = TestSqliteDb.jdbc();
         return new Fixture(new MemoryItemStore(j), new MemoryCandidateStore(j), new MemoryWorkStore(j), j);
     }
 

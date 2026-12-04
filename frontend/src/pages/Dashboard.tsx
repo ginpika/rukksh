@@ -11,7 +11,7 @@ const SHORTCUTS: { path: string; href?: string; label?: string; icon?: AppIconNa
   { path: '/knowledge', label: '知识库', icon: 'folder-open' },
   { path: '/todos', label: '项目与待办' },
   { path: '/coding', href: codingPickerHref, label: 'AI IDE' },
-  { path: '/collaboration' },
+  { path: '/groups', label: '群聊' },
   { path: '/economy' },
   { path: '/workspace' },
   { path: '/system' },

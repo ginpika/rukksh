@@ -35,10 +35,14 @@ public class MemoryMaintenanceService {
         cursor.set("reset:at",now);
         cursor.set("reset:chat",jdbc.queryForObject("SELECT COALESCE(max(id),0) FROM chat_message",Long.class));
         cursor.set("reset:task",jdbc.queryForObject("SELECT COALESCE(max(id),0) FROM task",Long.class));
-        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                new org.springframework.transaction.support.TransactionSynchronization() {
-                    @Override public void afterCommit() { MemoryStage.invalidateAll(); MemoryMetrics.reset(); }
-                });
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { MemoryMetrics.reset(); }
+                    });
+        } else {
+            MemoryMetrics.reset();
+        }
     }
 
     /** 一次清空的统计 */
@@ -83,6 +87,23 @@ public class MemoryMaintenanceService {
         this.handoffs = handoffs;
         this.works = works;
         this.revisions = revisions;
+    }
+
+    /** Memory v7 睡眠期定时整理：清理超过 7 天的旧快照 + 归档超过 90 天零访问的低显著性情景记忆 */
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 3_600_000L, initialDelay = 120_000L)
+    public void sleepConsolidation() {
+        try {
+            long now = System.currentTimeMillis();
+            int pruned = snapshots.pruneOlderThan(now - 7L * 86_400_000L);
+            int archived = items.archiveStaleEpisodes(now - 90L * 86_400_000L, 0.55d);
+            if (pruned > 0 || archived > 0) {
+                org.slf4j.LoggerFactory.getLogger(MemoryMaintenanceService.class)
+                        .info("记忆睡眠整理完成：prunedSnapshots={} archivedEpisodes={}", pruned, archived);
+            }
+        } catch (RuntimeException e) {
+            org.slf4j.LoggerFactory.getLogger(MemoryMaintenanceService.class)
+                    .debug("记忆睡眠整理跳过：{}", e.getMessage());
+        }
     }
 
     /** 清空记忆子系统全部落点（调用方须在事务内，保证整体成功或整体回滚） */

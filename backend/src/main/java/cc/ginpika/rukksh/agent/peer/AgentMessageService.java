@@ -43,6 +43,7 @@ public class AgentMessageService {
     private static final Logger log = LoggerFactory.getLogger(AgentMessageService.class);
     private static final String KIND = ExecStore.KIND_AGENT_MESSAGE;
     private static final int MAX_IN_FLIGHT = 8;
+    private static final int DEFAULT_MAX_ROUNDS = 12;
 
     private final AgentDirectory directory;
     private final AgentPromptService prompts;
@@ -57,6 +58,8 @@ public class AgentMessageService {
     private final ObjectMapper om;
     private final Semaphore capacity = new Semaphore(MAX_IN_FLIGHT);
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    private final Set<cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl> activeControls =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object acceptance = new Object();
 
     public AgentMessageService(AgentDirectory directory, AgentPromptService prompts, ToolRegistry tools,
@@ -195,23 +198,26 @@ public class AgentMessageService {
     }
 
     private void execute(AgentRunner.Request request, long id, AgentRow recipient, String sourceTurnId) {
+        var control = new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl();
+        activeControls.add(control);
         try {
             AgentRunner.Outcome outcome;
             try {
                 var scope = MemoryExec.background(MemorySurface.SUBAGENT, recipient.id(), null, null, id,
                         "task:" + id, MemoryIdentity.INFERRED);
                 outcome = AgentScope.run(recipient.id(),
-                        () -> MemoryScopeCtx.run(scope, () -> runner.run(request, id)));
+                        () -> MemoryScopeCtx.run(scope, () -> runner.run(request, id, control, DEFAULT_MAX_ROUNDS)));
             } catch (RuntimeException e) {
                 log.warn("Agent 消息 {} 执行失败：{}", id, e.getMessage());
                 String reason = "接收 Agent 执行失败。";
-                execs.finishExec(id, TaskStore.ST_FAILED, null, null, null, reason);
+                execs.failExec(id, reason);
                 outcome = new AgentRunner.Outcome(id, TaskStore.ST_FAILED, null, reason);
             }
             delivery.deliver(request.sessionId(), recipient.id(), recipient.name(), outcome, sourceTurnId);
         } catch (RuntimeException e) {
             log.warn("Agent 消息 {} 收尾或投递失败：{}", id, e.getMessage());
         } finally {
+            activeControls.remove(control);
             capacity.release();
         }
     }
@@ -256,6 +262,7 @@ public class AgentMessageService {
 
     @PreDestroy
     void shutdown() {
+        activeControls.forEach(cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl::cancel);
         synchronized (acceptance) {
             workers.shutdown();
         }

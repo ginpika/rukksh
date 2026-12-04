@@ -95,33 +95,53 @@ public class ContextBuilder {
     private ContextPlan planScoped(ContextRequest req, int window, int outputReserve, long currentUserId,
                                    Set<Long> visibleHistory, ContextPlan.Stage stage, List<ContextFragment> extras,
                                    ContextPlan.Window bounds) {
-        List<ContextFragment> fragments = new ArrayList<>();
-        fragments.add(ContextFragment.system(ContextFragment.Layer.INSTRUCTION, "system_base",
+        List<ContextFragment> staticFragments = new ArrayList<>();
+        List<ContextFragment> historyFragments = new ArrayList<>();
+        List<ContextFragment> tailFragments = new ArrayList<>();
+        staticFragments.add(ContextFragment.system(ContextFragment.Layer.INSTRUCTION, "system_base",
                 ContextFragment.Trust.INSTRUCTION, Objects.toString(req.systemBase(), "")));
+        if (extras != null) {
+            // 静态任务段角色与约束紧跟 system_base；非 system 片段进入尾部提醒
+            for (ContextFragment extra : extras) {
+                if (isSystemFragment(extra)) {
+                    staticFragments.add(extra);
+                } else {
+                    tailFragments.add(extra);
+                }
+            }
+        }
         ContextFragment current = null;
         var userRef = new ContextFragment.Ref("user", "message:" + currentUserId);
         MemoryLiveContext.takeCaptured();
+        long minHistoryId = stage != null ? Math.max(0L, stage.cutoff()) : 0L;
         try {
             for (ContextProvider provider : providers) {
-                var contributed = provider.fragments(req);
+                var contributed = minHistoryId > 0
+                        ? provider.fragmentsAfter(req, minHistoryId)
+                        : provider.fragments(req);
                 var snapshot = MemoryLiveContext.takeCaptured();
                 if (snapshot != null) {
                     contributed.stream().flatMap(fragment -> fragment.messages().stream())
-                            .filter(message -> "system".equals(message.path("role").asText()))
                             .findFirst().ifPresent(message -> ((ObjectNode) message)
                                     .set("_rukksh_memory", om.valueToTree(snapshot)));
                 }
                 for (ContextFragment fragment : contributed) {
-                    if (fragment.source().startsWith("history/") && (fragment.refs().isEmpty()
-                            || !fragment.refs().stream().map(ContextFragment.Ref::messageId)
-                                    .allMatch(id -> id != null && visibleHistory.contains(id)))) {
-                        continue;
-                    }
-                    if (currentUserId > 0 && fragment.refs().contains(userRef)) {
-                        current = new ContextFragment(ContextFragment.Layer.TASK, fragment.source(),
-                                fragment.trust(), fragment.refs(), fragment.messages());
+                    if (fragment.source().startsWith("history/")) {
+                        if (fragment.refs().isEmpty()
+                                || !fragment.refs().stream().map(ContextFragment.Ref::messageId)
+                                        .allMatch(id -> id != null && visibleHistory.contains(id))) {
+                            continue;
+                        }
+                        if (currentUserId > 0 && fragment.refs().contains(userRef)) {
+                            current = new ContextFragment(ContextFragment.Layer.TASK, fragment.source(),
+                                    fragment.trust(), fragment.refs(), fragment.messages());
+                        } else {
+                            historyFragments.add(fragment);
+                        }
+                    } else if (isSystemFragment(fragment) && !provider.dynamicTail()) {
+                        staticFragments.add(fragment);
                     } else {
-                        fragments.add(fragment);
+                        tailFragments.add(fragment);
                     }
                 }
             }
@@ -131,13 +151,15 @@ public class ContextBuilder {
         if (currentUserId > 0 && current == null) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "本轮用户消息已不在会话中");
         }
-        if (extras != null) {
-            // R1：任务段的角色与约束先于续接摘录，均属必带片段，随任务段退出默认回放。
-            fragments.addAll(extras);
-        }
+        List<ContextFragment> fragments = new ArrayList<>(
+                staticFragments.size() + historyFragments.size() + tailFragments.size() + 2);
+        // Prefix-Stable 顺序：[1] 静态 system → [2] 结构化压缩交接（同 Epoch 内恒定）→ [3] 历史对话（只追加，吃满前缀缓存）→ [4] 本轮动态提醒 → [5] 当前输入
+        fragments.addAll(staticFragments);
         if (stage != null) {
             fragments.add(stage.continuation());
         }
+        fragments.addAll(historyFragments);
+        fragments.addAll(tailFragments);
         if (current != null) {
             fragments.add(current);
         }
@@ -149,7 +171,12 @@ public class ContextBuilder {
         return new ContextPlan(body, fragments, scope, bounds, window, outputReserve, stage);
     }
 
-    private ObjectNode buildScoped(ContextRequest req,List<ContextProvider> extra) {
+    private static boolean isSystemFragment(ContextFragment fragment) {
+        return !fragment.messages().isEmpty()
+                && "system".equals(fragment.messages().getFirst().path("role").asText());
+    }
+
+    private ObjectNode buildScoped(ContextRequest req, List<ContextProvider> extra) {
         cc.ginpika.rukksh.ai.memory.MemoryLiveContext.takeCaptured();
         ObjectNode body = om.createObjectNode();
         body.put("model", req.model());
@@ -158,24 +185,53 @@ public class ContextBuilder {
         List<ContextProvider> all = new ArrayList<>(providers);
         all.addAll(extra);
 
-        StringBuilder system = new StringBuilder(req.systemBase() == null ? "" : req.systemBase());
+        StringBuilder staticSystem = new StringBuilder(req.systemBase() == null ? "" : req.systemBase());
+        StringBuilder dynamicReminders = new StringBuilder();
         for (ContextProvider p : all) {
             String suffix = p.systemSuffix(req);
-            if (suffix != null && !suffix.isBlank()) {
-                system.append(SYSTEM_SEPARATOR).append(suffix);
+            if (suffix == null || suffix.isBlank()) {
+                continue;
+            }
+            if (p.dynamicTail()) {
+                if (!dynamicReminders.isEmpty()) {
+                    dynamicReminders.append(SYSTEM_SEPARATOR);
+                }
+                dynamicReminders.append(suffix);
+            } else {
+                if (!staticSystem.isEmpty()) {
+                    staticSystem.append(SYSTEM_SEPARATOR);
+                }
+                staticSystem.append(suffix);
             }
         }
-        /* system 全空时不落这一条：潜意识里 role=user 的计划没有 system 基底，也不该凭空多出一条空 system */
-        if (!system.toString().isBlank()) {
-            ObjectNode message = msgs.addObject().put("role", "system").put("content", system.toString());
-            var snapshot = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.takeCaptured();
-            if (snapshot != null) { message.set("_rukksh_memory", om.valueToTree(snapshot)); }
+        var snapshot = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.takeCaptured();
+
+        /* system 全空时不落这一条：静态前缀绝不混入每轮变化的动态状态 */
+        if (!staticSystem.toString().isBlank()) {
+            msgs.addObject().put("role", "system").put("content", staticSystem.toString());
         }
 
+        List<JsonNode> historyMsgs = new ArrayList<>();
         for (ContextProvider p : all) {
-            for (JsonNode m : p.messages(req)) {
-                msgs.add(m);
+            historyMsgs.addAll(p.messages(req));
+        }
+
+        int insertReminderAt = historyMsgs.size();
+        if (insertReminderAt > 0 && "user".equals(historyMsgs.get(insertReminderAt - 1).path("role").asText())) {
+            insertReminderAt--;
+        }
+        for (int i = 0; i < insertReminderAt; i++) {
+            msgs.add(historyMsgs.get(i));
+        }
+        if (!dynamicReminders.toString().isBlank()) {
+            ObjectNode reminder = msgs.addObject().put("role", "user").put("content",
+                    "<context-reminder trust=\"data\">\n" + dynamicReminders + "\n</context-reminder>");
+            if (snapshot != null) {
+                reminder.set("_rukksh_memory", om.valueToTree(snapshot));
             }
+        }
+        for (int i = insertReminderAt; i < historyMsgs.size(); i++) {
+            msgs.add(historyMsgs.get(i));
         }
         if (req.toolSchemas() != null) {
             body.set("tools", req.toolSchemas());

@@ -1,6 +1,8 @@
 package cc.ginpika.rukksh.web.config;
 
+import cc.ginpika.rukksh.web.sso.MemoryAdminInterceptor;
 import cc.ginpika.rukksh.web.sso.SsoInterceptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
@@ -9,9 +11,11 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebConfig implements WebMvcConfigurer {
 
     private final SsoInterceptor ssoInterceptor;
+    private final MemoryAdminInterceptor memoryAdminInterceptor;
 
-    public WebConfig(SsoInterceptor ssoInterceptor) {
+    public WebConfig(SsoInterceptor ssoInterceptor, ObjectProvider<MemoryAdminInterceptor> memoryAdminInterceptor) {
         this.ssoInterceptor = ssoInterceptor;
+        this.memoryAdminInterceptor = memoryAdminInterceptor.getIfAvailable();
     }
 
     @Override
@@ -28,10 +32,15 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/auth/sso",
                         // 登出需在未登录（或 token 已过期）时也可调用
                         "/api/auth/logout",
-                        // Only a short-lived, single-use ticket from an authenticated REST request
-                        // can authorize this socket; its handshake also validates the exact Origin.
+                        // Only a short-lived, single-use ticket or pairing token authorizes these sockets.
                         "/ws/coding/terminals/**",
+                        "/ws/workspaces/terminals/**",
+                        "/ws/computer/chrome/**",
                         // Spring 错误页
                         "/error");
+        if (memoryAdminInterceptor != null) {
+            registry.addInterceptor(memoryAdminInterceptor)
+                    .addPathPatterns("/api/memory", "/api/memory/**");
+        }
     }
 }

@@ -41,7 +41,7 @@ public class SaveWorkProjectDocumentTool extends WorkProjectTool {
         props.putObject("expected_version").put("type", "integer").put("minimum", 0);
         props.putObject("retired").put("type", "boolean").put("description", "true 退役，false 恢复；历史仍可读");
         basis(props);
-        schema.putArray("required").add("project_id").add("key").add("expected_version").add("basis");
+        schema.putArray("required").add("project_id").add("key").add("expected_version");
         return schema;
     }
 }

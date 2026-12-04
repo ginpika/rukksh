@@ -19,6 +19,8 @@ import org.springframework.stereotype.Service;
 public class ChatTurnCompletion {
     @org.springframework.beans.factory.annotation.Autowired
     private cc.ginpika.rukksh.agent.chat.store.ChatMessageStore messages;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChatScenes scenes;
     private final HubSessionStore sessions;
     private final ProjectStore projects;
     private final MemoryIngest memoryIngest;
@@ -65,10 +67,13 @@ public class ChatTurnCompletion {
     }
 
     private void captureMemory(HubRow row, MemoryExec scope, long userMsgId, String input, String answer) {
-        // 工具可能在本轮中切换项目：提炼按最新绑定归属，当前轮的读侧快照保持不变。
+        // 工具可能在本轮中切换项目：提炼按最新绑定归属，且读写同源检查创作项目与角色扮演 Scene，杜绝虚构设定泄漏。
         HubRow latest = sessions.findById(row.id()).orElse(row);
+        boolean narrative = (latest.projectId() != null && projects.isNarrative(latest.projectId()))
+                || (scenes != null && scenes.isRoleplay(row.id()))
+                || scope.identityOrInferred() == MemoryIdentity.FICTION;
         MemoryExec writeScope = MemoryExec.chat(scope.agentId(), latest.projectId(), row.id(), scope.taskId(),
-                scope.turnId(), MemoryIdentity.ofNarrative(projects.isNarrative(latest.projectId())));
+                scope.turnId(), MemoryIdentity.ofNarrative(narrative));
         memoryIngest.tap(row.id(), writeScope, input, answer,
                 MemoryEvidence.ref("chat_message", userMsgId, input,
                         messages == null ? 0L : messages.observedAt(row.id(), userMsgId)));

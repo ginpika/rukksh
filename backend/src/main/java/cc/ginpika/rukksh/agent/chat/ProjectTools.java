@@ -1,20 +1,10 @@
 package cc.ginpika.rukksh.agent.chat;
 
-import cc.ginpika.rukksh.shared.error.DomainException;
-
 import cc.ginpika.rukksh.agent.member.AgentDirectory;
-import cc.ginpika.rukksh.agent.roundtable.CollaborationPlan;
-import cc.ginpika.rukksh.agent.roundtable.CollaborationService;
-import cc.ginpika.rukksh.agent.roundtable.store.CollaborationStore;
-import cc.ginpika.rukksh.agent.roundtable.CollaborationTaskLifecycle;
-import cc.ginpika.rukksh.agent.roundtable.CollaborationWorkspaceBinding;
-import cc.ginpika.rukksh.agent.roundtable.store.RoundtableSessionStore;
-import cc.ginpika.rukksh.agent.roundtable.store.RoundtableTodoStore;
 import cc.ginpika.rukksh.ai.core.UserScope;
 import cc.ginpika.rukksh.ai.core.tool.work.BindWorkProjectWorkspaceTool;
 import cc.ginpika.rukksh.ai.core.tool.work.CreateWorkProjectTool;
 import cc.ginpika.rukksh.ai.core.tool.work.ListWorkProjectsTool;
-import cc.ginpika.rukksh.ai.core.tool.work.ManageWorkCollaborationTool;
 import cc.ginpika.rukksh.ai.core.tool.work.ReadWorkProjectTool;
 import cc.ginpika.rukksh.ai.core.tool.work.SaveWorkProjectDocumentTool;
 import cc.ginpika.rukksh.ai.core.tool.work.SetWorkProjectMembersTool;
@@ -23,6 +13,8 @@ import cc.ginpika.rukksh.coding.dto.CodingDtos.OpenProject;
 import cc.ginpika.rukksh.project.ProjectKnowledgeStore;
 import cc.ginpika.rukksh.project.ProjectStore;
 import cc.ginpika.rukksh.project.ProjectStore.ProjectRow;
+import cc.ginpika.rukksh.project.ProjectWorkspaceService;
+import cc.ginpika.rukksh.shared.error.DomainException;
 import cc.ginpika.rukksh.todo.TodoService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,7 +23,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 /** Project catalog and shared project data exposed to authenticated user conversations. */
@@ -39,41 +30,26 @@ import org.springframework.stereotype.Service;
 public class ProjectTools {
     private static final Set<String> NAMES = Set.of(ListWorkProjectsTool.NAME, ReadWorkProjectTool.NAME,
             CreateWorkProjectTool.NAME, UpdateWorkProjectTool.NAME, SaveWorkProjectDocumentTool.NAME,
-            SetWorkProjectMembersTool.NAME, ManageWorkCollaborationTool.NAME, BindWorkProjectWorkspaceTool.NAME);
+            SetWorkProjectMembersTool.NAME, BindWorkProjectWorkspaceTool.NAME);
     private static final Set<String> STATUSES = Set.of("active", "paused", "archived");
 
     private final ObjectMapper json;
     private final ProjectStore projects;
     private final ProjectWorkflowService workflows;
     private final ProjectKnowledgeStore knowledge;
-    private final CollaborationWorkspaceBinding workspaces;
+    private final ProjectWorkspaceService workspaces;
     private final TodoService personalTodos;
-    private final CollaborationService collaboration;
-    private final CollaborationTaskLifecycle taskLifecycle;
-    private final CollaborationStore collaborationData;
-    private final RoundtableSessionStore sessions;
-    private final RoundtableTodoStore board;
-    private final CollaborationPlan plans;
     private final AgentDirectory agents;
 
     public ProjectTools(ObjectMapper json, ProjectStore projects, ProjectWorkflowService workflows,
-                        ProjectKnowledgeStore knowledge, CollaborationWorkspaceBinding workspaces, TodoService personalTodos,
-                        @Lazy CollaborationService collaboration, @Lazy CollaborationTaskLifecycle taskLifecycle,
-                        CollaborationStore collaborationData,
-                        RoundtableSessionStore sessions, RoundtableTodoStore board, CollaborationPlan plans,
-                        AgentDirectory agents) {
+                        ProjectKnowledgeStore knowledge, ProjectWorkspaceService workspaces,
+                        TodoService personalTodos, AgentDirectory agents) {
         this.json = json;
         this.projects = projects;
         this.workflows = workflows;
         this.knowledge = knowledge;
         this.workspaces = workspaces;
         this.personalTodos = personalTodos;
-        this.collaboration = collaboration;
-        this.taskLifecycle = taskLifecycle;
-        this.collaborationData = collaborationData;
-        this.sessions = sessions;
-        this.board = board;
-        this.plans = plans;
         this.agents = agents;
     }
 
@@ -97,7 +73,6 @@ public class ProjectTools {
                 case UpdateWorkProjectTool.NAME -> update(project, args);
                 case SaveWorkProjectDocumentTool.NAME -> saveDocument(user, project.id(), args);
                 case SetWorkProjectMembersTool.NAME -> setMembers(project.id(), args);
-                case ManageWorkCollaborationTool.NAME -> manageCollaboration(project.id(), args);
                 case BindWorkProjectWorkspaceTool.NAME -> bindWorkspace(project.id(), args);
                 default -> throw new IllegalArgumentException("未知的项目工具");
             };
@@ -125,7 +100,7 @@ public class ProjectTools {
         return switch (action == null ? "detail" : action) {
             case "detail" -> detail(user, project);
             case "workspaces" -> {
-                var list = collaboration.workspaces();
+                var list = workspaces.workspaces();
                 int start = Math.min(offset, list.size());
                 int end = start + Math.min(limit, list.size() - start);
                 var items = list.subList(start, end).stream().map(workspace -> json.createObjectNode()
@@ -133,14 +108,6 @@ public class ProjectTools {
                         .put("enabled", workspace.enabled())).toList();
                 yield countedPage(items, list.size(), offset, limit);
             }
-            case "tasks" -> page(sessions.projectTasks(id, offset, limit + 1), offset, limit);
-            case "board" -> readBoard(id, args, offset, limit);
-            case "board_item" -> {
-                var session = projectSession(id, required(args, "session_id", 200));
-                yield board.todo(required(args, "todo_id", 200)).filter(item -> session.id().equals(item.sessionId()))
-                        .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "任务板条目不存在"));
-            }
-            case "issue" -> projectIssue(id, required(args, "issue_id", 200));
             case "progress" -> {
                 var progress = knowledge.progress(id, offset, limit);
                 ObjectNode result = json.valueToTree(progress);
@@ -161,7 +128,7 @@ public class ProjectTools {
     private ObjectNode detail(String user, ProjectRow project) {
         var result = projectJson(project);
         var members = result.putArray("members");
-        for (String id : collaborationData.projectMembers(project.id())) {
+        for (String id : projects.members(project.id())) {
             members.addObject().put("id", id).put("name", agents.nameOf(id));
         }
         personalTodos.projectSummaries(user).stream().filter(summary -> project.id().equals(summary.id())).findFirst()
@@ -170,7 +137,7 @@ public class ProjectTools {
         return result;
     }
 
-    private ObjectNode workspaceJson(CollaborationWorkspaceBinding.Location workspace) {
+    private ObjectNode workspaceJson(ProjectWorkspaceService.Location workspace) {
         var binding = json.createObjectNode().put("projectId", workspace.projectId()).put("enabled", workspace.enabled());
         if (workspace.workspaceId() != null) {
             binding.put("repositoryId", workspace.repositoryId()).put("workspaceId", workspace.workspaceId())
@@ -183,39 +150,7 @@ public class ProjectTools {
         String directory = text(args, "directory", 4096);
         if (directory == null || directory.isBlank()) throw new IllegalArgumentException("请提供现有目录 directory");
         var request = new OpenProject(required(args, "workspace_id", 200), directory, null, false, null);
-        return workspaceJson(collaboration.bindWorkspace(project, request));
-    }
-
-    private ObjectNode readBoard(String project, JsonNode args, int offset, int limit) {
-        var session = projectSession(project, required(args, "session_id", 200));
-        String id = session.id();
-        var result = json.createObjectNode().put("sessionId", id).put("title", session.title()).put("archived", sessions.archived(id));
-        plans.find(id).ifPresent(plan -> result.set("plan", json.valueToTree(plan)));
-        var items = page(board.page(id, offset, limit + 1), offset, limit);
-        for (JsonNode node : items.path("items")) {
-            ObjectNode item = (ObjectNode) node;
-            excerpt(item, "detail", 500);
-            excerpt(item, "result", 500);
-            excerpt(item, "blockReason", 500);
-        }
-        result.set("todos", items);
-        var issues = page(collaborationData.issuesForTask(id, offset, limit + 1), offset, limit);
-        for (JsonNode issue : issues.path("items")) excerpt((ObjectNode) issue, "conclusion", 500);
-        result.set("issues", issues);
-        return result;
-    }
-
-    private RoundtableSessionStore.SessionRow projectSession(String project, String sessionId) {
-        return sessions.findById(sessionId).filter(session -> project.equals(session.projectId()))
-                .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "协作会话不属于当前项目"));
-    }
-
-    private CollaborationStore.Issue projectIssue(String project, String id) {
-        var issue = collaborationData.issue(id)
-                .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "议题不存在"));
-        projectSession(project, issue.parentSessionId());
-        projectSession(project, issue.sessionId());
-        return issue;
+        return workspaceJson(workspaces.bind(project, request));
     }
 
     private ObjectNode readDocument(String project, JsonNode args) {
@@ -256,32 +191,15 @@ public class ProjectTools {
     }
 
     private ObjectNode setMembers(String project, JsonNode args) {
+        List<String> requested = memberIds(args);
+        for (String id : requested) {
+            if (agents.peer(id).isEmpty()) {
+                throw new IllegalArgumentException("成员不存在: " + id);
+            }
+        }
         ObjectNode result = json.createObjectNode().put("projectId", project);
-        result.set("memberIds", json.valueToTree(collaboration.members(project, memberIds(args))));
+        result.set("memberIds", json.valueToTree(projects.setMembers(project, requested)));
         return result;
-    }
-
-    private Object manageCollaboration(String project, JsonNode args) {
-        String action = required(args, "action", 32);
-        return switch (action) {
-            case "create_task" -> collaboration.task(project, required(args, "title", 160), memberIds(args),
-                    text(args, "coordinator_id", 200));
-            case "archive_task", "restore_task" -> {
-                var session = projectSession(project, required(args, "session_id", 200));
-                boolean archived = "archive_task".equals(action);
-                taskLifecycle.archive(session.id(), archived);
-                yield json.createObjectNode().put("sessionId", session.id()).put("archived", archived);
-            }
-            case "create_issue" -> {
-                var session = projectSession(project, required(args, "session_id", 200));
-                yield collaboration.createIssue(session.id(), required(args, "title", 160), memberIds(args));
-            }
-            case "resolve_issue" -> {
-                var issue = projectIssue(project, required(args, "issue_id", 200));
-                yield collaboration.resolve(issue.id(), required(args, "conclusion", 8000));
-            }
-            default -> throw new IllegalArgumentException("未知的项目协作 action");
-        };
     }
 
     private static List<String> memberIds(JsonNode args) {
@@ -334,11 +252,6 @@ public class ProjectTools {
         result.set("items", json.valueToTree(items));
         if (more) result.put("next_offset", offset + items.size());
         return result;
-    }
-
-    private static void excerpt(ObjectNode item, String field, int size) {
-        String value = item.path(field).textValue();
-        if (value != null && value.length() > size) item.put(field, value.substring(0, size) + "…");
     }
 
     private static int offset(JsonNode args) { return number(args, "offset", 0, 0, Integer.MAX_VALUE - 50); }

@@ -1,10 +1,8 @@
 package cc.ginpika.rukksh.coding;
 
 import cc.ginpika.rukksh.ai.core.BuiltinAgents;
-import cc.ginpika.rukksh.ai.core.UserScope;
 import cc.ginpika.rukksh.ai.core.tool.*;
 import cc.ginpika.rukksh.agent.member.*;
-import cc.ginpika.rukksh.agent.roundtable.RoundtableAgenda;
 import cc.ginpika.rukksh.coding.dto.CodingDtos.*;
 import cc.ginpika.rukksh.coding.config.CodingProps;
 import cc.ginpika.rukksh.coding.context.CodingContext;
@@ -15,9 +13,6 @@ import cc.ginpika.rukksh.coding.store.CodingStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import static org.junit.jupiter.api.Assertions.*;
@@ -93,12 +88,5 @@ class CodingAgentIntegrationTest {
                 "syntax accepts EXECUTE; CodingService verifies live project dispatch before granting it");
         assertNotNull(tool.validate(json.createObjectNode().put("action","start").put("repositoryId","p1").put("prompt","build").put("mode","ROOT")));
         assertNull(tool.validate(json.createObjectNode().put("action","resume").put("runId","r1")));
-    }
-
-    @Test void serialAgendaCapturesEachAuthenticatedActorAndRestoresCallerScope() throws Exception {
-        RoundtableAgenda agenda=new RoundtableAgenda();CountDownLatch done=new CountDownLatch(2);List<String> actors=new CopyOnWriteArrayList<>();
-        try(var actor=UserScope.bind("alice")){agenda.submit("same-session",()->{actors.add(UserScope.get());done.countDown();});}
-        try(var actor=UserScope.bind("bob")){agenda.submit("same-session",()->{actors.add(UserScope.get());done.countDown();});}
-        assertTrue(done.await(3,TimeUnit.SECONDS));assertEquals(List.of("alice","bob"),actors);assertNull(UserScope.get());
     }
 }

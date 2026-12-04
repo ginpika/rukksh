@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.ai.core.tool.thread;
 
 import cc.ginpika.rukksh.ai.core.tool.AiTool;
+import cc.ginpika.rukksh.ai.core.tool.ToolRisk;
 import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -33,6 +34,11 @@ public class OpenThreadTool implements AiTool {
     @Override
     public Set<ToolSurface> surfaces() {
         return Set.of(ToolSurface.THREAD);
+    }
+
+    @Override
+    public ToolRisk risk() {
+        return ToolRisk.WRITE;
     }
 
     @Override

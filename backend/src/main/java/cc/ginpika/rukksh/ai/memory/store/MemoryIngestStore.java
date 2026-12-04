@@ -15,6 +15,7 @@ public class MemoryIngestStore {
     private static final ObjectMapper JSON=new ObjectMapper();
     private static final int MATERIAL_CHARS=12000;
     private static final long LEASE_MS=600_000;
+    private static final int MAX_ATTEMPTS=5;
     private final JdbcTemplate jdbc;
     private final MemoryGraphStore graph;
     public MemoryIngestStore(JdbcTemplate jdbc,MemoryGraphStore graph) { this.jdbc=jdbc;this.graph=graph; }
@@ -59,7 +60,7 @@ public class MemoryIngestStore {
     public List<Job> claim(String group,int limit) {
         long now=System.currentTimeMillis(); String token=UUID.randomUUID().toString();
         var ids=jdbc.query("SELECT id FROM graph_ingest_job WHERE group_key=? AND ((state='pending' AND (attempts=0 OR next_at<=?)) OR (state='running' AND lease_until<=?)) ORDER BY created_at,id LIMIT ?",
-                (r,n)->r.getString(1),group,now,now,Math.max(1,Math.min(2,limit)));
+                (r,n)->r.getString(1),group,now,now,Math.max(1,Math.min(16,limit)));
         for(String id:ids) jdbc.update("UPDATE graph_ingest_job SET state='running',lease_token=?,lease_until=? WHERE id=? AND (state='pending' OR (state='running' AND lease_until<=?))",
                 token,now+LEASE_MS,id,now);
         return jdbc.query("SELECT j.id,j.group_key,j.exec_json,j.source_refs,j.explicit,j.attempts,e.payload FROM graph_ingest_job j JOIN graph_episode e ON e.id=j.episode_id WHERE j.lease_token=? AND j.state='running' ORDER BY j.created_at,j.id",
@@ -68,9 +69,11 @@ public class MemoryIngestStore {
 
     public void complete(List<Job> jobs,boolean ok,String error) {
         for(Job job:jobs) {
+            int nextAttempts = job.attempts() + 1;
+            String nextState = ok ? "done" : (nextAttempts >= MAX_ATTEMPTS ? "failed" : "pending");
             long delay=Math.min(3_600_000L,30_000L*(1L<<Math.min(7,job.attempts())));
             jdbc.update("UPDATE graph_ingest_job SET state=?,attempts=attempts+1,next_at=?,lease_until=NULL,lease_token=NULL,last_error=? WHERE id=? AND lease_token=? AND state='running'",
-                    ok?"done":"pending",System.currentTimeMillis()+delay,error,job.id(),job.token());
+                    nextState,System.currentTimeMillis()+delay,error,job.id(),job.token());
         }
     }
 

@@ -6,7 +6,6 @@ import cc.ginpika.rukksh.agent.context.ContextFragment.Layer;
 import cc.ginpika.rukksh.agent.context.ContextFragment.Ref;
 import cc.ginpika.rukksh.agent.context.ContextFragment.Trust;
 import cc.ginpika.rukksh.ai.core.tool.ToolOutput;
-import cc.ginpika.rukksh.ai.core.tool.chat.RequestTodoCompletionTool;
 import cc.ginpika.rukksh.ai.core.tool.subagent.DelegateSubagentTool;
 import cc.ginpika.rukksh.ai.core.tool.subagent.ReadSubagentRunTool;
 import cc.ginpika.rukksh.stats.TokenUsageService;
@@ -27,12 +26,11 @@ import java.util.function.BiFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Single-chat pilot selection. Canonical input remains available to steering and the transcript. */
+/** Single-chat unified prefix-stable context plan. Canonical input remains available to steering and the transcript. */
 public final class ContextPlan {
     private static final Logger log = LoggerFactory.getLogger(ContextPlan.class);
     public static final String CONTINUATION_SOURCE = "context_continuation";
-    public static final String CONTINUATION_TOOL = "save_context_continuation";
-    private static final String STRATEGY = "personal-chat-p1/v1";
+    private static final String STRATEGY = "personal-chat/v2";
     private static final String USER_HISTORY = "history/USER_INPUT";
     private static final String READBACK = "read_context_source";
     private static final int OMISSION_LIMIT = 64;
@@ -459,7 +457,7 @@ public final class ContextPlan {
         return dropped;
     }
 
-    /** R6：给退出默认回放的轮次与历史工具一个简短可定位索引（首批至多 8 条），不回放旧正文。 */
+    /** R6：给退出默认回放的轮次与历史工具一个简短可定位索引（首批至多 8 条），放在历史之后、当前输入之前，不破坏前缀缓存。 */
     private static void addEvidenceIndex(ObjectNode outbound, List<Draft> drafts, Set<String> refs,
                                          long available) {
         List<String> listed = refs.stream().filter(value -> value != null && !value.isBlank())
@@ -468,17 +466,25 @@ public final class ContextPlan {
             return;
         }
         JsonNode note = outbound.objectNode().put("role", "user").put("content",
-                "【历史证据索引】以下较早的过程材料已退出默认回放，可用 read_context_source 按引用分页读取："
-                        + String.join("、", listed));
+                "<context-reminder source=\"history_index\" trust=\"data\">\n"
+                        + "【历史证据索引】以下较早的过程材料已退出默认回放，可用 read_context_source 按引用分页读取：\n"
+                        + String.join("\n", listed) + "\n</context-reminder>");
         if (estimateNode(note) <= available) {
             Draft hint = new Draft(Layer.EVIDENCE, "history_index", Trust.DATA,
                     listed.stream().map(ref -> new Ref("source", ref)).toList(), List.of(note));
-            int insertion = 0;
-            while (insertion < drafts.size() && !drafts.get(insertion).layer.required()) {
-                insertion++;
-            }
-            drafts.add(insertion, hint);
+            drafts.add(tailInsertionIndex(drafts), hint);
         }
+    }
+
+    /** 插入在当前输入（最后一个非 system 必带 TASK）之前，确保历史前缀保持只追加，不击穿 KV 缓存。 */
+    private static int tailInsertionIndex(List<Draft> drafts) {
+        for (int i = drafts.size() - 1; i >= 0; i--) {
+            Draft d = drafts.get(i);
+            if (!d.isSystem() && d.layer == Layer.TASK) {
+                return i;
+            }
+        }
+        return drafts.size();
     }
 
     private List<Draft> epochCandidates(List<Draft> drafts) {
@@ -493,11 +499,19 @@ public final class ContextPlan {
     }
 
     private static long userHistoryTrigger(String source, Layer layer, List<Ref> refs) {
-        if (!USER_HISTORY.equals(source) || layer != Layer.WORK) {
+        if (source == null || !source.startsWith("history/")) {
             return 0;
         }
-        return refs.stream().filter(ref -> "user".equals(ref.kind())).map(Ref::messageId)
-                .filter(id -> id != null).findFirst().orElse(0L);
+        // 优先取用户触发消息 id（保持普通 Turn 边界语义）；无 user 引用的历史项（如 SUBAGENT_REPORT / scene_summary）
+        // 回退取 reply 消息 id，确保它们在 <= cutoff 时随压缩一起被淘汰，不再成为滞留幽灵！
+        Long userId = refs.stream().filter(ref -> "user".equals(ref.kind())).map(Ref::messageId)
+                .filter(id -> id != null && id > 0).findFirst().orElse(null);
+        if (userId != null) {
+            return userId;
+        }
+        return refs.stream().map(Ref::messageId)
+                .filter(id -> id != null && id > 0)
+                .mapToLong(Long::longValue).max().orElse(0L);
     }
 
     private void checkBudget(long estimated, long allowance) {
@@ -512,16 +526,13 @@ public final class ContextPlan {
     private static void addArchiveHints(ObjectNode outbound, List<Draft> drafts, Set<String> hints, long available) {
         List<String> recent = hints.stream().toList().reversed().stream().limit(ARCHIVE_HINTS).toList();
         JsonNode note = outbound.objectNode().put("role", "user").put("content",
-                "【本轮工具记录索引】以下较早的工具输出可用 read_context_source 按引用分页读取："
-                        + String.join("、", recent));
+                "<context-reminder source=\"live_archive_index\" trust=\"data\">\n"
+                        + "【本轮工具记录索引】以下较早的工具输出已归档，可用 read_context_source 按引用分页读取："
+                        + String.join("、", recent) + "\n</context-reminder>");
         if (estimateNode(note) <= available) {
             Draft hint = new Draft(Layer.EVIDENCE, "live_archive_index", Trust.DATA,
                     recent.stream().map(ref -> new Ref("artifact", ref)).toList(), List.of(note));
-            int insertion = 0;
-            while (insertion < drafts.size() && !drafts.get(insertion).layer.required()) {
-                insertion++;
-            }
-            drafts.add(insertion, hint);
+            drafts.add(tailInsertionIndex(drafts), hint);
         }
     }
 
@@ -558,12 +569,37 @@ public final class ContextPlan {
         }
         for (Draft draft : drafts) {
             if (!draft.omitted && !draft.isSystem() && !draft.messages.isEmpty()) {
+                // 合并尾部连续的非历史 <context-reminder> user 块，避免向 OpenAI/DeepSeek/Qwen 发送 6-9 条连续 user 消息
+                if (canMergeReminder(messages, draft)) {
+                    ObjectNode prev = (ObjectNode) messages.get(messages.size() - 1);
+                    String merged = prev.path("content").asText("") + "\n\n"
+                            + draft.messages.getFirst().path("content").asText("");
+                    prev.put("content", merged);
+                    selected.add(draft.entry(scope, messages.size() - 1, messages.size()));
+                    continue;
+                }
                 int from = messages.size();
                 draft.messages.forEach(message -> messages.add(wireMessage(message)));
                 selected.add(draft.entry(scope, from, messages.size()));
             }
         }
         return List.copyOf(selected);
+    }
+
+    private static boolean canMergeReminder(ArrayNode messages, Draft draft) {
+        if (messages.isEmpty() || draft.isHistory() || CONTINUATION_SOURCE.equals(draft.source)
+                || draft.messages.size() != 1) {
+            return false;
+        }
+        JsonNode curr = draft.messages.getFirst();
+        JsonNode prev = messages.get(messages.size() - 1);
+        if (!"user".equals(role(curr)) || !"user".equals(role(prev))
+                || !curr.path("content").isTextual() || !prev.path("content").isTextual()) {
+            return false;
+        }
+        String prevText = prev.path("content").asText("");
+        String currText = curr.path("content").asText("");
+        return prevText.startsWith("<context-reminder") && currText.startsWith("<context-reminder");
     }
 
     /** Count serialized field/structure overhead, all text, and bounded media estimates. */
@@ -779,8 +815,7 @@ public final class ContextPlan {
                     if (!exchange.complete()) {
                         removed.add("incomplete_tool_exchange");
                     } else if (exchange.names().values().stream().anyMatch(name -> READBACK.equals(name)
-                            || ReadSubagentRunTool.NAME.equals(name) || DelegateSubagentTool.NAME.equals(name)
-                            || CONTINUATION_TOOL.equals(name) || RequestTodoCompletionTool.NAME.equals(name))) {
+                            || ReadSubagentRunTool.NAME.equals(name) || DelegateSubagentTool.NAME.equals(name))) {
                         removed.add("source_readback_on_demand");
                     } else if (all) {
                         removed.add("historical_tool_exchange_over_budget");

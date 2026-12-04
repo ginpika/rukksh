@@ -64,11 +64,13 @@ class ChatUserInputTest {
                 mock(TurnStore.class), mock(SessionTodoService.class), context, dispatcher, mock(ChatTurnCompletion.class));
     }
     private void responses(ObjectNode... responses) {
-        when(client.chatRaw(any(), any(), any(), any())).thenAnswer(inv -> {
+        org.mockito.stubbing.Answer<OpenAiChatClient.RawResult> reply = inv -> {
             requests.add(((ObjectNode) inv.getArgument(1)).deepCopy());
             assertTrue(requests.size() <= responses.length, "must not ask the model to continue while waiting for user input");
             return new OpenAiChatClient.RawResult(responses[requests.size() - 1], "raw");
-        });
+        };
+        when(client.chatRaw(any(), any(), any(), any())).thenAnswer(reply);
+        when(client.chatRaw(any(), any(), any(), any(), any())).thenAnswer(reply);
     }
     @Test void questionStopsModelLoopAndPersistsReplayableOptions() {
         responses(questionCall(args));

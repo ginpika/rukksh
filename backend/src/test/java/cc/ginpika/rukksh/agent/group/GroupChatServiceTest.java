@@ -1,0 +1,304 @@
+package cc.ginpika.rukksh.agent.group;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import cc.ginpika.rukksh.agent.chat.ChatToolDispatcher;
+import cc.ginpika.rukksh.agent.member.AgentDirectory;
+import cc.ginpika.rukksh.agent.member.AgentPromptService;
+import cc.ginpika.rukksh.agent.member.AgentStore.AgentRow;
+import cc.ginpika.rukksh.agent.runtime.AgentRuntime;
+import cc.ginpika.rukksh.ai.computer.terminal.TerminalService;
+import cc.ginpika.rukksh.ai.core.MemoryExec;
+import cc.ginpika.rukksh.ai.core.MemoryIdentity;
+import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
+import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
+import cc.ginpika.rukksh.ai.memory.MemoryIngest;
+import cc.ginpika.rukksh.ai.memory.MemorySnapshotBuilder;
+import cc.ginpika.rukksh.ai.memory.WorkingSetService;
+import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
+import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
+import cc.ginpika.rukksh.ai.memory.store.MemoryRevisionStore;
+import cc.ginpika.rukksh.ai.memory.store.MemorySnapshotStore;
+import cc.ginpika.rukksh.ai.runtime.ContextCompactor;
+import cc.ginpika.rukksh.config.ContextProps;
+import cc.ginpika.rukksh.config.MemoryProps;
+import cc.ginpika.rukksh.config.ModelTarget;
+import cc.ginpika.rukksh.config.SettingsService;
+import cc.ginpika.rukksh.project.ProjectStore;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+
+/**
+ * 统一 Grok 风格多智能体群聊引擎集成测试（真实 SQLite Schema）：
+ * 验证 @点名与接力、maxHops 防死循环、[PASS] 静默跳过、Prefix-Cache 只追加视角映射、
+ * Epoch 上下文压缩、跨成员共享项目记忆以及人类即时打断。
+ */
+class GroupChatServiceTest {
+
+    static class Fixture implements AutoCloseable {
+        final SingleConnectionDataSource ds = new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
+        final JdbcTemplate jdbc = new JdbcTemplate(ds);
+        final ObjectMapper om = new ObjectMapper();
+        final GroupSessionStore store = new GroupSessionStore(jdbc, om);
+        final ProjectStore projects = new ProjectStore(jdbc);
+        final AgentDirectory agents = mock(AgentDirectory.class);
+        final AgentPromptService prompts = mock(AgentPromptService.class);
+        final ToolRegistry tools = new ToolRegistry(List.of(), om);
+        final TerminalService terminal = mock(TerminalService.class);
+        final ChatToolDispatcher dispatcher = mock(ChatToolDispatcher.class);
+        final SettingsService settings = mock(SettingsService.class);
+        final OpenAiChatClient llm = mock(OpenAiChatClient.class);
+        final MemoryProps memoryProps = new MemoryProps();
+        final ContextProps contextProps = new ContextProps();
+        final MemoryRevisionStore revisions = new MemoryRevisionStore(jdbc);
+        final MemoryItemStore items = new MemoryItemStore(jdbc, revisions);
+        final MemorySnapshotStore snapshots = new MemorySnapshotStore(jdbc);
+        final WorkingSetService working = mock(WorkingSetService.class);
+        final MemoryItemRecall recall = mock(MemoryItemRecall.class);
+        final MemorySnapshotBuilder snapshotBuilder = new MemorySnapshotBuilder(recall, snapshots, working, memoryProps);
+        final ContextCompactor compactor = new ContextCompactor(null);
+        final GroupFloorScheduler scheduler = new GroupFloorScheduler(om);
+        final GroupContextAssembler assembler = new GroupContextAssembler(
+                om, prompts, tools, projects, snapshotBuilder, compactor, contextProps, memoryProps);
+        final AgentRuntime runtime = new AgentRuntime(llm);
+        final MemoryIngest memoryIngest = mock(MemoryIngest.class);
+        final GroupChatService service;
+
+        final AgentRow architect = new AgentRow("arch", "架构师", false, null, null, 1, "系统架构与数据库", null, null, 0L, 0L, "架构", "#2563eb");
+        final AgentRow qa = new AgentRow("qa", "测试工程师", false, null, null, 2, "质量验证与边界检查", null, null, 0L, 0L, "测试", "#16a34a");
+        final AgentRow writer = new AgentRow("writer", "技术文档", false, null, null, 3, "沉淀文档", null, null, 0L, 0L, "文档", "#9333ea");
+
+        final List<ObjectNode> capturedBodies = new ArrayList<>();
+
+        Fixture() throws Exception {
+            ScriptUtils.executeSqlScript(ds.getConnection(), new ClassPathResource("schema.sql"));
+            when(agents.peers()).thenReturn(List.of(architect, qa, writer));
+            when(agents.declaredTerminals(any())).thenReturn(List.of());
+            when(prompts.system("arch")).thenReturn("你是系统架构师。");
+            when(prompts.system("qa")).thenReturn("你是测试工程师。");
+            when(prompts.system("writer")).thenReturn("你是技术文档专家。");
+            when(working.open(any(), anyInt())).thenReturn(List.of());
+            when(recall.recall(any(), anyString(), any(), anyInt())).thenAnswer(inv -> {
+                MemoryExec exec = inv.getArgument(0);
+                return items.visible(exec, null, 20).stream()
+                        .map(row -> new MemoryItemRecall.Hit(row, 1.0))
+                        .toList();
+            });
+            ModelTarget target = new ModelTarget("http://mock.local", "key", "mock-model");
+            when(settings.resolveChat(any())).thenReturn(
+                    new SettingsService.ResolvedModel("mock", target, 32_000, 4096));
+
+            service = new GroupChatService(store, agents, scheduler, assembler, runtime,
+                    dispatcher, tools, terminal, settings, llm, om);
+            service.setMemoryIngest(memoryIngest);
+        }
+
+        OpenAiChatClient.RawResult textReply(String content) {
+            ObjectNode msg = om.createObjectNode().put("role", "assistant").put("content", content);
+            return new OpenAiChatClient.RawResult(msg, "{\"choices\":[]}");
+        }
+
+        @Override
+        public void close() {
+            ds.destroy();
+        }
+    }
+
+    @Test
+    void mentionRoutingAndAgentHandoffRespectsMaxHopsGuardrail() throws Exception {
+        try (var f = new Fixture()) {
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "架构讨论", List.of("arch", "qa", "writer"), null, null, "auto"));
+
+            AtomicInteger turn = new AtomicInteger();
+            when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv -> {
+                ObjectNode body = inv.getArgument(1);
+                f.capturedBodies.add(body.deepCopy());
+                return switch (turn.getAndIncrement()) {
+                    case 0 -> f.textReply("建议用 PostgreSQL 存储图谱索引，请 @测试工程师 复核压测风险。");
+                    case 1 -> f.textReply("同意 PG，但需要注意连接池上限，@架构师 请确认并发配额。");
+                    default -> f.textReply("已确认连接池配额为 16。");
+                };
+            });
+
+            var result = f.service.sendMessage(group.id(),
+                    new GroupDtos.SendRequest("@架构师 帮忙评估一下数据库选型", null, "auto", 2), null);
+
+            // maxHops=2 截断在 2 次发言（arch → qa），不会无限乒乓循环
+            assertEquals(List.of("arch", "qa"), result.speakers());
+            assertEquals(2, result.speeches());
+            assertFalse(result.stopped());
+
+            var msgs = f.service.listMessages(group.id());
+            assertEquals(3, msgs.size());
+            assertEquals("user", msgs.get(0).role());
+            assertEquals("arch", msgs.get(1).peerId());
+            assertEquals("qa", msgs.get(2).peerId());
+            verify(f.memoryIngest, times(2)).tap(eq(group.id()), any(), anyString(), anyString(), anyString());
+        }
+    }
+
+    @Test
+    void passReplySkipsPersistenceWithoutPollutingTimeline() throws Exception {
+        try (var f = new Fixture()) {
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "全员评审", List.of("arch", "qa"), null, null, "all"));
+
+            AtomicInteger turn = new AtomicInteger();
+            when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv ->
+                    turn.getAndIncrement() == 0
+                            ? f.textReply("这个接口幂等键已经覆盖了全部并发路径。")
+                            : f.textReply("[PASS]"));
+
+            List<String> passed = new ArrayList<>();
+            var result = f.service.sendMessage(group.id(),
+                    new GroupDtos.SendRequest("接口还有漏洞吗？", null, "all", 4),
+                    new GroupChatService.StreamListener() {
+                        @Override
+                        public void onPass(String peerId, String peerName) {
+                            passed.add(peerId);
+                        }
+                    });
+
+            assertEquals(List.of("arch"), result.speakers());
+            assertEquals(1, result.speeches());
+            assertEquals(List.of("qa"), passed);
+            var msgs = f.service.listMessages(group.id());
+            assertEquals(2, msgs.size(), "[PASS] 成员不应写入 chat_message 污染共享时间线");
+        }
+    }
+
+    @Test
+    void prefixCacheAppendOnlyMergesConsecutiveUserTurnsAndSharesProjectMemory() throws Exception {
+        try (var f = new Fixture()) {
+            f.projects.insert("p-alpha", null, "Alpha", "software", false, "active", "核心后端项目");
+            // 写入一条项目级 L1 记忆，验证群内不同 Agent 共享同一项目记忆
+            f.items.insert(
+                    new MemoryItemStore.Ownership(null, "PROJECT", "PROJECT", "L1", "p-alpha", "seed-session", null, "arch"),
+                    new MemoryItemStore.Governance("arch", "extracted", "confirmed", "normal", MemoryIdentity.REAL),
+                    "decision", "统一数据库", "Alpha 项目统一采用 SQLite WAL + 向量索引", 0.95, "auto", null, null);
+
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "Alpha 核心群", List.of("arch", "qa"), "p-alpha", null, "all"));
+
+            // 先造一段已有历史：用户 -> 架构师 -> 测试工程师
+            f.store.insertMessage(group.id(), "user", null, null, "背景：我们要做缓存优化", null, null, null, null, null);
+            f.store.insertMessage(group.id(), "peer", "arch", "架构师", "我先给出缓存分层方案", null, null, null, null, null);
+            f.store.insertMessage(group.id(), "peer", "qa", "测试工程师", "我补充缓存击穿测试", null, null, null, null, null);
+
+            when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv -> {
+                ObjectNode body = inv.getArgument(1);
+                f.capturedBodies.add(body.deepCopy());
+                return f.textReply("收到，继续推进。");
+            });
+
+            f.service.sendMessage(group.id(),
+                    new GroupDtos.SendRequest("@测试工程师 下一步怎么验证？", null, "auto", 2), null);
+
+            assertEquals(1, f.capturedBodies.size());
+            ArrayNode msgs = (ArrayNode) f.capturedBodies.getFirst().get("messages");
+            // 校验严格角色交替（不允许出现相邻两条 user 消息）
+            for (int i = 1; i < msgs.size(); i++) {
+                String prevRole = msgs.get(i - 1).path("role").asText();
+                String currRole = msgs.get(i).path("role").asText();
+                if (!"system".equals(prevRole)) {
+                    assertNotEquals(prevRole, currRole, "相邻两条非 system 消息不应有相同 role: " + msgs);
+                }
+            }
+            // qa 看自己历史为 assistant，看用户与 arch 的连续发言应合并为 user，且尾部包含共享项目记忆
+            boolean sawSelfAssistant = false;
+            boolean sawSharedProjectFact = false;
+            for (JsonNode m : msgs) {
+                if ("assistant".equals(m.path("role").asText()) && m.path("content").asText().contains("缓存击穿测试")) {
+                    sawSelfAssistant = true;
+                }
+                if ("user".equals(m.path("role").asText()) && m.path("content").asText().contains("SQLite WAL")) {
+                    sawSharedProjectFact = true;
+                }
+            }
+            assertTrue(sawSelfAssistant, "成员自身历史应映射为 assistant 视角");
+            assertTrue(sawSharedProjectFact, "群内成员应共享绑定项目的 L1 记忆");
+        }
+    }
+
+    @Test
+    void compactionAndRewindWorkCleanlyOnUnifiedStore() throws Exception {
+        try (var f = new Fixture()) {
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "长讨论群", List.of("arch", "qa"), null, null, "auto"));
+
+            long midUserId = -1;
+            for (int i = 1; i <= 5; i++) {
+                long uid = f.store.insertMessage(group.id(), "user", null, null, "第 " + i + " 轮问题", null, null, null, null, null);
+                if (i == 2) midUserId = uid;
+                f.store.insertMessage(group.id(), "peer", "arch", "架构师", "第 " + i + " 轮架构结论", null, null, null, null, null);
+            }
+
+            var compacted = f.service.compact(group.id(), null);
+            assertTrue(compacted.compacted());
+            assertTrue(compacted.compactedMessages() > 0);
+            assertTrue(f.service.getGroup(group.id()).compacted());
+
+            // 压缩后组装上下文应包含 <context-compaction> 交接摘要
+            when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv -> {
+                f.capturedBodies.add(((ObjectNode) inv.getArgument(1)).deepCopy());
+                return f.textReply("基于前面摘要继续。");
+            });
+            f.service.sendMessage(group.id(), new GroupDtos.SendRequest("@架构师 总结进度", null, "auto", 1), null);
+            assertTrue(f.capturedBodies.getFirst().path("messages").toString().contains("<context-compaction"));
+
+            // 回退到 cutoff 之前的消息应自动清空过期压缩检查点
+            int removed = f.service.rewind(group.id(), midUserId);
+            assertTrue(removed > 0);
+            assertFalse(f.service.getGroup(group.id()).compacted(), "回退越过压缩水位线后应清空过期压缩阶段");
+        }
+    }
+
+    @Test
+    void stopCancelsInFlightGroupTurnImmediately() throws Exception {
+        try (var f = new Fixture()) {
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "打断测试群", List.of("arch", "qa"), null, null, "all"));
+
+            CountDownLatch entered = new CountDownLatch(1);
+            when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv -> {
+                OpenAiChatClient.CallControl control = inv.getArgument(4);
+                entered.countDown();
+                for (int i = 0; i < 60 && !control.cancelled(); i++) {
+                    Thread.sleep(20);
+                }
+                if (control.cancelled()) {
+                    throw new java.util.concurrent.CancellationException("cancelled");
+                }
+                return f.textReply("未被取消");
+            });
+
+            AtomicReference<GroupDtos.TurnResult> resultRef = new AtomicReference<>();
+            Thread worker = Thread.ofVirtual().start(() -> resultRef.set(
+                    f.service.sendMessage(group.id(), new GroupDtos.SendRequest("开始长讨论", null, "all", 4), null)));
+
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            assertTrue(f.service.stop(group.id()));
+            worker.join(3000);
+
+            assertNotNull(resultRef.get());
+            assertTrue(resultRef.get().stopped());
+            assertEquals(0, resultRef.get().speeches(), "被打断后不应再派发下一位成员");
+        }
+    }
+}

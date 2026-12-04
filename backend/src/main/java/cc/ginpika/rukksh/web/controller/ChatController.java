@@ -2,6 +2,7 @@ package cc.ginpika.rukksh.web.controller;
 
 import cc.ginpika.rukksh.agent.chat.ChatTurnRunner;
 import cc.ginpika.rukksh.agent.chat.ChatAttachments;
+import cc.ginpika.rukksh.agent.chat.ChatCompactionService;
 import cc.ginpika.rukksh.agent.chat.ChatContextManifests;
 import cc.ginpika.rukksh.agent.chat.ChatContextService;
 import cc.ginpika.rukksh.agent.chat.ChatScenes;
@@ -65,12 +66,14 @@ public class ChatController {
     private final ChatLiveStore live;
     private final SessionTodoService todo;
     private final ChatScenes sceneService;
+    private final ChatCompactionService compaction;
     private final ObjectMapper om;
     /** 流式会话在独立线程里跑（虚拟线程）：边收 LLM 边推前端，不占请求线程 */
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public ChatController(ChatTurnRunner turns, ChatContextService context, ChatSessionService sessions,
-                          ChatLiveStore live, SessionTodoService todo, ChatScenes sceneService, ObjectMapper om,
+                          ChatLiveStore live, SessionTodoService todo, ChatScenes sceneService,
+                          ChatCompactionService compaction, ObjectMapper om,
                           ChatContextManifests manifests) {
         this.turns = turns;
         this.context = context;
@@ -79,6 +82,7 @@ public class ChatController {
         this.live = live;
         this.todo = todo;
         this.sceneService = sceneService;
+        this.compaction = compaction;
         this.om = om;
     }
 
@@ -446,14 +450,29 @@ public class ChatController {
         return sessions.branch(id, req == null ? null : req.messageId());
     }
 
+    /** 结构化压缩当前会话（或当前活动任务段）的较早历史，保留最近 keepTurns 轮原文，不删转录。 */
+    @PostMapping("/api/sessions/{id}/compact")
+    public ChatDtos.CompactResult compact(@PathVariable String id,
+                                          @RequestBody(required = false) ChatDtos.CompactRequest req) {
+        int keepTurns = req != null && req.keepTurns() != null && req.keepTurns() > 0 ? req.keepTurns() : 2;
+        var cp = compaction.compact(id, keepTurns);
+        if (cp == null) {
+            return new ChatDtos.CompactResult(false, null, 0, null);
+        }
+        return new ChatDtos.CompactResult(true, cp.cutoffMessageId(), cp.compactedCount(), cp.summary());
+    }
+
     // ---------- 任务段（R1）：同一会话内显式切换工作内容 ----------
 
     /** 当前活动任务段与可恢复任务段 */
     @GetMapping("/api/sessions/{id}/scenes")
     public ChatDtos.SceneState scenes(@PathVariable String id) {
         var state = sceneService.state(id);
+        boolean forkEnabled = context != null && context.isSceneForkEnabled(id);
+        Boolean forkOverride = sceneService.sceneForkOverride(id);
         return new ChatDtos.SceneState(toItem(state.active()),
-                state.resumable().stream().map(ChatController::toItem).toList());
+                state.resumable().stream().map(ChatController::toItem).toList(),
+                forkEnabled, forkOverride);
     }
 
     /** 开始一段任务：名称 + 可选临时角色 / 任务约束；只在安全点提交（生成中拒绝） */
@@ -478,9 +497,47 @@ public class ChatController {
         return toItem(sceneService.resume(id, sceneId));
     }
 
+    /** 从主线分叉可抛弃副本窗口（如 RP 战斗/日常支线）：只读继承主线大纲与最近 inheritTurns 轮 */
+    @PostMapping("/api/sessions/{id}/scenes/fork")
+    public ChatDtos.SceneItem forkScene(@PathVariable String id,
+                                        @RequestBody(required = false) ChatDtos.SceneForkRequest req) {
+        int inherit = req != null && req.inheritTurns() != null ? req.inheritTurns() : 4;
+        return toItem(sceneService.fork(id,
+                req == null ? null : req.name(),
+                req == null ? null : req.rolePrompt(),
+                req == null ? null : req.constraints(),
+                inherit));
+    }
+
+    /** 结算当前副本窗口：mode=merge_summary（提炼结算回主线）或 discard（直接丢弃），无损保留主线历史与缓存 */
+    @PostMapping("/api/sessions/{id}/scenes/{sceneId}/settle")
+    public ChatDtos.SceneSettleResult settleScene(@PathVariable String id, @PathVariable long sceneId,
+                                                  @RequestBody(required = false) ChatDtos.SceneSettleRequest req) {
+        ChatScenes.SettleMode mode = req != null && "discard".equalsIgnoreCase(req.mode())
+                ? ChatScenes.SettleMode.DISCARD : ChatScenes.SettleMode.MERGE_SUMMARY;
+        var res = sceneService.settle(id, sceneId, mode, req == null ? null : req.outcome());
+        return new ChatDtos.SceneSettleResult(toItem(res.scene()), res.mode().name().toLowerCase(),
+                res.summary(), res.mergedMessageId());
+    }
+
+    /** 切换会话级可抛弃副本窗口开关（true=强制开，false=强制关，null=按项目创作属性自动判定） */
+    @PutMapping("/api/sessions/{id}/scenes/branching")
+    public java.util.Map<String, Object> setSceneBranching(@PathVariable String id,
+                                                           @RequestBody(required = false) ChatDtos.SceneBranchingRequest req) {
+        Boolean saved = sceneService.setSceneForkEnabled(id, req == null ? null : req.enabled());
+        java.util.LinkedHashMap<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("sessionId", id);
+        out.put("enabled", saved);
+        return out;
+    }
+
     private static ChatDtos.SceneItem toItem(ChatScenes.SceneRow row) {
-        return row == null ? null : new ChatDtos.SceneItem(row.id(), row.name(), row.rolePrompt(),
-                row.constraints(), row.status(), iso(row.createdAt()));
+        if (row == null) {
+            return null;
+        }
+        boolean forked = row.parentContext() != null && !row.parentContext().isBlank();
+        return new ChatDtos.SceneItem(row.id(), row.name(), row.rolePrompt(),
+                row.constraints(), row.status(), iso(row.createdAt()), forked);
     }
 
     private static String iso(long ms) {

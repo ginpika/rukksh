@@ -54,16 +54,70 @@ public class MemoryProvider implements ContextProvider {
         this.ragRecalls = ragRecalls;
     }
 
+    @Override
+    public boolean dynamicTail() {
+        return true;
+    }
+
     /**
-     * R4 片段分类：召回记忆（条目 / 工作集 / 项目摘录）是可裁剪的资料，不是必带指令——
-     * 预算紧张时先让出空间，而不是挤掉真正可裁的历史。其中文字不能提升权限或覆盖当前指令。
+     * Memory v7 Prefix-Stable 双层注入：
+     * 1) 全局指令/规则（scope=directive）→ Layer.TASK + Trust.AUTHORITATIVE_STATE（紧缩预算绝不丢弃、不降级为普通资料）；
+     * 2) 其余动态召回记忆/画像/工作集/项目摘录 → Layer.EVIDENCE + Trust.DATA（尾部提醒资料，不污染静态 system 前缀）。
      */
     @Override
     public List<ContextFragment> fragments(ContextRequest req) {
-        String suffix = systemSuffix(req);
-        return suffix == null || suffix.isBlank() ? List.of()
-                : List.of(ContextFragment.system(ContextFragment.Layer.EVIDENCE, "memory",
-                        ContextFragment.Trust.DATA, suffix));
+        MemorySurface surface = surfaceOf(req.surface());
+        if (surface == null || req.memoryOff() || !props.isInjectMemory() || !memoryProps.isEnabled()) {
+            return List.of();
+        }
+        String query = req.userQuery();
+        MemoryExec exec = execOf(req, surface);
+        MemorySnapshot snapshot;
+        try {
+            snapshot = req.preview()
+                    ? snapshots.build(exec, query, exec.turnId(), true)
+                    : snapshots.build(exec, query, exec.turnId());
+        } catch (RuntimeException e) {
+            log.warn("记忆注入失败（本轮不注入）：{}", e.getMessage());
+            return List.of();
+        }
+        if (snapshot.items().isEmpty() && snapshot.work().isEmpty() && snapshot.progress().isEmpty()) {
+            return List.of();
+        }
+        // 仅单聊路径捕获快照供 AgentRuntime 消费，消除 Heartbeat / Subagent / GroupChat 线程池 ThreadLocal 泄漏
+        if (!req.preview() && req.surface() == ContextRequest.Surface.CHAT) {
+            cc.ginpika.rukksh.ai.memory.MemoryLiveContext.capture(snapshot);
+        }
+        int maxChars = Math.max(120, memoryProps.getBodyMaxChars());
+        var directives = snapshot.items().stream().filter(it -> "directive".equals(it.scope())).toList();
+        var others = snapshot.items().stream().filter(it -> !"directive".equals(it.scope())).toList();
+        List<ContextFragment> out = new java.util.ArrayList<>(2);
+        if (!directives.isEmpty()) {
+            String dirText = directives.stream()
+                    .map(it -> MemoryItemRecall.oneLine(it, maxChars))
+                    .collect(java.util.stream.Collectors.joining("\n"));
+            out.add(ContextFragment.reminder(ContextFragment.Layer.TASK, "memory_directives",
+                    ContextFragment.Trust.AUTHORITATIVE_STATE,
+                    "【用户全局规则与指令】以下规则持续生效，回复时请优先遵守：\n" + dirText));
+        }
+        MemorySnapshot dynamicSnap = new MemorySnapshot(snapshot.turnId(), snapshot.exec(), snapshot.watermark(),
+                others, snapshot.work(), snapshot.builtAt(), snapshot.ttlMs(), snapshot.progress());
+        String text = render(dynamicSnap, maxChars);
+        if (!text.isBlank()) {
+            String suffix = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.START + "\n"
+                    + header(surface, exec) + text + "\n" + cc.ginpika.rukksh.ai.memory.MemoryLiveContext.END;
+            if (!req.preview()) {
+                ragRecalls.recordMemoryInject(query == null ? "" : query, suffix,
+                        surface.name().toLowerCase(), exec.agentOrBuiltin());
+            }
+            out.add(ContextFragment.reminder(ContextFragment.Layer.EVIDENCE, "memory",
+                    ContextFragment.Trust.DATA, suffix));
+        } else if (!directives.isEmpty() && !req.preview()) {
+            ragRecalls.recordMemoryInject(query == null ? "" : query,
+                    directives.stream().map(it -> MemoryItemRecall.oneLine(it, maxChars)).collect(java.util.stream.Collectors.joining("\n")),
+                    surface.name().toLowerCase(), exec.agentOrBuiltin());
+        }
+        return out;
     }
 
     @Override
@@ -72,25 +126,37 @@ public class MemoryProvider implements ContextProvider {
         if (surface == null) {
             return "";
         }
-        if (!props.isInjectMemory() || !memoryProps.isEnabled()) {
+        if (req.memoryOff() || !props.isInjectMemory() || !memoryProps.isEnabled()) {
             return "";
         }
         String query = req.userQuery();
         MemoryExec exec = execOf(req, surface);
         MemorySnapshot snapshot;
         try {
-            snapshot = snapshots.build(exec, query, exec.turnId());
+            snapshot = req.preview()
+                    ? snapshots.build(exec, query, exec.turnId(), true)
+                    : snapshots.build(exec, query, exec.turnId());
         } catch (RuntimeException e) {
             log.warn("记忆注入失败（本轮不注入）：{}", e.getMessage());
             return "";
         }
-        cc.ginpika.rukksh.ai.memory.MemoryLiveContext.capture(snapshot);
+        if (snapshot.items().isEmpty() && snapshot.work().isEmpty() && snapshot.progress().isEmpty()) {
+            return "";
+        }
+        if (!req.preview() && req.surface() == ContextRequest.Surface.CHAT) {
+            cc.ginpika.rukksh.ai.memory.MemoryLiveContext.capture(snapshot);
+        }
         String text = render(snapshot, Math.max(120, memoryProps.getBodyMaxChars()));
+        if (text.isBlank()) {
+            return "";
+        }
         String suffix = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.START + "\n"
                 + header(surface, exec) + text + "\n" + cc.ginpika.rukksh.ai.memory.MemoryLiveContext.END;
-        /* RAG 召回留痕：每轮自动注入的记忆召回也记一行（memory 通道、memory_inject）；无命中不记，免淹没 */
-        ragRecalls.recordMemoryInject(query == null ? "" : query, suffix,
-                surface.name().toLowerCase(), exec.agentOrBuiltin());
+        /* 预览（rawContext）保持纯只读，不产生 rag_recall 假留痕 */
+        if (!req.preview()) {
+            ragRecalls.recordMemoryInject(query == null ? "" : query, suffix,
+                    surface.name().toLowerCase(), exec.agentOrBuiltin());
+        }
         return suffix;
     }
 

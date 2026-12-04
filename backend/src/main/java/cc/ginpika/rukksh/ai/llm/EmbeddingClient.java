@@ -69,6 +69,74 @@ public class EmbeddingClient {
         return embed(target, text, TokenUsageService.SOURCE_EMBEDDING);
     }
 
+    private static final int MAX_RETRIES = 2;
+
+    /** 批量向量化：一次 HTTP 请求批量嵌入（网关不兼容数组输入时自动降级逐条），大幅降低入库与回填延迟 */
+    public java.util.List<float[]> embedBatch(java.util.List<String> texts) {
+        return embedBatch(settings.resolveEmbedding(), texts, TokenUsageService.SOURCE_EMBEDDING);
+    }
+
+    public java.util.List<float[]> embedBatch(ModelTarget target, java.util.List<String> texts, String source) {
+        if (!target.configured() || texts == null || texts.isEmpty()) {
+            return java.util.List.of();
+        }
+        if (texts.size() == 1) {
+            return embed(target, texts.get(0), source).map(java.util.List::of).orElse(java.util.List.of());
+        }
+        boolean attempted = false, succeeded = false;
+        TokenUsageService.Usage usage = null;
+        try {
+            Request request = new Request.Builder()
+                    .url(join(target.baseUrl(), "embeddings"))
+                    .post(RequestBody.create(
+                            objectMapper.writeValueAsString(Map.of("model", target.model(), "input", texts)),
+                            JSON))
+                    .header("Authorization", "Bearer " + target.apiKey())
+                    .build();
+            attempted = true;
+            try (Response response = executeWithRetry(request)) {
+                if (!response.isSuccessful() || response.body() == null) {
+                    throw new IOException("embedding batch HTTP " + response.code());
+                }
+                JsonNode root = objectMapper.readTree(response.body().string());
+                usage = UsageParser.parse(root.path("usage"), true);
+                JsonNode data = root.path("data");
+                if (!data.isArray() || data.size() != texts.size()) {
+                    throw new IOException("embedding batch size mismatch");
+                }
+                float[][] out = new float[texts.size()][];
+                for (int i = 0; i < data.size(); i++) {
+                    JsonNode item = data.get(i);
+                    int idx = item.path("index").isInt() ? item.path("index").asInt() : i;
+                    JsonNode arr = item.path("embedding");
+                    if (!arr.isArray() || arr.isEmpty() || idx < 0 || idx >= texts.size()) {
+                        throw new IOException("embedding batch item invalid");
+                    }
+                    float[] vec = new float[arr.size()];
+                    for (int j = 0; j < arr.size(); j++) vec[j] = (float) arr.get(j).asDouble();
+                    out[idx] = vec;
+                }
+                succeeded = true;
+                return java.util.Arrays.asList(out);
+            }
+        } catch (IOException e) {
+            log.debug("批量 embedding 失败，降级为逐条嵌入: {}", e.getMessage());
+            java.util.List<float[]> fallback = new java.util.ArrayList<>(texts.size());
+            for (String t : texts) {
+                fallback.add(embed(target, t, source).orElse(null));
+            }
+            return fallback;
+        } finally {
+            if (attempted && succeeded) {
+                if (usage == null) {
+                    long est = texts.stream().mapToLong(TokenUsageService::estimateTokens).sum();
+                    usage = TokenUsageService.Usage.estimated(est, 0);
+                }
+                tokenUsage.record(source, target, usage, "success");
+            }
+        }
+    }
+
     public Optional<float[]> embed(ModelTarget target, String text, String source) {
         if (!target.configured()) {
             log.debug("embedding 未配置，跳过向量化");
@@ -85,7 +153,7 @@ public class EmbeddingClient {
                     .header("Authorization", "Bearer " + target.apiKey())
                     .build();
             attempted = true;
-            try (Response response = client.newCall(request).execute()) {
+            try (Response response = executeWithRetry(request)) {
                 if (!response.isSuccessful() || response.body() == null) {
                     throw new IOException("embedding HTTP " + response.code());
                 }
@@ -112,6 +180,51 @@ public class EmbeddingClient {
                         succeeded ? TokenUsageService.estimateTokens(text) : 0, 0);
                 tokenUsage.record(source, target, succeeded ? usage : usage.partial(), succeeded ? "success" : "failed");
             }
+        }
+    }
+
+    /** 仅对瞬时 429/502/503/504 与连接异常做指数退避 + 抖动重试，遵循 Retry-After */
+    private Response executeWithRetry(Request request) throws IOException {
+        IOException last = null;
+        for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+            try {
+                Response response = client.newCall(request).execute();
+                int code = response.code();
+                if (attempt < MAX_RETRIES && (code == 429 || code == 502 || code == 503 || code == 504)) {
+                    long delay = retryDelayMs(response.header("Retry-After"), attempt);
+                    response.close();
+                    sleepQuietly(delay);
+                    continue;
+                }
+                return response;
+            } catch (IOException e) {
+                last = e;
+                if (attempt < MAX_RETRIES) {
+                    sleepQuietly(retryDelayMs(null, attempt));
+                }
+            }
+        }
+        throw last != null ? last : new IOException("embedding 请求失败");
+    }
+
+    private static long retryDelayMs(String retryAfter, int attempt) {
+        if (retryAfter != null && !retryAfter.isBlank()) {
+            try {
+                long sec = Long.parseLong(retryAfter.strip());
+                if (sec > 0) return Math.min(10_000L, sec * 1000L);
+            } catch (NumberFormatException ignored) {}
+        }
+        long base = 400L << attempt;
+        long jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(base / 2 + 1);
+        return Math.min(8_000L, base + jitter);
+    }
+
+    private static void sleepQuietly(long ms) throws IOException {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("embedding 重试被中断", e);
         }
     }
 

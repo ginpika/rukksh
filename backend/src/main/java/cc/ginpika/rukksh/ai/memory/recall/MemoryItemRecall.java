@@ -1,16 +1,24 @@
 package cc.ginpika.rukksh.ai.memory.recall;
 
 import cc.ginpika.rukksh.ai.core.MemoryExec;
+import cc.ginpika.rukksh.ai.core.util.HybridFusion;
 import cc.ginpika.rukksh.ai.llm.EmbeddingClient;
+import cc.ginpika.rukksh.ai.llm.RerankScorer;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemEmbeddingStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
 import cc.ginpika.rukksh.ai.core.util.VectorMath;
 import cc.ginpika.rukksh.config.MemoryProps;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -37,8 +45,14 @@ public class MemoryItemRecall {
 
     /** 单次召回条数上限 */
     private static final int LIMIT_MAX = 50;
+    private static final int NEIGHBOR_LIMIT = 20;
+    private static final int RERANK_POOL = 20;
+    private static final double NEIGHBOR_MIN_COSINE = 0.20d;
+    private static final double HOP1_PROXIMITY_BOOST = 0.14d;
+    private static final double HOP2_MIN_COSINE = 0.24d;
+    private static final double HOP2_PROXIMITY_BOOST = 0.07d;
 
-    /** 一条召回结果：score 为与 query 的加权余弦（≥0）；固定条目恒在结果内 */
+    /** 一条召回结果：score 为综合相关度分（≥0）；固定/受保护条目恒在结果内 */
     public record Hit(MemoryItemStore.ItemRow item, double score) {
     }
 
@@ -46,6 +60,8 @@ public class MemoryItemRecall {
     private final MemoryItemEmbeddingStore vectors;
     private final EmbeddingClient embedding;
     private final MemoryProps props;
+    @Autowired(required = false)
+    private RerankScorer rerank;
 
     public MemoryItemRecall(MemoryItemStore items, MemoryItemEmbeddingStore vectors,
                             EmbeddingClient embedding, MemoryProps props) {
@@ -53,6 +69,10 @@ public class MemoryItemRecall {
         this.vectors = vectors;
         this.embedding = embedding;
         this.props = props;
+    }
+
+    public void setRerank(RerankScorer rerank) {
+        this.rerank = rerank;
     }
 
     /** 按 query 召回仍有效的条目（**无作用域**，管理页/内部流程用）；scope 可空（=全部）；limit 上限 50 */
@@ -69,25 +89,64 @@ public class MemoryItemRecall {
     }
 
     public List<Hit> recall(MemoryExec exec, String query, String scope, int limit, Long from, Long to, String kind) {
-        java.util.LinkedHashMap<Long, MemoryItemStore.ItemRow> all = new java.util.LinkedHashMap<>();
-        boolean timed=from!=null || to!=null || (kind!=null && !kind.isBlank());
-        float[] qvec=queryVector(query);
-        if(!timed) items.protectedVisible(exec).stream().filter(it -> scope == null || scope.isBlank()
-                || scope.equals(it.scope())).forEach(it -> all.put(it.id(), it));
-        var lexical=items.keywordCandidates(exec,scope,query,CANDIDATE_LIMIT,from,to,kind);
-        var semantic=vectors.nearest(exec,scope,embedding.model(),qvec,CANDIDATE_LIMIT,from,to,kind);
-        lexical.forEach(it->all.putIfAbsent(it.id(),it));semantic.forEach(it->all.putIfAbsent(it.id(),it));
-        var seeds=java.util.stream.Stream.concat(lexical.stream(),semantic.stream()).map(MemoryItemStore.ItemRow::id).distinct().limit(8).toList();
-        var neighbors=timed?List.<MemoryItemStore.ItemRow>of():items.related(exec,seeds,40);
-        neighbors.forEach(it->all.putIfAbsent(it.id(),it));
-        java.util.Map<Long,Double> lexicalScores=new java.util.HashMap<>();
-        for(int i=0;i<lexical.size();i++) lexicalScores.put(lexical.get(i).id(),0.7/(1+i*0.05));
-        for(var item:neighbors) lexicalScores.putIfAbsent(item.id(),0.4);
-        if(timed && (query==null || query.isBlank())) {
-            var timeline=items.temporalCandidates(exec,scope,from,to,kind,Math.min(50,Math.max(1,limit)));
-            return timeline.stream().map(it->new Hit(it,1d)).toList();
+        int cap = Math.max(1, Math.min(limit, LIMIT_MAX));
+        boolean timed = from != null || to != null || (kind != null && !kind.isBlank());
+        // 纯时间窗口查询（无关键词）：直接按事件时间返回，避免无谓的向量化、词法扫描与图扩展
+        if (timed && (query == null || query.isBlank())) {
+            var timeline = items.temporalCandidates(exec, scope, from, to, kind, cap);
+            return timeline.stream().map(it -> new Hit(it, 1d)).toList();
         }
-        return score(qvec,new ArrayList<>(all.values()),limit,lexicalScores);
+        LinkedHashMap<Long, MemoryItemStore.ItemRow> all = new LinkedHashMap<>();
+        float[] qvec = queryVector(query);
+        if (!timed) {
+            items.protectedVisible(exec).stream()
+                    .filter(it -> scope == null || scope.isBlank() || scope.equals(it.scope()))
+                    .forEach(it -> all.put(it.id(), it));
+        }
+        var lexical = items.keywordCandidates(exec, scope, query, CANDIDATE_LIMIT, from, to, kind);
+        var semanticScored = vectors.nearestScored(exec, scope, embedding.model(), qvec, CANDIDATE_LIMIT, from, to, kind);
+        lexical.forEach(it -> all.putIfAbsent(it.id(), it));
+        Map<Long, Double> cosineById = new HashMap<>();
+        List<Long> semanticIds = new ArrayList<>(semanticScored.size());
+        for (var scored : semanticScored) {
+            all.putIfAbsent(scored.item().id(), scored.item());
+            cosineById.put(scored.item().id(), scored.cosine());
+            semanticIds.add(scored.item().id());
+        }
+        List<Long> lexicalIds = lexical.stream().map(MemoryItemStore.ItemRow::id).toList();
+        var seeds = java.util.stream.Stream.concat(lexicalIds.stream(), semanticIds.stream())
+                .distinct().limit(6).toList();
+        Map<Long, Integer> neighborHops = new HashMap<>();
+        if (!timed && !seeds.isEmpty()) {
+            var hopItems = items.relatedWithHops(exec, seeds, NEIGHBOR_LIMIT);
+            if (hopItems != null && !hopItems.isEmpty()) {
+                for (var rel : hopItems) {
+                    if (scope != null && !scope.isBlank() && !scope.equals(rel.item().scope())) {
+                        continue;
+                    }
+                    all.putIfAbsent(rel.item().id(), rel.item());
+                    neighborHops.merge(rel.item().id(), rel.hop(), Math::min);
+                }
+            } else {
+                var legacyNeighbors = items.related(exec, seeds, NEIGHBOR_LIMIT);
+                if (legacyNeighbors != null) {
+                    for (var item : legacyNeighbors) {
+                        if (scope != null && !scope.isBlank() && !scope.equals(item.scope())) {
+                            continue;
+                        }
+                        all.putIfAbsent(item.id(), item);
+                        neighborHops.putIfAbsent(item.id(), 1);
+                    }
+                }
+            }
+        }
+        Map<Long, Double> lexicalScores = new HashMap<>();
+        for (int i = 0; i < lexical.size(); i++) {
+            lexicalScores.put(lexical.get(i).id(), 0.70d / (1.0d + i * 0.08d));
+        }
+        Map<Long, Double> rrf = HybridFusion.rrfScores(
+                List.of(lexicalIds, semanticIds), HybridFusion.DEFAULT_RRF_K);
+        return score(query, qvec, new ArrayList<>(all.values()), cap, lexicalScores, cosineById, neighborHops, rrf);
     }
 
     /**
@@ -99,27 +158,56 @@ public class MemoryItemRecall {
     }
     public Object evidence(MemoryExec exec,long id,int offset,int limit) { return items.evidence(exec,id,offset,limit); }
 
-    /** 候选 → 向量余弦打分 → 三轴加权 → 门控 → 排序（无作用域与有作用域两条读路径共用） */
-    private List<Hit> score(String query, List<MemoryItemStore.ItemRow> candidates, int limit) {
-        return score(queryVector(query),candidates,limit,Map.of());
-    }
-
-    private List<Hit> score(float[] qvec,List<MemoryItemStore.ItemRow> candidates,int limit,Map<Long,Double> lexical) {
-        int cap = Math.max(1, Math.min(limit, LIMIT_MAX));
+    /** 统一融合打分：复用单遍向量分 + 词法 BM25 + RRF 多路协同 + 两跳衰减图邻接加成 + 可选 Rerank 精排 */
+    private List<Hit> score(String query, float[] qvec, List<MemoryItemStore.ItemRow> candidates, int cap,
+                            Map<Long, Double> lexical, Map<Long, Double> knownCosine,
+                            Map<Long, Integer> neighborHops, Map<Long, Double> rrf) {
         if (candidates.isEmpty()) {
             return List.of();
         }
-        Map<Long, float[]> vecs = qvec == null ? Map.of()
-                : vectors.byItemIds(embedding.model(),
-                        candidates.stream().map(MemoryItemStore.ItemRow::id).toList());
+        // 只为尚未在单遍 nearestScored 中算过余弦的候选（受保护/仅词法/图邻接）按需补取向量，消除双遍扫描
+        Map<Long, Double> cosines = new HashMap<>(knownCosine);
+        if (qvec != null) {
+            List<Long> missing = candidates.stream()
+                    .map(MemoryItemStore.ItemRow::id)
+                    .filter(id -> !cosines.containsKey(id))
+                    .toList();
+            if (!missing.isEmpty()) {
+                Map<Long, float[]> extra = vectors.byItemIds(embedding.model(), missing);
+                for (var entry : extra.entrySet()) {
+                    cosines.put(entry.getKey(), Math.max(0d, VectorMath.cosine(qvec, entry.getValue())));
+                }
+            }
+        }
         double min = Math.max(0d, props.getMinScore());
         List<Hit> hits = new ArrayList<>();
         for (MemoryItemStore.ItemRow it : candidates) {
-            float[] v = vecs.get(it.id());
-            double score = Math.max(lexical.getOrDefault(it.id(),0d),qvec == null || v == null ? 0d
-                    : Math.max(0d, VectorMath.cosine(qvec, v))) * weight(it);
-            /* 门控：非固定条目低于阈值不返回——宁可不注入，也不给 system 灌噪声 */
-            if (!cc.ginpika.rukksh.ai.memory.MemoryVocabulary.isProtected(it.owner(), it.scope(), it.pinned(), it.retention()) && score < min) {
+            double lex = lexical.getOrDefault(it.id(), 0d);
+            double cos = Math.max(0d, cosines.getOrDefault(it.id(), 0d));
+            double base;
+            if (qvec != null && lex > 0d && cos < 0.15d && !containsExactAnchor(it, query)) {
+                // 向量模型在线时，纯单次 trigram 偶发碰撞但语义余弦极低（<0.15）且无强词精确命中，降权防噪声击穿 minScore
+                base = Math.max(cos, lex * 0.35d);
+            } else {
+                base = Math.max(lex, cos);
+            }
+            // 多路协同：词法与向量同时命中时给予温和 RRF 加成，提升共识条目排序
+            Integer hop = neighborHops.get(it.id());
+            if (lex > 0d && cos > 0d) {
+                base = Math.min(1.0d, base + Math.min(0.15d, rrf.getOrDefault(it.id(), 0d) * 4.0d));
+            } else if (hop != null && lex == 0d && qvec != null) {
+                // 两跳衰减图邻接加成：要求邻接条目自身具备基本语义相关性，绝不放行无关图噪声
+                if (hop == 1 && cos >= NEIGHBOR_MIN_COSINE) {
+                    base = Math.min(1.0d, cos + HOP1_PROXIMITY_BOOST);
+                } else if (hop == 2 && cos >= HOP2_MIN_COSINE) {
+                    base = Math.min(1.0d, cos + HOP2_PROXIMITY_BOOST);
+                }
+            }
+            double score = base * weight(it) * evolutionFactor(it);
+            /* 门控：非受保护条目低于阈值不返回——宁可不注入，也不给上下文灌噪声 */
+            boolean isProtected = cc.ginpika.rukksh.ai.memory.MemoryVocabulary.isProtected(
+                    it.owner(), it.scope(), it.pinned(), it.retention());
+            if (!isProtected && score < min) {
                 continue;
             }
             hits.add(new Hit(it, it.pinned() ? Math.max(score, min) : score));
@@ -132,6 +220,7 @@ public class MemoryItemRecall {
             int c = Double.compare(b.score(), a.score());
             return c != 0 ? c : Long.compare(b.item().id(), a.item().id());
         });
+        hits = maybeRerank(query, hits);
         List<Hit> selected = new ArrayList<>();
         int ordinary = 0;
         for (Hit h : hits) {
@@ -141,6 +230,105 @@ public class MemoryItemRecall {
             }
         }
         return selected;
+    }
+
+    /**
+     * Memory v7 演化乘子：时间衰减（Recency Decay）× 访问频次强化（Access Boost）× 显著性（Salience）。
+     * - 稳定规则/画像/方法/事实衰减极慢（半衰期 > 300 天）；情景/检查点衰减较快；
+     * - 设下限 0.72 保证高语义相关性的陈年事实仍可召回，但近期活跃决策优先排前。
+     */
+    static double evolutionFactor(MemoryItemStore.ItemRow it) {
+        if (it == null) return 1.0d;
+        long now = System.currentTimeMillis();
+        long refTime = it.lastAccessedAt() != null && it.lastAccessedAt() > 0
+                ? it.lastAccessedAt()
+                : (it.updatedAt() > 0 ? it.updatedAt() : it.createdAt());
+        double ageDays = refTime > 0 && now > refTime ? (now - refTime) / 86_400_000.0d : 0d;
+        String scope = it.scope() == null ? "" : it.scope();
+        double lambda = switch (scope) {
+            case "episode", "checkpoint" -> 0.025d;
+            case "open_issue" -> 0.005d;
+            case "directive", "profile" -> 0.0005d;
+            default -> 0.002d;
+        };
+        double recency = 0.72d + 0.28d * Math.exp(-lambda * ageDays);
+        double freqBoost = 1.0d + Math.min(0.15d, 0.04d * Math.log1p(Math.max(0, it.accessCount())));
+        double salience = 0.92d + 0.16d * Math.max(0.0d, Math.min(1.0d, it.salience()));
+        return recency * freqBoost * salience;
+    }
+
+    /** 可选精排：若系统配置了 Rerank 模型，仅对非受保护的普通候选前 20 条做精排；不可用或失败时无感回退。 */
+    private List<Hit> maybeRerank(String query, List<Hit> sorted) {
+        if (rerank == null || query == null || query.isBlank()) {
+            return sorted;
+        }
+        List<Hit> protectedHits = new ArrayList<>();
+        List<Hit> ordinaryHits = new ArrayList<>();
+        for (Hit h : sorted) {
+            if (cc.ginpika.rukksh.ai.memory.MemoryVocabulary.isProtected(h.item().owner(),
+                    h.item().scope(), h.item().pinned(), h.item().retention())) {
+                protectedHits.add(h);
+            } else {
+                ordinaryHits.add(h);
+            }
+        }
+        int pool = Math.min(ordinaryHits.size(), RERANK_POOL);
+        if (pool <= 1) {
+            return sorted;
+        }
+        List<Hit> head = ordinaryHits.subList(0, pool);
+        List<String> docs = head.stream().map(h -> oneLine(h.item(), 500)).toList();
+        Optional<double[]> scores;
+        try {
+            scores = rerank.score(query, docs);
+        } catch (RuntimeException e) {
+            log.warn("记忆精排失败，回退融合序：{}", e.getMessage());
+            return sorted;
+        }
+        if (scores.isEmpty() || scores.get().length != pool) {
+            return sorted;
+        }
+        double[] raw = scores.get();
+        double rerankMin = Math.max(0d, props.getRerankMinScore());
+        List<Hit> rerankedHead = new ArrayList<>(pool);
+        for (int i = 0; i < pool; i++) {
+            double r = Double.isFinite(raw[i]) ? Math.max(0d, raw[i]) : 0d;
+            if (r < rerankMin) {
+                continue; // 精排判定与当前问题无关，直接剔除噪声
+            }
+            Hit old = head.get(i);
+            // 写回精排真实分数（轻微保留层级/域权重），确保下游 MemorySnapshotBuilder 按 score 排序不会推翻精排结果
+            double effective = r * (0.85d + 0.15d * Math.min(2.0d, weight(old.item())));
+            rerankedHead.add(new Hit(old.item(), effective));
+        }
+        rerankedHead.sort((a, b) -> {
+            int c = Double.compare(b.score(), a.score());
+            return c != 0 ? c : Long.compare(b.item().id(), a.item().id());
+        });
+        List<Hit> out = new ArrayList<>(sorted.size());
+        out.addAll(protectedHits);
+        out.addAll(rerankedHead);
+        out.addAll(ordinaryHits.subList(pool, ordinaryHits.size()));
+        return out;
+    }
+
+    /** 强词锚点判定：命中 >=3 字符英文/代码标识或 >=4 字连续中文短语时，允许词法路径保留高分 */
+    private static boolean containsExactAnchor(MemoryItemStore.ItemRow it, String query) {
+        if (query == null || query.isBlank()) return false;
+        String hay = ((it.title() == null ? "" : it.title()) + " " + (it.body() == null ? "" : it.body()))
+                .toLowerCase(java.util.Locale.ROOT);
+        var parsed = cc.ginpika.rukksh.ai.core.util.QueryTerms.parse(query);
+        for (String en : parsed.enTokens()) {
+            if (en.length() >= 3 && hay.contains(en)) {
+                return true;
+            }
+        }
+        for (String phrase : parsed.cnPhrases()) {
+            if (phrase.length() >= 4 && hay.contains(phrase)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

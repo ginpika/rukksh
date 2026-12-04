@@ -100,7 +100,7 @@ export function DebugManifests({ manifests }: { manifests: ContextManifest[] }) 
   if (!manifests.length) {
     return (
       <p className="debug-record-empty">
-        暂无出站记录。开启 <code>CONTEXT_EPHEMERAL_CHAT</code> 并发起一轮对话后可查看。
+        暂无出站记录。发起一轮单聊对话后即可在此查看实际出站上下文。
       </p>
     )
   }

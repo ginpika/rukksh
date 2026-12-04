@@ -31,7 +31,7 @@ public class UpdateWorkProjectTool extends WorkProjectTool {
         projectFields(props);
         props.putObject("status").put("type", "string").putArray("enum").add("active").add("paused").add("archived");
         basis(props);
-        schema.putArray("required").add("project_id").add("basis");
+        schema.putArray("required").add("project_id");
         return schema;
     }
 }

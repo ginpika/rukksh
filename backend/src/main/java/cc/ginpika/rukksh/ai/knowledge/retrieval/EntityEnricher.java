@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.ai.knowledge.retrieval;
 
+import cc.ginpika.rukksh.ai.core.util.QueryTerms;
 import cc.ginpika.rukksh.ai.knowledge.store.GraphStore;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -26,10 +27,8 @@ public final class EntityEnricher {
     }
 
     public Result enrich(QueryTerms.Parsed q) {
-        List<String> terms = new ArrayList<>();
-        terms.addAll(q.enTokens());
-        terms.addAll(q.cnRuns());
-        if (q.raw().length() >= 2 && q.raw().length() <= 40) {
+        List<String> terms = new ArrayList<>(QueryTerms.entityTerms(q, 12));
+        if (q.raw().length() >= 2 && q.raw().length() <= 24 && !terms.contains(q.raw().trim())) {
             terms.add(q.raw().trim());
         }
         List<GraphStore.Entity> anchors = store.lookup(terms, 6);
@@ -62,7 +61,16 @@ public final class EntityEnricher {
                 .toList();
         List<GraphStore.Entity> all =
                 store.entitiesByIds(visited);
-        List<Long> chunkIds = store.chunkIdsForEntities(anchors.stream().map(GraphStore.Entity::id).toList(), 12);
-        return new Result(anchors, all, edges, chunkIds);
+        // 锚点 chunk 优先，同时纳入 1~2 跳 BFS 邻居关联的 chunk，让图谱多跳真正增强 RAG 召回
+        LinkedHashSet<Long> mergedChunks = new LinkedHashSet<>(
+                store.chunkIdsForEntities(anchors.stream().map(GraphStore.Entity::id).toList(), 12));
+        if (mergedChunks.size() < 16 && visited.size() > anchors.size()) {
+            List<String> neighbors = visited.stream()
+                    .filter(id -> anchors.stream().noneMatch(a -> a.id().equals(id)))
+                    .limit(18)
+                    .toList();
+            mergedChunks.addAll(store.chunkIdsForEntities(neighbors, 16 - mergedChunks.size()));
+        }
+        return new Result(anchors, all, edges, List.copyOf(mergedChunks));
     }
 }

@@ -47,17 +47,27 @@ public final class MemoryPolicy {
 
     /** Historical reads keep authorization and retraction rules, but may inspect expired/archived versions. */
     public static String visibleSql(String itemTable, boolean historical) {
+        return visibleSql(itemTable, historical, false);
+    }
+
+    /**
+     * 可见性 SQL 谓词。{@code includeInternalMetadata=false}（默认，供个人记忆召回）严格屏蔽
+     * {@code graph_metadata}/{@code project_document}/{@code system_anchor}，防止知识图谱实体 JSON 或项目全文污染个人记忆召回。
+     */
+    public static String visibleSql(String itemTable, boolean historical, boolean includeInternalMetadata) {
         String lifetime = historical ? "(? IS NOT NULL) AND (? IS NOT NULL) "
                 : "superseded_by IS NULL AND (valid_until IS NULL OR valid_until > ?) AND (expires_soft IS NULL OR expires_soft > ?) "
                 + "AND (COALESCE(json_extract(temporal_json,'$.kind'),'')<>'state' OR "
                 + "((json_extract(temporal_json,'$.start') IS NULL OR json_extract(temporal_json,'$.start')<=unixepoch('now')*1000) "
                 + "AND (invalid_at IS NULL OR invalid_at>unixepoch('now')*1000))) ";
+        String internalFilter = includeInternalMetadata ? ""
+                : "AND COALESCE(source_kind,'') NOT IN ('graph_metadata','project_document','system_anchor') ";
         return lifetime
+                + internalFilter
                 + "AND (identity IS NULL OR identity<>'FICTION' OR ?='FICTION' OR ?=1) "
                 + (historical ? "AND (status IN ('active','archived','superseded','expired') OR (? = 1 AND status = 'archived')) AND ("
                         : "AND (status = 'active' OR (? = 1 AND status = 'archived')) AND (")
                 + "(owner = 'USER' AND domain = 'USER_PROFILE') "
-                + "OR (owner = 'KNOWLEDGE' AND domain = 'KNOWLEDGE' AND layer = 'L1') "
                 + "OR (owner = 'PROJECT' AND project_id = ? AND (layer = 'L1' "
                 + "    OR (layer = 'L2' AND agent_id = ?) "
                 + "    OR (layer = 'L3' AND (session_id = ? OR task_id = ?)))) "
@@ -77,7 +87,7 @@ public final class MemoryPolicy {
         long now = System.currentTimeMillis();
         String agent = e.agentOrBuiltin();
         int human = e.human() ? 1 : 0;
-        List<Object> args = new ArrayList<>(17);
+        List<Object> args = new ArrayList<>(19);
         args.add(now);              // valid_until
         args.add(now);              // expires_soft
         args.add(e.identityOrInferred().name());
@@ -111,7 +121,7 @@ public final class MemoryPolicy {
             return "USER_PROFILE".equals(domain);
         }
         if ("KNOWLEDGE".equals(owner)) {
-            return "KNOWLEDGE".equals(domain) && "L1".equals(layer);
+            return false; // 物理隔离：文档知识图谱经独立 KnowledgeProvider/GraphStore 检索，不混入个人记忆召回
         }
         if ("PROJECT".equals(owner)) {
             return eq(e.projectId(), projectId) && ("L1".equals(layer)

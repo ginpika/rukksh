@@ -63,10 +63,13 @@ public class ChatSessionService {
     private final TaskStore tasks;
     private ProjectWorkflowService projectWorkflows;
     private cc.ginpika.rukksh.project.ProjectProgressStore projectProgress;
+    private SubagentToolPort subagents;
     @org.springframework.beans.factory.annotation.Autowired
     public void setProjectProgress(cc.ginpika.rukksh.project.ProjectProgressStore progress) { projectProgress=progress; }
     @org.springframework.beans.factory.annotation.Autowired
     public void setProjectWorkflows(ProjectWorkflowService workflows) { this.projectWorkflows=workflows; }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSubagents(SubagentToolPort subagents) { this.subagents = subagents; }
 
     public ChatSessionService(HubSessionStore sessions, ChatMessageStore messages,
                               ChatLiveStore live, SessionTodoService todo, ObjectMapper om,
@@ -167,6 +170,7 @@ public class ChatSessionService {
     public ChatDtos.SessionDeleted delete(String hubId) {
         sessions.findById(hubId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
+        if (subagents != null) subagents.cancelSession(hubId);
         turns.deleteBySession(hubId);
         int removed = messages.deleteBySession(hubId);
         todo.clear(hubId);
@@ -248,6 +252,7 @@ public class ChatSessionService {
         taskIds.forEach(id -> checkpoints.save(id, null));
         int removed = messages.deleteFrom(hubId, target.id());
         sessions.invalidateContextStage(hubId);
+        if (subagents != null) subagents.cancelSession(hubId);
         // 数据库回退成功后再裁剪内存；写入前的来源校验同时挡住已经在提炼中的旧批次。
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(

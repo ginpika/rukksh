@@ -93,8 +93,8 @@ public class MemoryRetractionStore {
                         System.currentTimeMillis(), work.id());
             }
         }
-        // 混合多轮产出的摘要不能靠删掉一个引用还原正文，整条失效，避免保留被丢弃的结论。
-        var allItems = items.listAll();
+        // 混合多轮产出的摘要不能靠删掉一个引用还原正文，整条失效，避免保留被丢弃的结论；仅扫非知识库未撤销条目。
+        var allItems = items.listRetractablePersonal();
         Set<Long> revoked = new HashSet<>();
         boolean changed;
         do {
@@ -135,6 +135,17 @@ public class MemoryRetractionStore {
             }
         }
         if(graph!=null) graph.retractSources(refs);
+        for (String turn : turnIds) {
+            jdbc.update("DELETE FROM memory_snapshot WHERE turn_id = ?", turn);
+        }
+        for (Long id : revoked) {
+            jdbc.update("UPDATE memory_snapshot SET content_json = NULL "
+                            + "WHERE content_json IS NOT NULL AND ("
+                            + "CASE WHEN json_valid(item_ids) AND json_type(item_ids) = 'array' "
+                            + "THEN EXISTS (SELECT 1 FROM json_each(item_ids) WHERE CAST(value AS INTEGER) = ?) "
+                            + "ELSE (',' || REPLACE(COALESCE(item_ids, ''), ' ', '') || ',') LIKE ('%,' || ? || ',%') END)",
+                    id, id);
+        }
         for (Source event : events) {
             if (refs.contains("memory_event:" + event.id())) {
                 jdbc.update("DELETE FROM memory_event_embedding WHERE event_id=?", event.id());

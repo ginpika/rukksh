@@ -121,6 +121,32 @@ public class ProjectStore {
         return jdbc.update("DELETE FROM project WHERE id = ?", id);
     }
 
+    /** 读取项目关联的 Agent 成员 ID 清单（按顺序） */
+    public List<String> members(String projectId) {
+        if (projectId == null || projectId.isBlank()) {
+            return List.of();
+        }
+        return jdbc.queryForList(
+                "SELECT agent_id FROM collaboration_project_member WHERE project_id = ? ORDER BY position",
+                String.class, projectId);
+    }
+
+    /** 保存项目关联的 Agent 成员 ID 清单 */
+    @org.springframework.transaction.annotation.Transactional
+    public List<String> setMembers(String projectId, List<String> memberIds) {
+        jdbc.update("DELETE FROM collaboration_project_member WHERE project_id = ?", projectId);
+        List<String> distinct = memberIds == null ? List.of() : memberIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .map(String::strip)
+                .distinct()
+                .toList();
+        for (int i = 0; i < distinct.size(); i++) {
+            jdbc.update("INSERT INTO collaboration_project_member(project_id, agent_id, position) VALUES(?,?,?)",
+                    projectId, distinct.get(i), i);
+        }
+        return distinct;
+    }
+
     private static ProjectRow map(ResultSet rs) throws SQLException {
         return new ProjectRow(rs.getString("id"), rs.getString("user_id"), rs.getString("name"),
                 rs.getString("kind"), rs.getInt("narrative") != 0, rs.getString("status"),

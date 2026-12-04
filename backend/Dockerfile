@@ -36,7 +36,7 @@ USER rukksh
 
 # 数据统一落盘到 /data（SQLite 库 + markdown 文章目录），由 compose 卷挂载持久化
 ENV RUKKSH_DB_PATH=/data/rukksh.db \
-    RUKKSH_ARTICLE_DIR=/data/article
+    RUKKSH_DEFAULT_DATA_DIR=/data
 
 EXPOSE 18081
 VOLUME ["/data"]

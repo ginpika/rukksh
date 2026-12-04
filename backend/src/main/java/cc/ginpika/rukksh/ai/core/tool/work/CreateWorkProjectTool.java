@@ -26,7 +26,7 @@ public class CreateWorkProjectTool extends WorkProjectTool {
         var props = schema.putObject("properties");
         projectFields(props);
         basis(props);
-        schema.putArray("required").add("name").add("basis");
+        schema.putArray("required").add("name");
         return schema;
     }
 }

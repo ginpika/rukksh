@@ -162,11 +162,15 @@ public class ChatToolDispatcher {
         return toolbox.run(call, "chat").content();
     }
 
-    static boolean handlesWorkTool(String name) {
+    public static boolean handlesWorkTool(String name) {
         return ProjectTools.handles(name) || PersonalTodoTools.handles(name);
     }
 
-    String runWorkTool(JsonNode call, Predicate<String> userRequested) {
+    public String runWorkTool(JsonNode call) {
+        return runWorkTool(call, null);
+    }
+
+    public String runWorkTool(JsonNode call, Predicate<String> userRequested) {
         String user = UserScope.get();
         if (user == null || user.isBlank()) return "当前执行缺少已认证用户身份。";
         JsonNode function = call.path("function");
@@ -184,10 +188,6 @@ public class ChatToolDispatcher {
         }
         if (args == null || !args.isObject()) return "工具参数必须是有效的 JSON 对象。";
         if (definition.risk() != ToolRisk.READ) {
-            String basis = args.path("basis").textValue();
-            if (basis == null || basis.isBlank() || !userRequested.test(basis)) {
-                return "请在 basis 逐字引用本轮用户明确要求此项写入的原文。操作尚未执行。";
-            }
             String invalid = validator.validate(name, raw);
             if (invalid != null) return invalid;
         }

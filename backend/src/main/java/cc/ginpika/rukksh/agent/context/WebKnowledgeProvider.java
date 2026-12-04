@@ -15,12 +15,17 @@ public class WebKnowledgeProvider implements ContextProvider {
     public WebKnowledgeProvider(WebRetrievalService web, RagRecallRecorder recalls) { this.web = web; this.recalls = recalls; }
 
     @Override
+    public boolean dynamicTail() {
+        return true;
+    }
+
+    @Override
     public List<ContextFragment> fragments(ContextRequest req) {
         return ContextFragment.evidence("web_knowledge", systemSuffix(req));
     }
 
     public String systemSuffix(ContextRequest req) {
-        if (req.surface() != ContextRequest.Surface.CHAT || req.userQuery() == null || req.userQuery().isBlank()) return "";
+        if (req.preview() || req.surface() != ContextRequest.Surface.CHAT || req.userQuery() == null || req.userQuery().isBlank()) return "";
         String text = WebRetrievalService.render(web.search(req.userQuery(), true));
         if (!text.isBlank()) recalls.recordWebInject(req.userQuery(), text, req.agentId());
         return text;

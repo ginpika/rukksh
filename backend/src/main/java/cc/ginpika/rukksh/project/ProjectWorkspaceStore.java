@@ -23,10 +23,18 @@ public class ProjectWorkspaceStore {
         jdbc.update("INSERT INTO project_workspace(project_id,repository_id) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET repository_id=excluded.repository_id", project, repository);
     }
     public Scope scope(String session) {
-        return jdbc.query("SELECT s.mode,s.project_id,w.repository_id,(EXISTS(SELECT 1 FROM collaboration_plan c WHERE c.session_id=s.id) "
-                        + "OR EXISTS(SELECT 1 FROM collaboration_issue i WHERE i.session_id=s.id)) AS managed "
-                        + "FROM hub_session s LEFT JOIN project_workspace w ON w.project_id=s.project_id WHERE s.id=?",
-                (r,n) -> new Scope("multi-agent".equals(r.getString(1)) && (r.getString(2)!=null || r.getBoolean(4)), r.getString(2), r.getString(3)), session)
-                .stream().findFirst().orElse(new Scope(false,null,null));
+        if (session == null || session.isBlank()) {
+            return new Scope(false, null, null);
+        }
+        return jdbc.query("SELECT s.mode, s.project_id, w.repository_id "
+                        + "FROM hub_session s LEFT JOIN project_workspace w ON w.project_id = s.project_id WHERE s.id = ?",
+                (r, n) -> {
+                    String mode = r.getString(1);
+                    String projectId = r.getString(2);
+                    boolean constrained = ("group".equals(mode) || "multi-agent".equals(mode))
+                            && projectId != null && !projectId.isBlank();
+                    return new Scope(constrained, projectId, r.getString(3));
+                }, session)
+                .stream().findFirst().orElse(new Scope(false, null, null));
     }
 }

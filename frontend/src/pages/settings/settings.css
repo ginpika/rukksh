@@ -26,8 +26,6 @@
   line-height: 1.5;
 }
 
-.sl-settings:not(:has(> .sl-settings__directory)) { max-width: 48rem; }
-
 .sl-settings__content {
   display: grid;
   gap: 2rem;
@@ -36,15 +34,17 @@
 
 .sl-settings__content > section {
   min-width: 0;
-  scroll-margin-block-start: 4.5rem;
 }
 
-.sl-settings__content > section h2:focus-visible {
+.sl-settings__content > section[hidden] { display: none; }
+
+.sl-settings__content > section:focus-visible,
+.sl-settings__tabs button:focus-visible {
   outline: 2px solid var(--sl-focus-line);
-  outline-offset: 0;
+  outline-offset: -2px;
 }
 
-.sl-settings__directory {
+.sl-settings__navigation {
   position: sticky;
   z-index: 2;
   top: 0;
@@ -53,40 +53,23 @@
   background: var(--sl-bg);
 }
 
-.sl-settings__directory select {
+.sl-settings__navigation select {
   width: 100%;
-  min-width: 0;
   min-height: 2.75rem;
   padding: .375rem .625rem;
   border: 1px solid var(--sl-line);
   border-radius: 6px;
   background: var(--sl-panel);
-  clip-path: none;
   color: var(--sl-fg);
   font: inherit;
   font-size: 1rem;
 }
 
-.sl-settings__directory-label {
-  display: none;
-  margin: 0 0 .5rem;
-  padding-inline: .625rem;
-  color: var(--sl-muted);
-  font-size: .8125rem;
-  font-weight: 600;
-  letter-spacing: normal;
-  text-transform: none;
-}
+.sl-settings__tabs { display: none; }
 
-.sl-settings__directory ul {
-  display: none;
-  gap: .25rem;
-}
-
-.sl-settings__directory button {
+.sl-settings__tabs button {
   position: relative;
-  display: block;
-  width: 100%;
+  min-height: 2.25rem;
   padding: .4375rem .625rem;
   border: 0;
   border-radius: 6px;
@@ -97,46 +80,94 @@
   cursor: pointer;
 }
 
-.sl-settings__directory button:hover { background: var(--sl-hover); }
-.sl-settings__directory button[aria-current] {
+.sl-settings__tabs button:hover { background: var(--sl-hover); }
+.sl-settings__tabs button[aria-selected='true'] {
   background: var(--sl-active);
   color: var(--sl-fg);
   font-weight: 600;
 }
 
+.sl-settings__tabs button[aria-selected='true']::before {
+  position: absolute;
+  inset-block: .375rem;
+  inset-inline-start: -.5rem;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--sl-accent);
+  content: '';
+}
+
 @media (min-width: 48rem) {
-  .sl-settings:has(> .sl-settings__directory) {
+  .sl-settings:has(> .sl-settings__navigation) {
     display: grid;
     grid-template-columns: 11.5rem minmax(0, 1fr);
     align-items: start;
     gap: clamp(1.75rem, 4vw, 3rem);
   }
 
-  .sl-settings__content > section { scroll-margin-block-start: 1rem; }
-
-  .sl-settings__directory {
+  .sl-settings__navigation {
     top: 1rem;
     padding-block: 0;
     padding-inline-start: .5rem;
   }
 
-  .sl-settings__directory select { display: none; }
-  .sl-settings__directory-label { display: block; }
-  .sl-settings__directory ul { display: grid; }
-
-  .sl-settings__directory button[aria-current]::before {
-    position: absolute;
-    inset-block: .375rem;
-    inset-inline-start: -.5rem;
-    width: 3px;
-    border-radius: 3px;
-    background: var(--sl-accent);
-    content: '';
-  }
+  .sl-settings__navigation select { display: none; }
+  .sl-settings__tabs { display: grid; gap: .25rem; }
 }
 
-@media (min-width: 48rem) and (max-height: 24rem) {
-  .sl-settings__directory { position: static; }
+@media (min-width: 48rem) and (max-height: 36rem) {
+  .sl-settings__navigation { position: static; }
+}
+
+.sl-deploy__intro, .sl-deploy__env, .sl-deploy__readonly span { color: var(--sl-muted); }
+.sl-deploy__status, .sl-deploy__error { margin-block: .75rem; }
+.sl-deploy__status, .sl-deploy__pending { color: var(--sl-link); }
+.sl-deploy__error { color: var(--sl-danger); }
+.sl-deploy__pending { display: block; }
+.sl-deploy__form, .sl-deploy__group { min-inline-size: 0; }
+.sl-deploy__group { margin-block-start: 1.25rem; }
+.sl-deploy__group legend { padding: 0; font-weight: 600; }
+.sl-deploy__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: .75rem;
+  margin-block-start: .5rem;
+}
+.sl-deploy__field {
+  min-width: 0;
+  padding: .75rem;
+  border: 1px solid var(--sl-line);
+  border-radius: 8px;
+  background: var(--sl-panel);
+}
+.sl-deploy__env { display: block; margin-block-end: .5rem; font-size: .75rem; overflow-wrap: anywhere; }
+.sl-deploy__field :is(input:not([type='checkbox']), select) {
+  width: 100%;
+  min-height: 2.25rem;
+  padding: .375rem .5rem;
+  border: 1px solid var(--sl-line);
+  border-radius: 6px;
+  background: var(--sl-bg);
+  color: var(--sl-fg);
+  font: inherit;
+  font-size: 1rem;
+}
+.sl-deploy__field .sl-settings-field__hint:empty { display: none; }
+.sl-deploy__toggle { display: flex; gap: .5rem; align-items: center; min-height: 2.25rem; }
+.sl-deploy__toggle input { width: 1rem; height: 1rem; accent-color: var(--sl-accent); }
+.sl-deploy__readonly { display: grid; gap: .125rem; overflow-wrap: anywhere; }
+.sl-deploy__readonly span { font-size: .8125rem; }
+.sl-deploy__field button { margin-block-start: .5rem; }
+.sl-deploy__actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  margin-block-start: 1rem;
+  padding-block: .625rem;
+  border-top: 1px solid var(--sl-line);
+  background: var(--sl-bg);
 }
 
 .sl-settings-section__header {

@@ -35,6 +35,8 @@ public class SsoInterceptor implements HandlerInterceptor {
     private final DesktopProps desktopProps;
     private final SsoService ssoService;
     private final ObjectMapper objectMapper;
+    @org.springframework.beans.factory.annotation.Value("${rukksh.public-base:}")
+    private String publicBase = "";
 
     public SsoInterceptor(SsoProps props, DesktopProps desktopProps, SsoService ssoService,
                           ObjectMapper objectMapper) {
@@ -66,6 +68,11 @@ public class SsoInterceptor implements HandlerInterceptor {
         }
         if (user.isEmpty()) {
             return unauthorized(request, response);
+        }
+        if (!props.isAllowedOwner(user.get().getUsername(), user.get().getRole())) {
+            log.warn("SSO single-owner gate rejected non-owner user: {}", user.get().getUsername());
+            return jsonError(response, HttpServletResponse.SC_FORBIDDEN,
+                    Map.of("error", "owner_only", "message", "当前实例为单人私有部署，仅限所有者登录"));
         }
         request.setAttribute(ATTR, user.get());
         return true;
@@ -115,18 +122,39 @@ public class SsoInterceptor implements HandlerInterceptor {
      */
     private String redirectTarget(HttpServletRequest request) {
         String qs = request.getQueryString();
+        if (!publicBase.isBlank()) {
+            String base = publicBase.strip().replaceFirst("/+$", "");
+            return isHtmlRequest(request) ? base + request.getRequestURI() + (qs == null ? "" : "?" + qs) : base + "/";
+        }
         if (isHtmlRequest(request)) {
             String url = request.getRequestURL().toString();
             return qs == null ? url : url + "?" + qs;
         }
+        String fallbackOrigin = request.getScheme() + "://" + request.getServerName()
+                + (request.getServerPort() == 80 || request.getServerPort() == 443
+                        ? "" : ":" + request.getServerPort());
         String referer = request.getHeader("Referer");
-        if (referer != null && !referer.isBlank()) {
+        if (referer != null && !referer.isBlank() && isSameOrigin(referer, fallbackOrigin)) {
             return referer;
         }
-        return request.getScheme() + "://" + request.getServerName()
-                + (request.getServerPort() == 80 || request.getServerPort() == 443
-                        ? "" : ":" + request.getServerPort())
-                + "/";
+        return fallbackOrigin + "/";
+    }
+
+    private static boolean isSameOrigin(String url, String origin) {
+        try {
+            java.net.URI r = java.net.URI.create(url.strip());
+            java.net.URI o = java.net.URI.create(origin);
+            return r.getScheme() != null && r.getScheme().equalsIgnoreCase(o.getScheme())
+                    && r.getHost() != null && r.getHost().equalsIgnoreCase(o.getHost())
+                    && effectivePort(r) == effectivePort(o);
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private static int effectivePort(java.net.URI uri) {
+        if (uri.getPort() > 0) return uri.getPort();
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     private boolean isHtmlRequest(HttpServletRequest request) {

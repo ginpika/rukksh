@@ -72,16 +72,44 @@ public class MemoryItemEmbeddingWriter {
         });
     }
 
-    /** 扫描缺当前模型向量的条目并补齐（新建在前）：返回成功补齐的条数 */
+    /** 扫描缺当前模型向量的条目并批量补齐（新建在前）：返回成功补齐的条数 */
     public int backfill(int limit) {
         if (!embedding.configured() || limit <= 0) {
             return 0;
         }
+        var rows = vectors.itemsMissing(embedding.model(), Math.min(limit, BACKFILL_MAX));
+        if (rows.isEmpty()) {
+            return 0;
+        }
+        var validRows = new java.util.ArrayList<MemoryItemStore.ItemRow>(rows.size());
+        var texts = new java.util.ArrayList<String>(rows.size());
+        for (MemoryItemStore.ItemRow row : rows) {
+            String text = embedText(row);
+            if (!text.isBlank()) {
+                validRows.add(row);
+                texts.add(text);
+            }
+        }
+        if (validRows.isEmpty()) {
+            return 0;
+        }
         int done = 0;
-        for (MemoryItemStore.ItemRow row
-                : vectors.itemsMissing(embedding.model(), Math.min(limit, BACKFILL_MAX))) {
-            if (embedItem(row)) {
-                done++;
+        try {
+            var vecs = embedding.embedBatch(texts);
+            String model = embedding.model();
+            for (int i = 0; i < Math.min(validRows.size(), vecs.size()); i++) {
+                float[] vec = vecs.get(i);
+                if (vec != null && vec.length > 0) {
+                    var row = validRows.get(i);
+                    if (vectors.saveVersion(row.id(), model, vec, row.version() == null ? 0 : row.version())) {
+                        done++;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("批量记忆向量补齐失败，回退逐条：{}", e.getMessage());
+            for (MemoryItemStore.ItemRow row : validRows) {
+                if (embedItem(row)) done++;
             }
         }
         return done;

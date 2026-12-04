@@ -12,7 +12,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Converts the shared conversation representation to the Anthropic Messages wire format. */
-final class AnthropicMessagesRequest {
+public final class AnthropicMessagesRequest {
     static final String NATIVE_CONTENT = "_anthropic_content";
     private static final Pattern BEDROCK_HOST = Pattern.compile(
             "bedrock-(mantle|runtime)(-fips)?\\.[a-z0-9-]+\\.(api\\.aws|amazonaws\\.com(\\.cn)?)");
@@ -36,7 +36,7 @@ final class AnthropicMessagesRequest {
                 .header("anthropic-version", "2023-06-01");
     }
 
-    static ObjectNode body(ObjectNode source, ModelTarget target) {
+    public static ObjectNode body(ObjectNode source, ModelTarget target) {
         ObjectNode body = source.objectNode().put("model", target.model())
                 .put("max_tokens", maxTokens(source, target.maxOutputTokens())).put("stream", true);
         ArrayNode system = source.arrayNode();
@@ -78,8 +78,12 @@ final class AnthropicMessagesRequest {
         if ("assistant".equals(messages.get(messages.size() - 1).path("role").asText())) {
             addText(messages.addObject().put("role", "user").putArray("content"), "请根据当前对话继续。");
         }
-        if (!system.isEmpty()) body.set("system", system);
+        if (!system.isEmpty()) {
+            markEphemeralCache(system.get(system.size() - 1));
+            body.set("system", system);
+        }
         addTools(body, source);
+        markHistoryAndLastMessageCache(messages);
         for (String field : Set.of("temperature", "top_p")) {
             if (source.path(field).isNumber()) body.set(field, source.get(field));
         }
@@ -87,6 +91,51 @@ final class AnthropicMessagesRequest {
         if (stop.isTextual() && !stop.asText().isEmpty()) body.putArray("stop_sequences").add(stop.asText());
         if (stop.isArray() && !stop.isEmpty()) body.set("stop_sequences", stop.deepCopy());
         return body;
+    }
+
+    /**
+     * Place up to 2 ephemeral prompt-cache breakpoints in messages (4 total with tools + system):
+     * 1) End of the last historical assistant message before the current user turn — ensures cross-turn
+     *    history hits KV cache even when dynamic <context-reminder> blocks precede the current user input;
+     * 2) Latest cacheable content block in the final message — caches multi-round tool calls within a turn.
+     */
+    private static void markHistoryAndLastMessageCache(ArrayNode messages) {
+        int lastIndex = messages.size() - 1;
+        if (lastIndex < 0) return;
+        // Breakpoint #3: last historical assistant message before the final message
+        for (int i = lastIndex - 1; i >= 0; i--) {
+            if ("assistant".equals(messages.get(i).path("role").asText())) {
+                if (markLastCacheableBlock(messages.get(i))) {
+                    break;
+                }
+            }
+        }
+        // Breakpoint #4: latest cacheable block at the end of messages
+        for (int i = lastIndex; i >= 0; i--) {
+            if (markLastCacheableBlock(messages.get(i))) {
+                return;
+            }
+        }
+    }
+
+    private static boolean markLastCacheableBlock(JsonNode message) {
+        JsonNode content = message.path("content");
+        if (!content.isArray()) return false;
+        for (int j = content.size() - 1; j >= 0; j--) {
+            JsonNode block = content.get(j);
+            String type = block.path("type").asText();
+            if (!"thinking".equals(type) && !"redacted_thinking".equals(type)) {
+                markEphemeralCache(block);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void markEphemeralCache(JsonNode node) {
+        if (node instanceof ObjectNode obj) {
+            obj.putObject("cache_control").put("type", "ephemeral");
+        }
     }
 
     private static int maxTokens(ObjectNode source, Integer configured) {
@@ -207,6 +256,9 @@ final class AnthropicMessagesRequest {
             if (function.path("description").isTextual()) definition.set("description", function.get("description"));
             JsonNode schema = function.path("parameters");
             definition.set("input_schema", schema.isObject() ? schema.deepCopy() : body.objectNode().put("type", "object"));
+        }
+        if (!converted.isEmpty()) {
+            markEphemeralCache(converted.get(converted.size() - 1));
         }
         JsonNode choice = source.path("tool_choice");
         boolean serial = source.path("parallel_tool_calls").isBoolean() && !source.path("parallel_tool_calls").asBoolean();

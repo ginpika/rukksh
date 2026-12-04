@@ -87,10 +87,13 @@ public class MemoryRecall {
         var order=java.util.Comparator.comparingDouble((Hit h)->h.score()).thenComparingLong(h->h.event().createdAt()).thenComparingLong(h->h.event().id());
         var best=new java.util.PriorityQueue<Hit>(order);
         long after=0;
-        while(true) {
+        int scanned=0;
+        while(scanned < CANDIDATE_LIMIT) {
+        int pageSize = Math.min(256, CANDIDATE_LIMIT - scanned);
         List<MemoryEventStore.EventRow> candidates=events.page(exec,sinceMs,untilMs,kind,actor,
-                actor==null||actor.isBlank()?BACKGROUND_ACTORS:List.of(),after,256);
+                actor==null||actor.isBlank()?BACKGROUND_ACTORS:List.of(),after,pageSize);
         if(candidates.isEmpty()) break;
+        scanned += candidates.size();
         Map<Long, float[]> vecs = qvec == null ? Map.of()
                 : vectors.byEventIds(embedding.model(), candidates.stream()
                         .map(MemoryEventStore.EventRow::id).toList());

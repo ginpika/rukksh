@@ -1,7 +1,7 @@
 import { ECONOMY_NAV, KNOWLEDGE_NAV, NAV } from './nav'
 
 const hiddenRoutes = new Set([
-  '/search', '/subconscious', '/roundtable', '/workflow', '/dashboard', '/agent-conversation', '/debug', '/memory/ops',
+  '/search', '/subconscious', '/collaboration', '/roundtable', '/workflow', '/dashboard', '/agent-conversation', '/debug', '/memory/ops',
   '/todos/projects', '/todos/tasks',
 ])
 

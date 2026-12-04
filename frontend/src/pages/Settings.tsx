@@ -28,7 +28,6 @@ import ComfyUiPanel from '../components/ComfyUiPanel'
 import DeepSeekWebPanel from '../components/DeepSeekWebPanel'
 import DeepSeekBalance from '../components/DeepSeekBalance'
 import { isOfficialDeepSeek } from '../api/deepseekBalance'
-import SettingsDirectory from '../components/SettingsDirectory'
 import { PortalAppearanceContext } from '../components/portalAppearance'
 import Toast from '../components/Toast'
 import { btnDanger, btnPrimary, btnQuiet, miniBtn } from '../components/ui'
@@ -38,6 +37,8 @@ import { DraftNotice } from '../components/DraftNotice'
 import { LoadState } from '../components/LoadState'
 import { resetWindowStates, useDraftState, useRememberedState } from '../components/windowState'
 import { settingsKit } from './settings/SettingsKit'
+import SettingsTabs, { SettingsTabPanel } from './settings/SettingsTabs'
+import DeploymentPanels, { deploymentTabs } from './settings/DeploymentPanels'
 import './settings/settings.css'
 
 const SETTINGS_SECTIONS = [
@@ -47,6 +48,7 @@ const SETTINGS_SECTIONS = [
   { id: 'settings-deepseek-web', text: 'DeepSeek Search' },
   { id: 'settings-tts', text: 'TTS 语音' },
   { id: 'settings-comfyui', text: 'ComfyUI 绘图' },
+  ...deploymentTabs,
   { id: 'settings-danger', text: '危险操作' },
 ]
 
@@ -388,6 +390,8 @@ export default function Settings() {
 }
 
 function SettingsContent() {
+  const [activeTab, setActiveTab] = useState(SETTINGS_SECTIONS[0].id)
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set([SETTINGS_SECTIONS[0].id]))
   const kit = usePageKit()
   const [data, setData] = useRememberedState<SettingsView | null>('settings:data', null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
@@ -665,12 +669,15 @@ function SettingsContent() {
 
   return (
     <div className="sl-settings">
-      {data && <SettingsDirectory items={SETTINGS_SECTIONS} />}
+      {data && <SettingsTabs items={SETTINGS_SECTIONS} active={activeTab} onChange={id => {
+        setActiveTab(id)
+        setVisitedTabs(previous => previous.has(id) ? previous : new Set([...previous, id]))
+      }} />}
       <div className="sl-settings__content">
         <LoadState loading={loading} error={loadErr} hasData={!!data} label="设置" onRetry={() => { if (!busy) setRetry(v => v + 1) }} />
         {data && (
           <>
-            <section id="settings-models">
+            <SettingsTabPanel id="settings-models" active={activeTab}>
               <kit.Panel title="大模型" meta={
                 <button
                   type="button"
@@ -753,8 +760,8 @@ function SettingsContent() {
                   ))}
                 </div>
               </kit.Panel>
-            </section>
-            <section id="settings-embedding">
+            </SettingsTabPanel>
+            <SettingsTabPanel id="settings-embedding" active={activeTab}>
               <kit.Panel title="Embedding">
                 <p className="text-sm leading-relaxed text-muted">
                   向量化端点独立于大模型配置：可复用某个已配置模型的端点，或单独填写。
@@ -841,8 +848,8 @@ function SettingsContent() {
                   </button>
                 </div>
               </kit.Panel>
-            </section>
-            <section id="settings-rerank">
+            </SettingsTabPanel>
+            <SettingsTabPanel id="settings-rerank" active={activeTab}>
               <kit.Panel title="Rerank">
                 <p className="text-sm leading-relaxed text-muted">
                   检索召回后对「查询 + 文档」重新打分排序（cross-encoder 精排），端点独立于大模型配置。
@@ -954,11 +961,18 @@ function SettingsContent() {
                   </button>
                 </div>
               </kit.Panel>
-            </section>
-            <section id="settings-deepseek-web"><DeepSeekWebPanel /></section>
-            <section id="settings-tts"><TtsPanel /></section>
-            <section id="settings-comfyui"><ComfyUiPanel /></section>
-            <section id="settings-danger">
+            </SettingsTabPanel>
+            <SettingsTabPanel id="settings-deepseek-web" active={activeTab}>
+              {visitedTabs.has('settings-deepseek-web') && <DeepSeekWebPanel />}
+            </SettingsTabPanel>
+            <SettingsTabPanel id="settings-tts" active={activeTab}>
+              {visitedTabs.has('settings-tts') && <TtsPanel />}
+            </SettingsTabPanel>
+            <SettingsTabPanel id="settings-comfyui" active={activeTab}>
+              {visitedTabs.has('settings-comfyui') && <ComfyUiPanel />}
+            </SettingsTabPanel>
+            <DeploymentPanels active={activeTab} models={data.models} />
+            <SettingsTabPanel id="settings-danger" active={activeTab}>
               <kit.Panel title="危险操作">
                 <p className="text-sm leading-relaxed text-muted">以下操作不可撤销，请谨慎执行。</p>
                 <div className="sl-settings__danger-row">
@@ -979,7 +993,7 @@ function SettingsContent() {
                   </button>
                 </div>
               </kit.Panel>
-            </section>
+            </SettingsTabPanel>
           </>
         )}
       </div>

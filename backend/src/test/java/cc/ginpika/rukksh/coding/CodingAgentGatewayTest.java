@@ -58,7 +58,7 @@ class CodingAgentGatewayTest {
     }
     private final cc.ginpika.rukksh.project.ProjectWorkspaceStore projectWorkspaces=mock(cc.ginpika.rukksh.project.ProjectWorkspaceStore.class);
     private final CodingService facade=spy(new CodingService(new CodingProps(),store,files,mock(CodingProcesses.class),
-            tools,context,loop,settings,json,projects,agent,projectWorkspaces,mock(cc.ginpika.rukksh.project.ProjectWorkExecution.class)));
+            tools,context,loop,settings,json,projects,agent,projectWorkspaces));
     private final Run run=new Run("r1",1,"alice","p1","goal","agent-model",Mode.PLAN,Runner.WORKSPACE,"QUEUED",1,0,null,null,"NOT_RUN",null,0,0);
 
     @AfterEach void close(){facade.close();}

@@ -161,6 +161,10 @@ public class ChatMessageStore {
      *
      * @return 复制的行数
      */
+    /**
+     * 按 id 升序复制源会话 upToId 及以前的消息到目标分支会话（跳过 agent_message_sent）。
+     * Round 3：单人个人助手下分支即独立快照，不再写入历史 R2 origin 联动失效映射或 R3 派生依赖级联。
+     */
     public int copyUpTo(String fromSession, String toSession, long upToId) {
         List<CopyRow> rows = jdbc.query(
                 "SELECT id, role, content, reasoning, trace, tool_rounds, kind, meta, topic_id, "
@@ -177,65 +181,27 @@ public class ChatMessageStore {
         if (rows.isEmpty()) {
             return 0;
         }
-        long revision = jdbc.queryForObject(
-                "SELECT COALESCE(context_scope_revision, 0) FROM hub_session WHERE id = ?",
-                Long.class, fromSession);
-        Map<Long, Long> idMapping = new java.util.HashMap<>();
-        long now = System.currentTimeMillis();
         int copied = 0;
         for (CopyRow row : rows) {
-            long newId = insertCopy(toSession, row);
-            if (newId > 0) {
-                jdbc.update("INSERT INTO chat_message_origin(message_id, origin_session_id, "
-                                + "origin_message_id, origin_scope_revision, created_at) VALUES(?,?,?,?,?)",
-                        newId, fromSession, row.id(), revision, now);
-                idMapping.put(row.id(), newId);
+            if (insertCopy(toSession, row) > 0) {
                 copied++;
             }
         }
-        copyDependencies(fromSession, toSession, idMapping, now);
         return copied;
     }
 
-    /**
-     * 派生内容的依赖随副本一起迁移（R3）：message 引用改指本会话的对应副本（副本失效时依赖随之失效），
-     * artifact/subagent 引用保持原样——它们在分支会话里本就不可用，依赖因此判失效，派生副本退出模型范围。
-     */
-    private void copyDependencies(String fromSession, String toSession, Map<Long, Long> idMapping, long now) {
-        if (idMapping.isEmpty()) {
-            return;
+    /** Context Engine v3 SQL 切片读取：仅拉取水位之后的消息，避免已压缩历史每轮全量反序列化与磁盘读附件 */
+    public List<MessageRow> listBySessionAfter(String sessionId, long afterId) {
+        if (afterId <= 0) {
+            return listBySession(sessionId);
         }
-        List<String[]> deps = jdbc.query(
-                "SELECT d.message_id, d.ref FROM chat_message_dependency d "
-                        + "JOIN chat_message m ON m.id = d.message_id "
-                        + "WHERE m.session_id = ? ORDER BY d.message_id, d.ref",
-                (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, fromSession);
-        for (String[] dep : deps) {
-            Long target = idMapping.get(Long.parseLong(dep[0]));
-            if (target == null) {
-                continue;
-            }
-            String ref = dep[1];
-            if (ref != null && ref.startsWith("message:")) {
-                int end = ref.indexOf(':', "message:".length());
-                try {
-                    Long original = Long.valueOf(end < 0
-                            ? ref.substring("message:".length())
-                            : ref.substring("message:".length(), end));
-                    Long mapped = idMapping.get(original);
-                    if (mapped != null) {
-                        ref = "message:" + mapped + (end < 0 ? "" : ref.substring(end));
-                    }
-                } catch (NumberFormatException ignored) {
-                    // 非 message:<id> 形态的引用保持原样
-                }
-            }
-            jdbc.update("INSERT OR IGNORE INTO chat_message_dependency(message_id, ref, created_at) "
-                    + "VALUES(?,?,?)", target, ref, now);
-        }
+        return jdbc.query(
+                "SELECT id, session_id, role, content, reasoning, trace, tool_rounds, kind, meta, created_at, attachments "
+                        + "FROM chat_message WHERE session_id = ? AND id > ? ORDER BY id",
+                ChatMessageStore::map, sessionId, afterId);
     }
 
-    /** 为一条派生消息记录持久依赖（R3）：任一来源失效，该消息退出模型请求与回读。 */
+    /** 为一条派生消息记录持久依赖（保留兼容签名；R3 级联隐藏已于 Round 3 移除） */
     public void insertDependencies(long messageId, java.util.Collection<String> refs) {
         if (messageId <= 0 || refs == null || refs.isEmpty()) {
             return;

@@ -7,8 +7,9 @@ import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.memory.MemoryConsolidator;
 import cc.ginpika.rukksh.ai.memory.MemoryHealthService;
+import cc.ginpika.rukksh.ai.memory.MemoryItemEmbeddingWriter;
+import cc.ginpika.rukksh.ai.memory.MemoryMaintenanceService;
 import cc.ginpika.rukksh.ai.memory.MemoryMetrics;
-import cc.ginpika.rukksh.ai.memory.MemoryPromoter;
 import cc.ginpika.rukksh.ai.memory.MemoryPublisher;
 import cc.ginpika.rukksh.ai.memory.MemoryPurgeService;
 import cc.ginpika.rukksh.ai.memory.MemoryTemporalService;
@@ -68,12 +69,16 @@ public class MemoryController {
     private final MemoryTemporalService temporal;
     /** 显式遗忘（memory-v6 §12.5）：先预览后执行 */
     private final MemoryPurgeService purge;
-    /** 提升扫描（memory-v6 §9.3）：L2 → L4 候选 */
-    private final MemoryPromoter promoter;
     /** 写入审计（memory-v6 §6.1）：revision 查询 */
     private final MemoryRevisionStore revisionsStore;
     /** 工作状态恢复（memory-v6 §9.2）：检查点 → 工作集 */
     private final WorkingSetRestorer restorer;
+    /** 全局重置收口（含 reset 边界，防止清空期间异步提炼复活旧条目） */
+    private final MemoryMaintenanceService maintenance;
+    /** 新增/编辑后立即触发异步补向量 */
+    private final MemoryItemEmbeddingWriter embeddings;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore memoryGraph;
 
     public MemoryController(HubSessionStore hubSessions, ProjectStore projects,
                             MemoryItemStore items, MemoryConsolidator consolidator,
@@ -81,8 +86,9 @@ public class MemoryController {
                             MemoryEdgeStore edges, WorkingSetService workingSet,
                             MemoryHealthService health, TaskStore tasks,
                             MemoryTemporalService temporal, MemoryPurgeService purge,
-                            MemoryPromoter promoter, MemoryRevisionStore revisionsStore,
-                            WorkingSetRestorer restorer) {
+                            MemoryRevisionStore revisionsStore, WorkingSetRestorer restorer,
+                            MemoryMaintenanceService maintenance,
+                            MemoryItemEmbeddingWriter embeddings) {
         this.hubSessions = hubSessions;
         this.projects = projects;
         this.items = items;
@@ -95,9 +101,10 @@ public class MemoryController {
         this.tasks = tasks;
         this.temporal = temporal;
         this.purge = purge;
-        this.promoter = promoter;
         this.revisionsStore = revisionsStore;
         this.restorer = restorer;
+        this.maintenance = maintenance;
+        this.embeddings = embeddings;
     }
 
     /** 摘要：按 scope 分组（记忆页首屏）+ 候选/共享/待接收/工作集计数 */
@@ -170,6 +177,7 @@ public class MemoryController {
                 req.identity() == null ? MemoryIdentity.REAL : MemoryIdentity.parse(req.identity()));
         long id = items.insert(own, gov, scope, blank(req.title()), body, 0.9,
                 MemoryItemStore.SOURCE_MANUAL, req.validUntil(), null);
+        if (embeddings != null) embeddings.complementAsync(id);
         return ItemView.of(require(id));
     }
 
@@ -188,6 +196,7 @@ public class MemoryController {
                 throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT, "版本冲突，请刷新后重试");
             }
         }
+        if (embeddings != null) embeddings.complementAsync(id);
         return ItemView.of(require(id));
     }
 
@@ -238,10 +247,12 @@ public class MemoryController {
         return new CountResult(consolidator.consolidate());
     }
 
-    /** 清空全部记忆 */
+    /** 清空全部记忆（走统一重置收口：设置 reset 边界并清空全部派生表，保留规范项目文档） */
     @DeleteMapping
+    @org.springframework.transaction.annotation.Transactional
     public CountResult clear() {
-        return new CountResult(items.clearAll());
+        maintenance.beginReset();
+        return new CountResult(maintenance.clearAll(false).items());
     }
 
     // ---------------------------------------------------------------- 画像候选
@@ -442,12 +453,6 @@ public class MemoryController {
     @PostMapping("/purge")
     public CountResult executePurge(@RequestBody(required = false) PurgeRequest req) {
         return new CountResult(purge.purge(filterOf(req)));
-    }
-
-    /** 触发一次提升扫描（L2 → L4 候选）：只产候选，落地走 /promotions/{id}/apply */
-    @PostMapping("/promote/scan")
-    public CountResult promoteScan() {
-        return new CountResult(promoter.scan());
     }
 
     private static MemoryPurgeService.Filter filterOf(PurgeRequest req) {
@@ -662,6 +667,22 @@ public class MemoryController {
 
     /** 共享请求体 */
     public record ShareRequest(String toKind, String toRef, String note) {
+    }
+
+    /**
+     * 统一 Graph Memory 实体演化时间线：按实体 ID 或实体名查看其所有 active / superseded 记忆历史与一跳图谱邻居。
+     */
+    @GetMapping("/entities/{entityId}/timeline")
+    public cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore.EntityTimeline entityTimeline(
+            @PathVariable String entityId,
+            @RequestParam(defaultValue = "40") int limit) {
+        if (memoryGraph == null) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "记忆图谱存储未就绪");
+        }
+        return memoryGraph.entityTimeline(entityId, limit)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.NOT_FOUND, "未找到图谱实体: " + entityId));
     }
 
     /** 变更条数结果 */

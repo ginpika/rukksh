@@ -24,6 +24,9 @@ public class MemorySnapshotStore {
                               long watermark, List<Long> itemIds, int tokens, long builtAt, String contentJson) {
     }
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
     private final JdbcTemplate jdbc;
 
     public MemorySnapshotStore(JdbcTemplate jdbc) {
@@ -36,7 +39,7 @@ public class MemorySnapshotStore {
         return max == null ? 0L : max;
     }
 
-    /** 落一条回放记录（同 turnId 覆盖；条目列表序列化为逗号分隔的 id） */
+    /** 落一条回放记录（同 turnId 覆盖；条目列表序列化为标准 JSON 数组，兼容 json_each 查询） */
     public void save(MemorySnapshot snapshot, int tokens) {
         if (snapshot == null || snapshot.turnId() == null || snapshot.turnId().isBlank()) {
             return;
@@ -72,6 +75,11 @@ public class MemorySnapshotStore {
         return jdbc.update("DELETE FROM memory_snapshot");
     }
 
+    /** 清理超过保留期的历史回放快照，防止 memory_snapshot.content_json 无限膨胀 */
+    public int pruneOlderThan(long cutoffMs) {
+        return jdbc.update("DELETE FROM memory_snapshot WHERE built_at < ?", cutoffMs);
+    }
+
     public List<SnapshotRow> recent(String agentId, String projectId, String sessionId, int limit) {
         StringBuilder sql = new StringBuilder("SELECT turn_id, session_id, agent_id, project_id, watermark, "
                 + "item_ids, tokens, built_at, content_json FROM memory_snapshot WHERE 1=1");
@@ -87,27 +95,34 @@ public class MemorySnapshotStore {
 
     private static String join(List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
-            return "";
+            return "[]";
         }
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder("[");
         for (Long id : ids) {
             if (id == null) {
                 continue;
             }
-            if (sb.length() > 0) {
+            if (sb.length() > 1) {
                 sb.append(',');
             }
             sb.append(id);
         }
-        return sb.toString();
+        return sb.append(']').toString();
     }
 
     private static List<Long> split(String text) {
         if (text == null || text.isBlank()) {
             return List.of();
         }
+        String raw = text.trim();
+        if (raw.startsWith("[") && raw.endsWith("]")) {
+            raw = raw.substring(1, raw.length() - 1).trim();
+        }
+        if (raw.isEmpty()) {
+            return List.of();
+        }
         List<Long> out = new ArrayList<>();
-        for (String part : Arrays.asList(text.split(","))) {
+        for (String part : Arrays.asList(raw.split(","))) {
             String t = part.trim();
             if (t.isEmpty()) {
                 continue;
@@ -128,7 +143,7 @@ public class MemorySnapshotStore {
     }
 
     private static String serialize(MemorySnapshot snapshot) {
-        try { return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(snapshot); }
+        try { return JSON.writeValueAsString(snapshot); }
         catch (Exception e) { throw new IllegalStateException("快照无法序列化", e); }
     }
 

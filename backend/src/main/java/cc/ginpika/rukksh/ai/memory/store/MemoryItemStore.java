@@ -33,7 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Repository
 public class MemoryItemStore {
 
-    /** 一条记忆条目（validUntil / supersededBy 及 v5/v6 治理字段可空） */
+    /** 一条记忆条目（validUntil / supersededBy 及 v5/v6/v7 演化字段可空） */
     public record ItemRow(long id, String agentId, String scope, String title, String body,
                           double confidence, String source, boolean pinned, long validFrom,
                           Long validUntil, Long supersededBy, String sourceRefs, long createdAt,
@@ -42,7 +42,20 @@ public class MemoryItemStore {
                           String sourceKind, String evidenceLevel, String status, String retention,
                           Long version, String fingerprint, Long validAt, Long invalidAt,
                           Long learnedAt, Long expiredAt, String identity, Long promotedFrom,
+                          Long expiresSoft, String temporalJson, int accessCount,
+                          Long lastAccessedAt, double salience) {
+
+        public ItemRow(long id, String agentId, String scope, String title, String body,
+                          double confidence, String source, boolean pinned, long validFrom,
+                          Long validUntil, Long supersededBy, String sourceRefs, long createdAt,
+                          long updatedAt, String userId, String owner, String domain, String layer,
+                          String projectId, String sessionId, Long taskId, String producerAgent,
+                          String sourceKind, String evidenceLevel, String status, String retention,
+                          Long version, String fingerprint, Long validAt, Long invalidAt,
+                          Long learnedAt, Long expiredAt, String identity, Long promotedFrom,
                           Long expiresSoft, String temporalJson) {
+            this(id, agentId, scope, title, body, confidence, source, pinned, validFrom, validUntil, supersededBy, sourceRefs, createdAt, updatedAt, userId, owner, domain, layer, projectId, sessionId, taskId, producerAgent, sourceKind, evidenceLevel, status, retention, version, fingerprint, validAt, invalidAt, learnedAt, expiredAt, identity, promotedFrom, expiresSoft, temporalJson, 0, null, 0.5);
+        }
 
         public ItemRow(long id, String agentId, String scope, String title, String body,
                           double confidence, String source, boolean pinned, long validFrom,
@@ -53,7 +66,7 @@ public class MemoryItemStore {
                           Long version, String fingerprint, Long validAt, Long invalidAt,
                           Long learnedAt, Long expiredAt, String identity, Long promotedFrom,
                           Long expiresSoft) {
-            this(id, agentId, scope, title, body, confidence, source, pinned, validFrom, validUntil, supersededBy, sourceRefs, createdAt, updatedAt, userId, owner, domain, layer, projectId, sessionId, taskId, producerAgent, sourceKind, evidenceLevel, status, retention, version, fingerprint, validAt, invalidAt, learnedAt, expiredAt, identity, promotedFrom, expiresSoft, null);
+            this(id, agentId, scope, title, body, confidence, source, pinned, validFrom, validUntil, supersededBy, sourceRefs, createdAt, updatedAt, userId, owner, domain, layer, projectId, sessionId, taskId, producerAgent, sourceKind, evidenceLevel, status, retention, version, fingerprint, validAt, invalidAt, learnedAt, expiredAt, identity, promotedFrom, expiresSoft, null, 0, null, 0.5);
         }
 
         /**
@@ -105,7 +118,8 @@ public class MemoryItemStore {
             + "pinned, valid_from, valid_until, superseded_by, source_refs, created_at, updated_at, "
             + "user_id, owner, domain, layer, project_id, session_id, task_id, producer_agent, "
             + "source_kind, evidence_level, status, retention, version, fingerprint, "
-            + "valid_at, invalid_at, learned_at, expired_at, identity, promoted_from, expires_soft, temporal_json";
+            + "valid_at, invalid_at, learned_at, expired_at, identity, promoted_from, expires_soft, "
+            + "temporal_json, COALESCE(access_count, 0) AS access_count, last_accessed_at, COALESCE(salience, 0.5) AS salience";
 
     private final JdbcTemplate jdbc;
     private cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore graph;
@@ -139,7 +153,8 @@ public class MemoryItemStore {
         }
         MemoryExec scope = MemoryScopeCtx.get();
         String actorKind = scope == null ? "SYSTEM" : (scope.human() ? "USER" : "AGENT");
-        String actorId = scope == null ? null : scope.agentId();
+        String actorId = scope == null ? null
+                : (scope.human() ? (scope.userId() != null ? scope.userId() : scope.agentId()) : scope.agentId());
         String turnId = scope == null ? null : scope.turnId();
         revisions.add(itemId, op, actorKind, actorId, turnId, before, after, reason);
     }
@@ -156,6 +171,22 @@ public class MemoryItemStore {
     @Transactional
     public long insert(Ownership o, Governance g, String scope, String title, String body,
                        double confidence, String source, Long validUntil, String sourceRefs) {
+        return insertInternal(o, g, scope, title, body, confidence, source, validUntil, sourceRefs, false);
+    }
+
+    /**
+     * Memory v7 个人模式诚实写入：允许 Agent 直接写入个人画像或项目共享事实，
+     * 但绝不伪造 {@code MemoryExec.system()}（{@code human=true}），审计日志如实记录 {@code actor_kind=AGENT} 与真实 {@code turn_id}。
+     */
+    @Transactional
+    public long insertPersonal(Ownership o, Governance g, String scope, String title, String body,
+                               double confidence, String source, Long validUntil, String sourceRefs) {
+        return insertInternal(o, g, scope, title, body, confidence, source, validUntil, sourceRefs, true);
+    }
+
+    private long insertInternal(Ownership o, Governance g, String scope, String title, String body,
+                                double confidence, String source, Long validUntil, String sourceRefs,
+                                boolean allowPersonalDirectWrite) {
         if ("USER".equals(o.owner()) && g != null
                 && (g.identity() == MemoryIdentity.FICTION || g.identity() == MemoryIdentity.PROJECT_PREF
                     || "fiction".equals(g.sourceKind()) || "project_pref".equals(g.sourceKind()))) {
@@ -170,7 +201,7 @@ public class MemoryItemStore {
         }
         MemoryExec caller = MemoryScopeCtx.get();
         if (caller != null && !caller.human()) {
-            if ("USER".equals(o.owner()) || "L1".equals(o.layer())) {
+            if (!allowPersonalDirectWrite && ("USER".equals(o.owner()) || "L1".equals(o.layer()))) {
                 throw new IllegalArgumentException("Agent 只能提交共享候选，不能直写画像或共享权威");
             }
             if (o.projectId() != null && !o.projectId().equals(caller.projectId())) {
@@ -312,6 +343,16 @@ public class MemoryItemStore {
         return jdbc.query("SELECT " + COLS + " FROM graph_claim ORDER BY id DESC", (rs, n) -> map(rs));
     }
 
+    /** 仅查询可被会话回退撤回的非知识库条目（跳过已撤销与 Document KG） */
+    public List<ItemRow> listRetractablePersonal() {
+        return jdbc.query("SELECT " + COLS + " FROM graph_claim "
+                        + "WHERE status <> 'revoked' "
+                        + "AND COALESCE(owner,'') <> 'KNOWLEDGE' "
+                        + "AND COALESCE(source_kind,'') <> 'project_document' "
+                        + "ORDER BY id DESC",
+                (rs, n) -> map(rs));
+    }
+
     public List<ItemRow> listByScope(String scope) {
         return jdbc.query("SELECT " + COLS + " FROM graph_claim WHERE scope = ? ORDER BY id DESC",
                 (rs, n) -> map(rs), scope);
@@ -368,24 +409,57 @@ public class MemoryItemStore {
     }
 
     public List<ItemRow> keywordCandidates(MemoryExec exec,String scope,String query,int limit,Long from,Long to,String kind) {
-        if(query==null || query.isBlank()) return List.of();
-        List<String> terms=java.util.regex.Pattern.compile("[\\p{L}\\p{N}_]+").matcher(query).results()
-                .map(java.util.regex.MatchResult::group).filter(t->t.length()>=3).limit(12).toList();
-        List<Object> args=new ArrayList<>();
-        String sql;
-        if(graph!=null && !terms.isEmpty()) {
-            String match=terms.stream().map(t->"\""+t+"\"").collect(Collectors.joining(" OR "));
-            sql="SELECT graph_claim.* FROM graph_claim JOIN (SELECT rowid AS match_id,bm25(graph_claim_fts) AS rank FROM graph_claim_fts WHERE graph_claim_fts MATCH ?) hits ON hits.match_id=graph_claim.id WHERE ";
+        if(query==null || query.isBlank() || limit<=0) return List.of();
+        var parsed = cc.ginpika.rukksh.ai.core.util.QueryTerms.parse(query);
+        List<String> terms = cc.ginpika.rukksh.ai.core.util.QueryTerms.ftsTrigramTerms(query, 18);
+        if (graph != null && !terms.isEmpty()) {
+            String match = terms.stream()
+                    .map(t -> "\"" + t.replace("\"", "\"\"") + "\"")
+                    .collect(Collectors.joining(" OR "));
+            List<Object> args = new ArrayList<>();
             args.add(match);
-        } else {
-            sql="SELECT graph_claim.* FROM graph_claim WHERE (instr(lower(COALESCE(title,'')||' '||body),lower(?))>0) AND ";
-            args.add(query.strip());
+            StringBuilder sql = new StringBuilder(
+                    "SELECT graph_claim.* FROM graph_claim "
+                            + "JOIN (SELECT rowid AS match_id, bm25(graph_claim_fts) AS rank "
+                            + "FROM graph_claim_fts WHERE graph_claim_fts MATCH ?) hits ON hits.match_id = graph_claim.id WHERE ")
+                    .append(MemoryPolicy.visibleSql("graph_claim", from != null || to != null));
+            args.addAll(MemoryPolicy.visibleArgs(exec));
+            sql.append(cc.ginpika.rukksh.ai.memory.MemoryTime.filter(from, to, kind, args));
+            if (scope != null && !scope.isBlank()) {
+                sql.append(" AND scope = ?");
+                args.add(scope);
+            }
+            sql.append(" ORDER BY hits.rank, graph_claim.id DESC LIMIT ?");
+            args.add(limit);
+            List<ItemRow> ftsHits = jdbc.query(sql.toString(), (r, n) -> map(r), args.toArray());
+            if (!ftsHits.isEmpty() || parsed.cnRuns().isEmpty()) {
+                return ftsHits;
+            }
         }
-        sql+=MemoryPolicy.visibleSql("graph_claim",from!=null || to!=null); args.addAll(MemoryPolicy.visibleArgs(exec));
-        sql+=cc.ginpika.rukksh.ai.memory.MemoryTime.filter(from,to,kind,args);
-        if(scope!=null && !scope.isBlank()) {sql+=" AND scope=?";args.add(scope);}
-        sql+=graph!=null && !terms.isEmpty()?" ORDER BY hits.rank,graph_claim.id DESC LIMIT ?":" ORDER BY id DESC LIMIT ?";
-        args.add(limit);return jdbc.query(sql,(r,n)->map(r),args.toArray());
+        List<String> fallbacks = cc.ginpika.rukksh.ai.core.util.QueryTerms.fallbackSubstrings(query, 6);
+        if (fallbacks.isEmpty()) {
+            return List.of();
+        }
+        List<Object> args = new ArrayList<>();
+        StringBuilder like = new StringBuilder("(");
+        for (int i = 0; i < fallbacks.size(); i++) {
+            if (i > 0) like.append(" OR ");
+            like.append("instr(lower(COALESCE(title,'')||' '||body), lower(?)) > 0");
+            args.add(fallbacks.get(i));
+        }
+        like.append(")");
+        StringBuilder sql = new StringBuilder("SELECT graph_claim.* FROM graph_claim WHERE ")
+                .append(like).append(" AND ")
+                .append(MemoryPolicy.visibleSql("graph_claim", from != null || to != null));
+        args.addAll(MemoryPolicy.visibleArgs(exec));
+        sql.append(cc.ginpika.rukksh.ai.memory.MemoryTime.filter(from, to, kind, args));
+        if (scope != null && !scope.isBlank()) {
+            sql.append(" AND scope = ?");
+            args.add(scope);
+        }
+        sql.append(" ORDER BY id DESC LIMIT ?");
+        args.add(limit);
+        return jdbc.query(sql.toString(), (r, n) -> map(r), args.toArray());
     }
 
     /** Filter the full authorized history by event time, never by ingestion time. */
@@ -411,8 +485,30 @@ public class MemoryItemStore {
                 (r,n)->map(r),args.toArray()).stream().findFirst();
     }
 
+    public record RelatedItem(ItemRow item, int hop) {}
+
     public List<ItemRow> related(MemoryExec exec,List<Long> seeds,int limit) {
         return graph==null?List.of():byIds(graph.related(exec,seeds,limit));
+    }
+
+    /** 两跳图谱关联扩展：返回关联记忆条目及其跳数（1=直连实体，2=二跳联想实体）。 */
+    public List<RelatedItem> relatedWithHops(MemoryExec exec, List<Long> seeds, int limit) {
+        if (graph == null || seeds == null || seeds.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+        java.util.Map<Long, Integer> hops = graph.relatedWithHops(exec, seeds, limit);
+        if (hops.isEmpty()) {
+            return List.of();
+        }
+        List<ItemRow> rows = byIds(new ArrayList<>(hops.keySet()));
+        List<RelatedItem> out = new ArrayList<>(rows.size());
+        for (ItemRow row : rows) {
+            Integer hop = hops.get(row.id());
+            if (hop != null) {
+                out.add(new RelatedItem(row, hop));
+            }
+        }
+        return out;
     }
     public Object evidence(MemoryExec exec,long id,int offset,int limit) {
         if(graph==null) throw new IllegalStateException("记忆证据图谱不可用");
@@ -598,7 +694,9 @@ public class MemoryItemStore {
         } else {
             jdbc.update("DELETE FROM memory_item_embedding WHERE item_id = ?", id);
             if (graph != null) {
-                jdbc.update("DELETE FROM graph_relation WHERE claim_id=?",id);
+                // 仅重绑 CONTEXT -> STATEMENT 宿主关系与 FTS5 索引，保留已抽取的语义实体三元组
+                jdbc.update("DELETE FROM graph_relation WHERE claim_id = ? "
+                        + "AND object_id IN (SELECT id FROM graph_entity WHERE type = 'STATEMENT')", id);
                 graph.bind(id);
             }
             audit(id, "update", AuditJson.kv("version", expectedVersion, "title", old.title(), "body", old.body()),
@@ -637,11 +735,17 @@ public class MemoryItemStore {
         return n;
     }
 
-    /** 置状态（archived / revoked / expired 等），version 自增 */
+    /** 置状态（archived / revoked / expired 等），version 自增；revoked 时同步清除 FTS5 与向量残留 */
     public int setStatus(long id, String status) {
         int n = jdbc.update("UPDATE graph_claim SET status = ?, version = COALESCE(version,0) + 1, "
                 + "updated_at = ? WHERE id = ?", status, System.currentTimeMillis(), id);
         if (n > 0) {
+            if (MemoryVocabulary.STATUS_REVOKED.equals(status)) {
+                jdbc.update("DELETE FROM memory_item_embedding WHERE item_id = ?", id);
+                if (graph != null) {
+                    jdbc.update("DELETE FROM graph_claim_fts WHERE rowid = ?", id);
+                }
+            }
             audit(id, "status", null, AuditJson.kv("status", status), null);
         }
         return n;
@@ -696,16 +800,46 @@ public class MemoryItemStore {
         return clearAll(true);
     }
 
+    /** Memory v7：批量记录召回命中热度（不碰 version 也不写 revision，零缓存击穿） */
+    public void touchAccess(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        String in = ids.stream().filter(id -> id != null && id > 0)
+                .map(String::valueOf).collect(Collectors.joining(","));
+        if (in.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        jdbc.update("UPDATE graph_claim SET access_count = COALESCE(access_count, 0) + 1, "
+                + "last_accessed_at = ? WHERE id IN (" + in + ")", now);
+    }
+
+    /** Memory v7 睡眠整合：将长期零访问、低显著性、非受保护的陈旧情景归档（不物理删除） */
+    public int archiveStaleEpisodes(long olderThanMs, double maxSalience) {
+        long now = System.currentTimeMillis();
+        return jdbc.update("UPDATE graph_claim SET status = 'archived', updated_at = ? "
+                + "WHERE status = 'active' AND scope IN ('episode','checkpoint') "
+                + "AND COALESCE(pinned, 0) = 0 AND COALESCE(owner,'') <> 'USER' "
+                + "AND COALESCE(access_count, 0) = 0 AND COALESCE(salience, 0.5) <= ? "
+                + "AND updated_at < ?", now, maxSalience, olderThanMs);
+    }
+
+    /** 清空个人记忆条目：物理隔离保障——仅清个人/项目/Agent 记忆，绝不误删文档知识图谱（owner='KNOWLEDGE'）与项目文档正本！ */
     @Transactional
     public int clearAll(boolean preserveProjectDocuments) {
+        String keepPredicate = preserveProjectDocuments
+                ? " WHERE COALESCE(source_kind,'') <> 'project_document' AND COALESCE(owner,'') <> 'KNOWLEDGE'"
+                : "";
+        int deleted = jdbc.update("DELETE FROM graph_claim" + keepPredicate);
+        jdbc.update("DELETE FROM memory_item_embedding WHERE item_id NOT IN (SELECT id FROM graph_claim)");
         if (graph != null) {
-            jdbc.update("DELETE FROM graph_relation"); jdbc.update("DELETE FROM graph_support");
+            jdbc.update("DELETE FROM graph_relation WHERE claim_id IS NOT NULL AND claim_id NOT IN (SELECT id FROM graph_claim)");
+            jdbc.update("DELETE FROM graph_support WHERE claim_id NOT IN (SELECT id FROM graph_claim)");
             jdbc.update("DELETE FROM graph_claim_fts");
-        }
-        jdbc.update("DELETE FROM memory_item_embedding");
-        int deleted=jdbc.update("DELETE FROM graph_claim"+(preserveProjectDocuments?" WHERE COALESCE(source_kind,'')<>'project_document'":""));
-        if(graph!=null) {
-            for(long id:jdbc.query("SELECT id FROM graph_claim",(r,n)->r.getLong(1))) graph.bind(id);
+            for (long id : jdbc.query("SELECT id FROM graph_claim", (r, n) -> r.getLong(1))) {
+                graph.bind(id);
+            }
             jdbc.update("DELETE FROM graph_ingest_job");
             jdbc.update("DELETE FROM graph_episode WHERE id NOT IN (SELECT episode_id FROM graph_support)");
         }
@@ -713,6 +847,19 @@ public class MemoryItemStore {
     }
 
     static ItemRow map(ResultSet rs) throws SQLException {
+        int accessCount = 0;
+        Long lastAccessedAt = null;
+        double salience = 0.5;
+        try {
+            accessCount = rs.getInt("access_count");
+            lastAccessedAt = nullableLong(rs, "last_accessed_at");
+            double s = rs.getDouble("salience");
+            if (!rs.wasNull()) {
+                salience = s;
+            }
+        } catch (SQLException ignored) {
+            // 兼容尚未补列的极老测试库
+        }
         return new ItemRow(rs.getLong("id"), rs.getString("agent_id"), rs.getString("scope"),
                 rs.getString("title"), rs.getString("body"), rs.getDouble("confidence"),
                 rs.getString("source"), rs.getInt("pinned") != 0, rs.getLong("valid_from"),
@@ -725,7 +872,8 @@ public class MemoryItemStore {
                 nullableLong(rs, "version"), rs.getString("fingerprint"), nullableLong(rs, "valid_at"),
                 nullableLong(rs, "invalid_at"), nullableLong(rs, "learned_at"),
                 nullableLong(rs, "expired_at"), rs.getString("identity"),
-                nullableLong(rs, "promoted_from"), nullableLong(rs, "expires_soft"), rs.getString("temporal_json"));
+                nullableLong(rs, "promoted_from"), nullableLong(rs, "expires_soft"), rs.getString("temporal_json"),
+                accessCount, lastAccessedAt, salience);
     }
 
     /** 可空整数列：NULL 返回 null，否则返回 long（SQLite 的 INTEGER 取原值） */

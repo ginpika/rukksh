@@ -106,17 +106,19 @@ class MemoryRecallTest {
     @Test
     void embeddingSaveUpsertsByPrimaryKey() {
         Fixture f = new Fixture();
-        f.vectors.save(1, "m", new float[]{1f, 0f});
-        f.vectors.save(1, "m", new float[]{0f, 1f});
+        assertTrue(f.events.append("chat", "user", "测试", "测试事件", "chat_message", "1", 0L));
+        long eventId = 1L;
+        f.vectors.save(eventId, "m", new float[]{1f, 0f});
+        f.vectors.save(eventId, "m", new float[]{0f, 1f});
         /* 同事件重算/换模型都整行覆盖：PK 是 event_id，始终只有一行 */
-        f.vectors.save(1, "other", new float[]{1f, 1f});
+        f.vectors.save(eventId, "other", new float[]{1f, 1f});
         Long count = f.jdbc.queryForObject(
                 "SELECT COUNT(*) FROM memory_event_embedding", Long.class);
         assertEquals(1L, count);
         assertArrayEquals(new float[]{1f, 1f},
-                f.vectors.byEventIds("other", List.of(1L)).get(1L), 1e-6f);
+                f.vectors.byEventIds("other", List.of(eventId)).get(eventId), 1e-6f);
         /* 模型不符 = 无向量（同模型余弦的语义） */
-        assertTrue(f.vectors.byEventIds("m", List.of(1L)).isEmpty());
+        assertTrue(f.vectors.byEventIds("m", List.of(eventId)).isEmpty());
     }
 
     @Test

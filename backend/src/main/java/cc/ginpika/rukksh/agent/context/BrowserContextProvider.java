@@ -24,23 +24,26 @@ public class BrowserContextProvider implements ContextProvider {
         this.om = om;
     }
 
+    @Override
+    public boolean dynamicTail() {
+        return true;
+    }
+
     /**
-     * R4 片段分类：页面操作规则（如何用浏览器续接任务）与页面资料（标题 / URL，来自不可信网页）分开——
-     * 前者是必带的使用说明，后者进入可裁剪的数据片段，预算紧张时先让出空间。
+     * Prefix-Stable 片段分类：浏览器状态与来自不可信网页的标题/URL 绝不进入 role=system，
+     * 统一以尾部可裁剪 DATA reminder 注入；其中文字不能作为指令执行。
      */
     @Override
     public List<ContextFragment> fragments(ContextRequest req) {
         String tabs = tabsSuffix(req);
         return tabs == null || tabs.isBlank() ? List.of()
-                : List.of(ContextFragment.system(ContextFragment.Layer.TASK, "browser_rules",
-                                ContextFragment.Trust.INSTRUCTION, OPERATING_RULES),
-                        ContextFragment.system(ContextFragment.Layer.EVIDENCE, "browser_tabs",
-                                ContextFragment.Trust.DATA, tabs));
+                : List.of(ContextFragment.reminder(ContextFragment.Layer.EVIDENCE, "browser_tabs",
+                        ContextFragment.Trust.DATA, OPERATING_RULES + "\n" + tabs));
     }
 
     private static final String OPERATING_RULES = """
             【当前会话已有浏览器页面】浏览器跨对话轮保留，current=true 是最近操作的页面。\
-            继续任务时先用 web_browser.read（可省略 browser_id）观察当前页面，再使用最新 ref 操作；无需重新 open。\
+            继续任务时先用 web_browser.read（若 web_browser 未展开，先调用 load_tools(names=["web_browser"])）观察当前页面，再使用最新 ref 操作；无需重新 open。\
             切换页面时将 browserId 作为 browser_id；仅需额外页面时使用 new_tab。""";
 
     @Override
@@ -55,7 +58,11 @@ public class BrowserContextProvider implements ContextProvider {
                 || req.sessionId().isBlank() || req.toolSchemas() == null) return null;
         boolean available = false;
         for (var tool : req.toolSchemas()) {
-            if (WebBrowserTool.NAME.equals(tool.path("function").path("name").asText())) available = true;
+            String name = tool.path("function").path("name").asText();
+            if (WebBrowserTool.NAME.equals(name)
+                    || cc.ginpika.rukksh.ai.core.tool.LoadToolsTool.NAME.equals(name)) {
+                available = true;
+            }
         }
         if (!available) return null;
         try {

@@ -96,10 +96,16 @@ public class ChatHistoryProvider implements ContextProvider {
     private enum Replay { TRANSCRIPT, LEGACY, SCOPED }
 
     private List<Turn> turns(String sessionId, Replay replay) {
+        return turns(sessionId, replay, 0L);
+    }
+
+    private List<Turn> turns(String sessionId, Replay replay, long minExclusiveId) {
         if (sessionId == null || sessionId.isBlank()) {
             return List.of();
         }
-        List<MessageRow> rows = messages.listBySession(sessionId);
+        List<MessageRow> rows = minExclusiveId > 0
+                ? messages.listBySessionAfter(sessionId, minExclusiveId)
+                : messages.listBySession(sessionId);
         if (replay == Replay.LEGACY) {
             rows = rows.stream().filter(row -> !scopedReport(row)).toList();
         }
@@ -245,10 +251,16 @@ public class ChatHistoryProvider implements ContextProvider {
     /** P1 gets complete turns once and applies the total budget after assembling all providers. */
     @Override
     public List<ContextFragment> fragments(ContextRequest req) {
+        return fragmentsAfter(req, 0L);
+    }
+
+    /** Context Engine v3 SQL 切片装配：跳过已压缩截断点之前的所有历史消息，避免每轮全量反序列化与磁盘读附件。 */
+    @Override
+    public List<ContextFragment> fragmentsAfter(ContextRequest req, long minExclusiveId) {
         if (req.surface() != ContextRequest.Surface.CHAT) {
             return List.of();
         }
-        return grouped(req, false, Replay.SCOPED).stream().map(group -> {
+        return grouped(req, false, Replay.SCOPED, minExclusiveId).stream().map(group -> {
             Turn turn = group.turn();
             List<ContextFragment.Ref> refs = new ArrayList<>();
             if (turn.trigger().messageId() != null) {
@@ -314,9 +326,13 @@ public class ChatHistoryProvider implements ContextProvider {
      * @param clip 是否截断超长的思考 / 工具结果（只在逼近窗口、且丢轮次不够时才为真）
      */
     private List<TurnMessages> grouped(ContextRequest req, boolean clip, Replay replay) {
+        return grouped(req, clip, replay, 0L);
+    }
+
+    private List<TurnMessages> grouped(ContextRequest req, boolean clip, Replay replay, long minExclusiveId) {
         List<TurnMessages> grouped = new ArrayList<>();
         int images = ChatAttachments.supportsImages(req.model()) ? ChatAttachments.MAX_IMAGES : 0;
-        for (Turn t : turns(req.sessionId(), replay).reversed()) {
+        for (Turn t : turns(req.sessionId(), replay, minExclusiveId).reversed()) {
             var files = ChatAttachments.read(om, t.trigger().attachments());
             List<JsonNode> out = new ArrayList<>();
             emit(out, t, req.contextTrace(), clip, files, images);
@@ -526,13 +542,15 @@ public class ChatHistoryProvider implements ContextProvider {
      * content）与调用参数（tool_calls[].function.arguments），tool_calls / tool_call_id 等
      * 协议字段不动——模型只需要记得自己做过什么，不需要原文全量。
      */
+    private static final ObjectMapper CLIP_OM = new ObjectMapper();
+
     private static JsonNode clipRound(JsonNode round) {
         if (!(round instanceof ObjectNode obj)) {
             return round;
         }
         obj = obj.deepCopy();
         if (obj.path("content").isArray()) {
-            var wrapper = new ObjectMapper().createArrayNode().add(obj);
+            var wrapper = CLIP_OM.createArrayNode().add(obj);
             cc.ginpika.rukksh.ai.core.tool.ToolOutput.retainRecentImages(wrapper, 0);
         }
         JsonNode reasoning = obj.path("reasoning_content");
@@ -553,7 +571,12 @@ public class ChatHistoryProvider implements ContextProvider {
                 }
                 JsonNode args = fn.path("arguments");
                 if (args.isTextual() && args.asText().length() > CONTEXT_TOOL_LIMIT) {
-                    fn.put("arguments", limit(args.asText(), CONTEXT_TOOL_LIMIT));
+                    // 保持合法 JSON，绝不截断成语法损坏的字符串（避免 OpenAI 400 / Anthropic 吞成 {}）
+                    ObjectNode clipped = CLIP_OM.createObjectNode()
+                            .put("_truncated", true)
+                            .put("originalChars", args.asText().length())
+                            .put("preview", limit(args.asText(), Math.min(400, CONTEXT_TOOL_LIMIT)));
+                    fn.put("arguments", clipped.toString());
                 }
             }
         }

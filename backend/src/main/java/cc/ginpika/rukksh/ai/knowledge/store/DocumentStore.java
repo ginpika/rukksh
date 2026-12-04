@@ -9,10 +9,12 @@ import java.util.List;
 import java.util.ArrayList;
 import java.util.Base64;
 import cc.ginpika.rukksh.ai.knowledge.web.SnapshotEvidenceStore;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import cc.ginpika.rukksh.ai.knowledge.ingest.Chunker;
 import cc.ginpika.rukksh.ai.knowledge.store.ChunkStore;
@@ -135,6 +137,8 @@ public class DocumentStore {
     private final Chunker chunker;
     private final Path articleDir;
     private final SnapshotEvidenceStore snapshotEvidence;
+    @Autowired(required = false)
+    private TransactionTemplate tx;
 
     public DocumentStore(JdbcTemplate jdbc, ChunkStore chunks, GraphStore graph,
                          Chunker chunker,
@@ -171,33 +175,37 @@ public class DocumentStore {
         }
     }
 
-    /** 建内部文档并分块入库（无 url，不发布为文章） */
-    @Transactional
+    /** 建内部文档并分块入库（先在事务外完成可能触发 LLM 的分块，再短事务落库避免长占 SQLite 写锁） */
     public CreatedDoc create(String title, String content) {
-        long docId = jdbc.queryForObject(
-                "INSERT INTO documents(title, source, created_at) VALUES(?, 'doc', ?) RETURNING id",
-                Long.class, title, System.currentTimeMillis());
-        int pieces = rechunk(docId, title, content, "doc", "doc:" + docId);
-        return new CreatedDoc(docId, title, pieces);
+        List<String> pieces = chunker.split(content);
+        return inTx(() -> {
+            long docId = jdbc.queryForObject(
+                    "INSERT INTO documents(title, source, created_at) VALUES(?, 'doc', ?) RETURNING id",
+                    Long.class, title, System.currentTimeMillis());
+            int count = replaceChunksInTx(docId, title, pieces, "doc", "doc:" + docId);
+            return new CreatedDoc(docId, title, count);
+        });
     }
 
-    /** 发布/更新文章：写 markdown 文件 + upsert documents 行（url 冲突时更新，保留首次发布时间）+ 重新分块 */
-    @Transactional
+    /** 发布/更新文章：先在事务外写 markdown + 分块，再短事务更新 documents 与 chunks */
     public void saveArticle(String url, String title, String summary, String markdown) {
         writeMarkdown(url, markdown);
-        jdbc.update(
-                "INSERT INTO documents(title, source, url, summary, created_at) VALUES(?, 'blog', ?, ?, ?) "
-                        + "ON CONFLICT(url) DO UPDATE SET title=excluded.title, summary=excluded.summary",
-                title, url, summary, System.currentTimeMillis());
-        Long docId = jdbc.queryForObject("SELECT id FROM documents WHERE url = ?", Long.class, url);
-        rechunk(docId, title, markdown, "blog", url);
+        List<String> pieces = chunker.split(markdown);
+        inTx(() -> {
+            jdbc.update(
+                    "INSERT INTO documents(title, source, url, summary, created_at) VALUES(?, 'blog', ?, ?, ?) "
+                            + "ON CONFLICT(url) DO UPDATE SET title=excluded.title, summary=excluded.summary",
+                    title, url, summary, System.currentTimeMillis());
+            Long docId = jdbc.queryForObject("SELECT id FROM documents WHERE url = ?", Long.class, url);
+            replaceChunksInTx(docId, title, pieces, "blog", url);
+            return null;
+        });
     }
 
     /**
      * 触发文档（重新）分块：文章文档（url 非空）读 md 原文重切；
-     * 内部文档由现有 chunk 内容按序拼接恢复原文。均走 rechunk（清旧块及其承载的关系/向量/实体链接）。
+     * 内部文档由现有 chunk 内容按序拼接恢复原文。LLM 分块在事务外执行，避免阻塞并发写入。
      */
-    @Transactional
     public CreatedDoc rechunkDocument(long docId) {
         List<java.util.Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT title, source, url FROM documents WHERE id = ?", docId);
@@ -295,24 +303,30 @@ public class DocumentStore {
         chunks.delete(chunkId);
     }
 
-    /** 重切分：清掉该文档旧 chunk（连带 FTS/向量/实体关联/由其承载的关系）后按内容重新分块入库；返回块数 */
-    @Transactional
+    /** 重切分：先在事务外完成 LLM/规则分块，再在短事务内原子替换旧块（连带 FTS/向量/实体关联） */
     public int rechunk(long docId, String title, String content, String source, String sourceRef) {
+        List<String> pieces = chunker.split(content);
+        return inTx(() -> replaceChunksInTx(docId, title, pieces, source, sourceRef));
+    }
+
+    private int replaceChunksInTx(long docId, String title, List<String> pieces, String source, String sourceRef) {
         for (ChunkStore.Row old : chunks.rowsByDoc(docId)) {
-            // 已启用的旧块先从检索数据源下线：置禁用并删除其向量（chunk_embedding），再清其余关联，避免旧块污染数据源
             if (STATUS_ENABLED.equals(old.status())) {
                 chunks.updateStatus(old.id(), STATUS_DISABLED);
             }
             graph.deleteRelationsByChunk(old.id());
             chunks.delete(old.id());
         }
-        List<String> pieces = chunker.split(content);
         for (int i = 0; i < pieces.size(); i++) {
             chunks.replace("doc:" + docId + "#" + i, source, sourceRef,
                     pieces.size() == 1 ? title : (title + " " + (i + 1)),
                     pieces.get(i), List.of(), docId, STATUS_UNANALYZED);
         }
         return pieces.size();
+    }
+
+    private <T> T inTx(java.util.function.Supplier<T> action) {
+        return tx != null ? tx.execute(status -> action.get()) : action.get();
     }
 
     /** 文档列表（含子块统计、全文概述与文档类型；全部块均已分析即视为「已分析」） */

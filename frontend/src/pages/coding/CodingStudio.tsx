@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState 
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { ModelView, WorkspaceDirView, WorkspaceFileView } from '../../api/client'
-import { listProjectWorkspaceBindings, type ProjectWorkspaceBinding } from '../../api/collaboration'
+import { listProjectWorkspaceBindings, type ProjectWorkspaceBinding } from '../../api/groups'
 import { acceptCodingChanges, cancelCodingRun, codingDiff, codingError, codingEvents, codingProjectFile, codingProjectFiles, codingRequestKey, codingRun, resumeCodingRun, startCodingRun, steerCodingRun, streamCodingEvents, type CodingCapabilities, type CodingDiff, type CodingEvent, type CodingMode, type CodingProject, type CodingRun } from '../../api/coding'
 import { Button } from '../../components/ui'
 import { Select } from '../../components/Select'

@@ -15,7 +15,6 @@ import cc.ginpika.rukksh.ai.core.UserScope;
 import cc.ginpika.rukksh.ai.core.tool.ToolDomain;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
 import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
-import cc.ginpika.rukksh.ai.core.tool.chat.RequestTodoCompletionTool;
 import cc.ginpika.rukksh.agent.chat.turn.ChatHistoryProvider;
 import cc.ginpika.rukksh.agent.chat.turn.Turn;
 import cc.ginpika.rukksh.agent.chat.turn.TurnStore;
@@ -65,13 +64,98 @@ public class ChatContextService {
     private final ChatContextSources sources;
     private final TurnStore turnStore;
     private final ChatScenes scenes;
-    @Autowired
-    private ChatContextStages stages;
     @Autowired(required = false)
-    private ChatTodoApprovals todoApprovals;
+    private ChatCompactionService compaction;
+    @Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.MemoryIngest memoryIngest;
+    /** 会话级已加载延迟工具 LRU 缓存（配合 hub_session.loaded_tools_json 持久化，淘汰单条而非清空全部 512 会话）。 */
+    private final java.util.Map<String, java.util.LinkedHashSet<String>> stickyDeferredTools =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, java.util.LinkedHashSet<String>> eldest) {
+                    return size() > MAX_STICKY_SESSIONS;
+                }
+            });
+    private static final int MAX_STICKY_SESSIONS = 512;
     private static final long SAFETY_TOKENS = 1024;
-    /** R5：历史正文预算随窗口放大的分母——百万级窗口按 1/32（约 31K）放宽，小窗口仍由下限兜底。 */
+    /** 历史正文预算随窗口放大的分母——百万级窗口按 1/32（约 31K）放宽，小窗口仍由下限兜底。 */
     static final int WINDOW_HISTORY_DIVISOR = 32;
+
+    public void setCompaction(ChatCompactionService compaction) {
+        this.compaction = compaction;
+    }
+
+    /** 记住本会话通过 load_tools 已激活的延迟工具名（有序只追加 + 落库），下一轮自动以相同顺序带入 tools 前缀。 */
+    public void rememberDeferredTools(String sessionId, java.util.Collection<String> toolNames) {
+        if (sessionId == null || sessionId.isBlank() || toolNames == null || toolNames.isEmpty()) {
+            return;
+        }
+        List<String> snapshot;
+        synchronized (stickyDeferredTools) {
+            var set = stickyDeferredTools.computeIfAbsent(sessionId, k -> new java.util.LinkedHashSet<>(sessions.loadedTools(k)));
+            boolean added = false;
+            for (String name : toolNames) {
+                if (name != null && !name.isBlank() && set.add(name.strip())) {
+                    added = true;
+                }
+            }
+            if (!added) {
+                return;
+            }
+            snapshot = List.copyOf(set);
+        }
+        sessions.saveLoadedTools(sessionId, snapshot);
+    }
+
+    private List<String> stickyDeferredNames(String sessionId) {
+        synchronized (stickyDeferredTools) {
+            var existing = stickyDeferredTools.get(sessionId);
+            if (existing != null) {
+                return List.copyOf(existing);
+            }
+        }
+        List<String> persisted = sessions.loadedTools(sessionId);
+        if (!persisted.isEmpty()) {
+            synchronized (stickyDeferredTools) {
+                stickyDeferredTools.computeIfAbsent(sessionId, k -> new java.util.LinkedHashSet<>(persisted));
+            }
+        }
+        return persisted;
+    }
+
+    public boolean isRoleplay(String hubId) {
+        return scenes != null && scenes.isRoleplay(hubId);
+    }
+
+    public boolean isSceneForkEnabled(HubRow row) {
+        if (scenes == null || row == null || !"ai".equals(row.mode())) {
+            return false;
+        }
+        boolean narrativeProject = row.projectId() != null && !row.projectId().isBlank()
+                && projects.isNarrative(row.projectId());
+        return scenes.isSceneForkEnabled(row.id(), narrativeProject);
+    }
+
+    public boolean isSceneForkEnabled(String hubId) {
+        if (hubId == null || hubId.isBlank()) {
+            return false;
+        }
+        return sessions.findById(hubId).map(this::isSceneForkEnabled).orElse(false);
+    }
+
+    /** 执行模型侧 manage_scene 工具调用（受开关控制，仅在开启副本窗口的会话中允许）。 */
+    public String runSceneTool(HubRow row, com.fasterxml.jackson.databind.JsonNode call,
+                               cc.ginpika.rukksh.ai.core.MemoryExec memScope) {
+        if (scenes == null || !isSceneForkEnabled(row)) {
+            return "{\"error\":\"当前会话未开启可抛弃副本窗口（Scene Fork），无法切换支线副本。\"}";
+        }
+        try {
+            var args = om.readTree(call.path("function").path("arguments").asText("{}"));
+            return scenes.runTool(row.id(), args, memScope, memoryIngest, sessions.memoryOff(row.id()));
+        } catch (Exception e) {
+            return "{\"error\":\"manage_scene 参数无效：" + e.getMessage() + "\"}";
+        }
+    }
 
     public ChatContextService(HubSessionStore sessions,
             ChatMessageStore messages,
@@ -104,12 +188,12 @@ public class ChatContextService {
     public ChatDtos.RawContext rawContext(String hubId) {
         HubRow row = sessions.findById(hubId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
-        String modelId=modelIdFor(row.agentId(),row.modelId());
-        ModelTarget target = settings.resolveChatModel(modelId);
-        int window = settings.chatContextWindow(modelId);
-        if (ephemeralContextEnabled() && "ai".equals(row.mode())) {
-            ContextPlan plan = plannedRequestBody(row, target, row.promptId(), window, 0, 0,
-                    continuation(row), todoApprovalsEnabled());
+        String modelId = modelIdFor(row.agentId(), row.modelId());
+        var resolved = SettingsService.ResolvedModel.resolve(settings, modelId);
+        ModelTarget target = resolved.target();
+        int window = resolved.contextWindow();
+        if ("ai".equals(row.mode())) {
+            ContextPlan plan = plannedRequestBody(row, target, row.promptId(), window, 0, 0, true);
             ContextPlan.Fitted preview = plan.fit(plan.body());
             List<ChatDtos.TurnSpan> spans = preview.selection().selected().stream()
                     .filter(entry -> entry.source().startsWith("history/"))
@@ -118,7 +202,7 @@ public class ChatContextService {
                     .toList();
             return new ChatDtos.RawContext(preview.body(), spans);
         }
-        ContextRequest req = contextRequest(row, target, row.promptId(), window, null, false);
+        ContextRequest req = contextRequest(row, target, row.promptId(), window, null, true);
         ObjectNode body = context.build(req);
         return new ChatDtos.RawContext(body, turnSpans(body, req));
     }
@@ -151,15 +235,8 @@ public class ChatContextService {
 
     public ObjectNode requestBody(HubRow row, ModelTarget target, String promptId,
                                  int contextWindow) {
-        return context.build(contextRequest(row, target, promptId, contextWindow, null, false));
-    }
-
-    public boolean ephemeralContextEnabled() {
-        return contextProps.isEphemeralChat();
-    }
-
-    boolean todoApprovalsEnabled() {
-        return ephemeralContextEnabled() && contextProps.isTodoApprovals();
+        String agentId = ChatSessionService.ownerOf(row.agentId());
+        return AgentScope.run(agentId, () -> context.build(contextRequest(row, target, promptId, contextWindow, null)));
     }
 
     /** 单聊当前活动任务段（R1）：Turn 开始前捕获。 */
@@ -167,22 +244,17 @@ public class ChatContextService {
         return scenes == null ? null : scenes.activeSceneId(hubId);
     }
 
-    ChatContextContinuation continuation(HubRow row) {
-        return continuation(row, null);
-    }
-
-    ChatContextContinuation continuation(HubRow row, Long sceneId) {
-        if (!contextProps.isStageContinuation()) {
-            return null;
-        }
-        return sceneId == null || sceneId <= 0
-                ? new ChatContextContinuation(row, om, sources, stages)
-                : new ChatContextContinuation(row, sceneId, om, sources, stages);
+    ChatScenes.SceneRow scene(String hubId, Long sceneId) {
+        return scenes == null || sceneId == null ? null : scenes.find(hubId, sceneId);
     }
 
     ContextPlan plannedRequestBody(HubRow row, ModelTarget target, String promptId,
-                                   int contextWindow, long currentUserId, long turnId,
-                                   ChatContextContinuation continuation, boolean todoApproval) {
+                                   int contextWindow, long currentUserId, long turnId) {
+        return plannedRequestBody(row, target, promptId, contextWindow, currentUserId, turnId, false);
+    }
+
+    ContextPlan plannedRequestBody(HubRow row, ModelTarget target, String promptId,
+                                   int contextWindow, long currentUserId, long turnId, boolean preview) {
         String agentId = ChatSessionService.ownerOf(row.agentId());
         /* R1：本轮的任务段——Turn 已记录时读它；预览（turnId=0）用当前活动段。
            任务段活动时只装配该段内容；普通段只装配边界之后的非任务段内容。 */
@@ -194,45 +266,42 @@ public class ChatContextService {
         if (currentUserId > 0 && (!visible.contains(currentUserId) || userQuery == null)) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "本轮用户消息已无法在当前会话读取");
         }
-        var stage = continuation == null ? null
-                : continuation.forPlan(turnId, contextProps.getCompressKeepTurns(), visible);
+        ContextPlan.Stage stage = compaction == null ? null
+                : compaction.toPlanStage(row.id(), sceneId, turnId, visible);
         ContextRequest request = contextRequest(row, target, promptId, contextWindow,
-                userQuery == null ? "" : userQuery, todoApproval);
+                userQuery == null ? "" : userQuery, preview);
         List<ContextFragment> extras = sceneExtras(scene);
-        /* R9：审批启用时装配小型结构化状态（待确认 / 已批准 / 已拒绝 / 已失效），
-           模型判断以当前状态为准。 */
-        if (todoApproval && todoApprovals != null) {
-            String summary = todoApprovals.summary(row.id(), agentId);
-            if (summary != null && !summary.isBlank()) {
-                extras.add(ContextFragment.system(ContextFragment.Layer.TASK, "todo_approvals",
-                        ContextFragment.Trust.AUTHORITATIVE_STATE, summary));
-            }
-        }
         ContextPlan.Window bounds = workingWindow(contextWindow, sceneId, row.id());
         if (log.isInfoEnabled()) {
             log.info("[ctx] assemble session={} turn={} scene={}({}) rev={} visible={} windowTurns={} "
-                            + "windowCap={} continuation={} approval={}",
+                            + "windowCap={} compacted={}",
                     row.id(), turnId, sceneId == null ? 0 : sceneId,
                     scene == null || scene.name() == null ? "-" : scene.name(),
                     bounds.scopeRevision(), visible.size(), bounds.maxTurns(), bounds.tokenCap(),
-                    stage != null, todoApproval);
+                    stage != null);
         }
         int anthropicOutput = target.apiFormat() == ModelApiFormat.ANTHROPIC_MESSAGES
                 ? Objects.requireNonNullElse(target.maxOutputTokens(), ModelTarget.DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS)
                 : 0;
         int outputReserve = Math.max(contextProps.getReserveOutputTokens(), anthropicOutput);
-        // The approval targets a numbered item in the same Agent-owned list seen in the prompt.
-        return AgentScope.run(todoApproval ? agentId : null, () -> context.plan(request, contextWindow,
+        // 始终在目标 AgentScope 下装配，确保 TodoProvider 等按正确 Agent 作用域召回。
+        return AgentScope.run(agentId, () -> context.plan(request, contextWindow,
                 outputReserve, currentUserId, visible, stage, extras, bounds));
     }
 
-    /** R1：任务段的临时角色与确认约束——必带片段，仅在本任务段内生效，不改动全局 Agent 提示词。 */
+    /** R1：任务段 / 可抛弃副本窗口的静态背景桥接、临时角色与约束——同副本内保持字节稳定以吃满前缀缓存。 */
     private List<ContextFragment> sceneExtras(ChatScenes.SceneRow scene) {
         List<ContextFragment> extras = new ArrayList<>();
         if (scene == null) {
             return extras;
         }
         StringBuilder text = new StringBuilder();
+        if (scene.parentContext() != null && !scene.parentContext().isBlank()) {
+            text.append("【主线背景桥接（只读）】本窗口是从主线分叉出的隔离副本（名称：")
+                    .append(scene.name() == null ? "支线副本" : scene.name())
+                    .append("），过程不污染主线；结束后可调用 manage_scene(action=\"settle\") 提炼结算写回主线或直接丢弃：\n")
+                    .append(scene.parentContext()).append('\n');
+        }
         if (scene.rolePrompt() != null && !scene.rolePrompt().isBlank()) {
             text.append("【当前任务角色】以下临时角色仅在本任务段内生效，结束或切换后退出默认回放，")
                     .append("不改动用户为 Agent 设置的全局提示词：\n").append(scene.rolePrompt()).append('\n');
@@ -247,11 +316,15 @@ public class ChatContextService {
         return extras;
     }
 
-    /** R5：默认工作窗口（独立灰度）；R7：场景与授权代号随 Selection 进 Manifest。 */
+    /**
+     * 统一工作窗口：默认关闭逐轮头删滑窗（{@code slidingWorkingWindow=false}），让历史在同 Epoch 内
+     * 严格只追加以吃满 Prefix Cache，到达高水位时再由异步压缩一次性推进 Epoch；
+     * 显式开启滑窗（如 RP 紧缩场景）时按轮数与正文上限先收敛。
+     */
     private ContextPlan.Window workingWindow(int contextWindow, Long sceneId, String hubId) {
         long revision = sessions.contextScopeRevision(hubId);
         long scene = sceneId == null ? 0 : sceneId;
-        if (!contextProps.isBoundedWorkingWindow()) {
+        if (!contextProps.isCompressHistory() || !contextProps.isSlidingWorkingWindow()) {
             return new ContextPlan.Window(0, 0, scene, revision);
         }
         long cap = historyTokenCap(contextWindow, contextProps.getReserveOutputTokens(),
@@ -280,41 +353,65 @@ public class ChatContextService {
     }
 
     private ContextRequest contextRequest(HubRow row, ModelTarget target, String promptId,
-                                          int contextWindow, String plannedQuery, boolean todoApproval) {
-        // 最近一条用户输入作为知识与记忆召回查询；工具面不随措辞变化。
+                                          int contextWindow, String plannedQuery) {
+        return contextRequest(row, target, promptId, contextWindow, plannedQuery, false);
+    }
+
+    private ContextRequest contextRequest(HubRow row, ModelTarget target, String promptId,
+                                          int contextWindow, String plannedQuery, boolean preview) {
+        // 最近一条用户输入作为知识与记忆召回查询；工具面保持前缀稳定。
         String userQuery = plannedQuery == null ? latestUserText(row) : plannedQuery;
         String systemBase = systemFor(row, promptId);
-        /* 工具面全量常驻：CHAT 面的工具一次全给模型——不再按「一句话里的关键词」挑域。
-           理由：按措辞裁剪会让模型在长任务中途突然失去工具（上一句说了「跑命令」、下一句「继续」
-           就没了），也会让提示前缀缓存永远命不中。执行权仍由各工具自己的授权把关
-           （如终端的目标启用 / 绑定名单）。 */
-        ArrayNode toolSchemas = tools.toolsOf(ToolSurface.CHAT);
         String user = UserScope.get();
-        if (toolSchemas != null && (user == null || user.isBlank())) {
-            toolSchemas = toolSchemas.deepCopy();
-            for (int i = toolSchemas.size() - 1; i >= 0; i--) {
-                String name = toolSchemas.get(i).path("function").path("name").asText();
-                if (tools.find(name).filter(tool -> tool.domain() == ToolDomain.WORK).isPresent()) toolSchemas.remove(i);
+        boolean hasUser = user != null && !user.isBlank();
+        boolean allowSceneTool = isSceneForkEnabled(row);
+        java.util.function.Predicate<cc.ginpika.rukksh.ai.core.tool.AiTool> allow = tool ->
+                (hasUser || tool.domain() != ToolDomain.WORK)
+                        && (allowSceneTool || !cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool.NAME.equals(tool.name()));
+        ArrayNode toolSchemas;
+        if (contextProps.isDeferredTools()) {
+            toolSchemas = tools.coreToolsOf(ToolSurface.CHAT, allow);
+            // KV-Cache 关键不变量：read_context_source 固定在核心前缀末尾、所有延迟工具之前！
+            // 这样轮中 load_tools 向尾部追加新工具，下轮重建时顺序完全一致 [core..., read_context_source, sticky...]，绝不翻转击穿前缀缓存！
+            if (plannedQuery != null) {
+                toolSchemas.add(ChatContextSources.schema(om));
+            }
+            List<String> stickyNames = stickyDeferredNames(row.id());
+            if (!stickyNames.isEmpty()) {
+                tools.loadTools(toolSchemas, ToolSurface.CHAT, allow, stickyNames, null);
+            }
+            String catalog = tools.deferredCatalog(ToolSurface.CHAT, allow);
+            if (!catalog.isBlank()) {
+                systemBase = systemBase + "\n\n---\n\n" + catalog;
+            }
+        } else {
+            toolSchemas = tools.toolsOf(ToolSurface.CHAT);
+            if (toolSchemas != null && (!hasUser || !allowSceneTool)) {
+                toolSchemas = toolSchemas.deepCopy();
+                for (int i = toolSchemas.size() - 1; i >= 0; i--) {
+                    String name = toolSchemas.get(i).path("function").path("name").asText();
+                    if (!allowSceneTool && cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool.NAME.equals(name)) {
+                        toolSchemas.remove(i);
+                        continue;
+                    }
+                    if (!hasUser && tools.find(name).filter(tool -> tool.domain() == ToolDomain.WORK).isPresent()) {
+                        toolSchemas.remove(i);
+                    }
+                }
+            }
+            if (plannedQuery != null) {
+                toolSchemas = toolSchemas == null ? om.createArrayNode() : toolSchemas.deepCopy();
+                toolSchemas.add(ChatContextSources.schema(om));
             }
         }
-        if (plannedQuery != null) {
-            toolSchemas = toolSchemas == null ? om.createArrayNode() : toolSchemas.deepCopy();
-            toolSchemas.add(ChatContextSources.schema(om));
-            if (contextProps.isStageContinuation()) {
-                toolSchemas.add(ChatContextContinuation.schema(om));
-            }
-            if (todoApproval) {
-                toolSchemas.add(RequestTodoCompletionTool.schema(om));
-            }
-        }
-        /* 身份上下文（memory-v6 §11）：创作类项目 → FICTION（写侧永不入画像；读侧仍注入真实画像但标注） */
-        boolean narrative = row.projectId() != null && !row.projectId().isBlank()
-                && projects.isNarrative(row.projectId());
+        /* 身份上下文：创作类项目或带临时角色的 Scene 均按 FICTION 处理，避免剧情设定污染真实用户画像 */
+        boolean narrative = (row.projectId() != null && !row.projectId().isBlank()
+                && projects.isNarrative(row.projectId())) || isRoleplay(row.id());
         return new ContextRequest(target.model(), systemBase, row.id(),
                 row.agentId(), row.projectId(), null,
                 row.contextTrace(), userQuery,
                 historyBudget(contextWindow, systemBase, toolSchemas), toolSchemas,
-                ContextRequest.Surface.CHAT, MemoryIdentity.ofNarrative(narrative));
+                ContextRequest.Surface.CHAT, MemoryIdentity.ofNarrative(narrative), sessions.memoryOff(row.id()), preview);
     }
 
     private String systemFor(HubRow row, String promptId) {

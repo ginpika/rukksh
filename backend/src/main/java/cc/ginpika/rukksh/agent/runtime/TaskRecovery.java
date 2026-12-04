@@ -28,6 +28,8 @@ public class TaskRecovery {
     private final TaskCheckpointService checkpoints;
     /** 工作状态恢复（memory-v6 §9.2）：把检查点还原成工作集条目，下一次执行接得上 */
     private final WorkingSetRestorer restorer;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ToolExecutionStore toolExecutions;
 
     public TaskRecovery(TaskStore tasks, ExecStore execs, TaskCheckpointService checkpoints,
                         WorkingSetRestorer restorer) {
@@ -41,9 +43,10 @@ public class TaskRecovery {
     void recover() {
         int interruptedTasks = tasks.interruptRunning();
         int interruptedExecs = execs.interruptRunning();
-        if (interruptedTasks > 0 || interruptedExecs > 0) {
-            log.info("启动恢复：{} 条任务、{} 条执行留痕由在途置为 interrupted（前端可见、可重跑）",
-                    interruptedTasks, interruptedExecs);
+        int uncertainTools = toolExecutions == null ? 0 : toolExecutions.markRunningUncertain();
+        if (interruptedTasks > 0 || interruptedExecs > 0 || uncertainTools > 0) {
+            log.info("启动恢复：{} 条任务、{} 条执行留痕置为 interrupted，{} 条在途工具执行置为 uncertain",
+                    interruptedTasks, interruptedExecs, uncertainTools);
         } else {
             log.info("启动恢复：没有残留的在途任务");
         }

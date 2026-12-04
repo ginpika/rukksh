@@ -1,7 +1,6 @@
 -- rukksh M0 schema（幂等：全部 IF NOT EXISTS；增量用 _schema.version）
 -- 权威：rukksh/M0-骨架设计.md §5
 PRAGMA journal_mode=WAL;
-PRAGMA busy_timeout=5000;
 PRAGMA foreign_keys=ON;
 
 CREATE TABLE IF NOT EXISTS _schema (
@@ -43,6 +42,9 @@ CREATE TABLE IF NOT EXISTS hub_session (
   context_stage     TEXT,                    -- 单聊阶段与 Epoch 的引用元数据（JSON）
   active_scene_id   INTEGER,                 -- 当前活动任务段（chat_scene.id，R1）；NULL=普通工作段
   context_segment_message_id INTEGER,         -- 普通段边界：message id 大于它者属于当前普通段（R1）
+  scene_fork_enabled INTEGER,                 -- 可抛弃副本窗口开关：1=强制开，0=强制关，NULL=创作/RP项目自动开
+  loaded_tools_json TEXT,                     -- 本会话已激活的延迟工具名有序 JSON 数组（跨轮/重启保持工具前缀稳定）
+  routing_mode      TEXT,                     -- 群聊路由模式（auto|all|round_robin|mention；不再劫持 prompt_id）
   created_at        INTEGER NOT NULL,
   updated_at        INTEGER
 );
@@ -136,6 +138,7 @@ CREATE TABLE IF NOT EXISTS chat_scene (
   constraints  TEXT,                          -- 用户确认的任务约束
   status       TEXT NOT NULL DEFAULT 'active',-- active | ended
   stage        TEXT,                          -- 本任务段的续接与 Epoch（JSON，结构同 hub_session.context_stage）
+  parent_context TEXT,                        -- 从主线分叉（fork）时捕获的只读主线背景摘要（保持静态吃满缓存）
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL
 );
@@ -338,6 +341,11 @@ CREATE TABLE IF NOT EXISTS app_setting (
   id                INTEGER PRIMARY KEY CHECK (id = 1),
   default_model_id  TEXT,
   updated_at        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deployment_setting (
+  option_key   TEXT PRIMARY KEY,
+  option_value TEXT NOT NULL
 );
 
 -- Embedding 独立配置（单行，id=1）：mode=llm 复用某个 llm_model 的 base-url/api-key（llm_model_id 可为内置 "env"）；
@@ -713,7 +721,11 @@ CREATE TABLE IF NOT EXISTS graph_claim (
   identity      TEXT,                      -- REAL|FICTION|PROJECT_PREF|INFERRED —— 身份上下文（role-play 隔离）
   promoted_from INTEGER,                   -- 提升来源：memory_promotion.id（L4/L1 的可追溯凭据）
   expires_soft  INTEGER,                   -- 软过期时刻：到期只「不再注入」，不删除（与 hard 过期分开）
-  temporal_json TEXT                       -- 来源锚定的事件/状态时间区间、精度、时区；未知保持空
+  temporal_json TEXT,                      -- 来源锚定的事件/状态时间区间、精度、时区；未知保持空
+  ---------------------------------------------------------------- memory-v7 演化指标（时间衰减 / 访问热度 / 显著性）
+  access_count  INTEGER NOT NULL DEFAULT 0,
+  last_accessed_at INTEGER,
+  salience      REAL NOT NULL DEFAULT 0.5
 );
 CREATE INDEX IF NOT EXISTS idx_memory_item_scope ON graph_claim(scope, superseded_by, valid_until);
 CREATE INDEX IF NOT EXISTS idx_memory_item_agent ON graph_claim(agent_id, scope);
@@ -957,7 +969,8 @@ CREATE TABLE IF NOT EXISTS token_usage (
   provider          TEXT,                      -- 无凭证的模型端点，历史未知时为 NULL
   quality           TEXT,                      -- reported | estimated | partial
   status            TEXT,                      -- success | interrupted | failed
-  cached_tokens     INTEGER,                   -- 已包含在输入中
+  cached_tokens     INTEGER,                   -- 已包含在输入中（缓存命中读）
+  cache_creation_tokens INTEGER,               -- 提示词缓存写入 token（如 Anthropic cache_creation_input_tokens）
   reasoning_tokens  INTEGER,                   -- 已包含在输出中
   created_at        INTEGER NOT NULL
 );
@@ -974,6 +987,7 @@ CREATE TABLE IF NOT EXISTS token_price (
   input_per_million TEXT NOT NULL,
   output_per_million TEXT NOT NULL,
   cached_per_million TEXT,
+  cache_write_per_million TEXT,
   UNIQUE(provider, model, effective_from)
 );
 

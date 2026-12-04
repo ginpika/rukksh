@@ -16,6 +16,7 @@ public class WindowCaptureTool implements AiTool {
     public boolean available() { return capture.available(); }
     public Set<ToolSurface> surfaces() { return Set.of(ToolSurface.CHAT); }
     public ToolDomain domain() { return ToolDomain.COMPUTER; }
+    public ToolRisk risk() { return ToolRisk.EXEC; }
     public boolean agentsMayCall() { return false; }
     public String description() {
         return "在 Windows / macOS 上后台观察用户指定的窗口，不切换前台窗口、不移动鼠标。"

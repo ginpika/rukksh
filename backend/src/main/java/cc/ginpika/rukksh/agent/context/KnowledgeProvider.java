@@ -40,6 +40,11 @@ public class KnowledgeProvider implements ContextProvider {
     }
 
     @Override
+    public boolean dynamicTail() {
+        return true;
+    }
+
+    @Override
     public List<ContextFragment> fragments(ContextRequest req) {
         return ContextFragment.evidence("local_knowledge", systemSuffix(req));
     }

@@ -116,7 +116,9 @@ public class MemoryObservationController {
         if (request==null) { return null; }
         List<String> sections=new ArrayList<>();
         for (JsonNode message : request.path("messages")) {
-            if (!"system".equals(message.path("role").asText())) { continue; }
+            // 兼容新 Prefix-Stable 布局（非 system 动态提醒块）与旧历史留痕（system 块）
+            String role = message.path("role").asText("");
+            if (!"system".equals(role) && !"user".equals(role)) { continue; }
             String text=message.path("content").asText("");
             String start = MemoryLiveContext.START;
             String end = MemoryLiveContext.END;

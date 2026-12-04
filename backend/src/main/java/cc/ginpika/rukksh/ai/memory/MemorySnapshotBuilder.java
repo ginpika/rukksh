@@ -40,6 +40,8 @@ public class MemorySnapshotBuilder {
     private cc.ginpika.rukksh.project.ProjectProgressStore progress;
     @org.springframework.beans.factory.annotation.Autowired
     public void setProgress(cc.ginpika.rukksh.project.ProjectProgressStore progress) { this.progress=progress; }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MemoryItemStore itemStore;
 
     public MemorySnapshotBuilder(MemoryItemRecall recall, MemorySnapshotStore snapshots,
                                  WorkingSetService workingSet, MemoryProps props) {
@@ -47,6 +49,11 @@ public class MemorySnapshotBuilder {
         this.snapshots = snapshots;
         this.workingSet = workingSet;
         this.props = props;
+    }
+
+    /** 当前记忆变更水位（只读轻量标量查询，供长循环判断记忆是否发生过修订或撤销） */
+    public long currentWatermark() {
+        return safeWatermark();
     }
 
     /**
@@ -57,22 +64,39 @@ public class MemorySnapshotBuilder {
      * @param turnId 本轮唯一 id（回放键；空则只构建不落回放记录）
      */
     public MemorySnapshot build(MemoryExec exec, String query, String turnId) {
+        return build(exec, query, turnId, false);
+    }
+
+    /**
+     * 构建本轮快照；{@code dryRun=true}（供上下文预览）只做只读装配，不落 {@code memory_snapshot}。
+     */
+    public MemorySnapshot build(MemoryExec exec, String query, String turnId, boolean dryRun) {
         MemoryExec scope = ScopeGuard.resolveRead(exec);
         long watermark = safeWatermark();
-        MemoryMetrics.snapshotBuilt();
+        if (!dryRun) {
+            MemoryMetrics.snapshotBuilt();
+        }
         Budgets budgets = new Budgets(props.getBudget());
         List<MemoryItemStore.ItemRow> items = items(scope, query, budgets);
         List<MemoryWorkStore.WorkRow> work = work(scope, budgets);
         var continuation=continuation(scope);
         MemorySnapshot snapshot = new MemorySnapshot(turnId, scope, watermark, items, work,
                 System.currentTimeMillis(), props.getSnapshot().getTtlMs(),continuation);
-        if (props.getSnapshot().isReplay() && turnId != null && !turnId.isBlank()) {
+        if (!dryRun && props.getSnapshot().isReplay() && turnId != null && !turnId.isBlank()) {
             try {
                 snapshots.save(snapshot, budgets.used()+continuation.stream().mapToInt(p->tokens(cc.ginpika.rukksh.project.ProjectProgressStore.render(p))).sum());
                 MemoryMetrics.snapshotSaved();
             } catch (RuntimeException e) {
                 /* 回放是审计能力，写不进去不能影响注入 */
                 log.warn("快照回放记录写入失败（忽略）：{}", e.getMessage());
+            }
+        }
+        // Memory v7：真实对话轮记录召回命中热度（不碰 version 也不刷 watermark，零 KV-Cache 副作用）
+        if (!dryRun && itemStore != null && !items.isEmpty()) {
+            try {
+                itemStore.touchAccess(items.stream().map(MemoryItemStore.ItemRow::id).toList());
+            } catch (RuntimeException e) {
+                log.debug("记录记忆访问热度失败（忽略）：{}", e.getMessage());
             }
         }
         return snapshot;
@@ -124,26 +148,58 @@ public class MemorySnapshotBuilder {
     /** token 预算内贪心填充（按层分桶）：受保护条目优先但受总预算约束，单条超长先截断 */
     private List<MemoryItemStore.ItemRow> fill(List<MemoryItemRecall.Hit> hits, Budgets b) {
         int maxChars = Math.max(120, props.getBodyMaxChars());
+        int ordinary = 0;
         List<MemoryItemStore.ItemRow> kept = new ArrayList<>();
         int dropped = 0;
-        var ordered=new ArrayList<>(hits);
-        ordered.sort(java.util.Comparator.comparingInt((MemoryItemRecall.Hit h)->"directive".equals(h.item().scope())?0:h.item().pinned()?1:"USER".equals(h.item().owner())?2:3)
+        int openIssueBudget = Math.max(200, props.getBudget().getTotal() * 30 / 100);
+        int openIssueSpent = 0;
+        // Memory v7：为非固定用户画像设置独立预算上限（总预算 35%），防止长期累积几十条画像把项目记忆与工作集饿死为 0
+        int userProfileBudget = Math.max(320, props.getBudget().getTotal() * 35 / 100);
+        int userProfileSpent = 0;
+        var ordered = new ArrayList<>(hits);
+        ordered.sort(java.util.Comparator.comparingInt((MemoryItemRecall.Hit h) ->
+                        "directive".equals(h.item().scope()) ? 0
+                                : h.item().pinned() ? 1
+                                : "USER".equals(h.item().owner()) ? 2
+                                : MemoryVocabulary.SCOPE_OPEN_ISSUE.equals(h.item().scope()) ? 3 : 4)
                 .thenComparing(java.util.Comparator.comparingDouble(MemoryItemRecall.Hit::score).reversed()));
         for (MemoryItemRecall.Hit h : ordered) {
             MemoryItemStore.ItemRow it = h.item();
             int tokens = tokens(MemoryItemRecall.oneLine(it, maxChars));
             if (MemoryVocabulary.isProtected(it.owner(), it.scope(), it.pinned(), it.retention())) {
-                if(b.canSpend(tokens)) { kept.add(it); b.spend(tokens, false); }
-                else dropped++;
+                boolean isOpenIssue = MemoryVocabulary.SCOPE_OPEN_ISSUE.equals(it.scope()) && !it.pinned();
+                if (isOpenIssue && openIssueSpent + tokens > openIssueBudget) {
+                    dropped++;
+                    continue;
+                }
+                boolean isOrdinaryProfile = MemoryVocabulary.OWNER_USER.equals(it.owner())
+                        && !"directive".equals(it.scope()) && !it.pinned();
+                if (isOrdinaryProfile && userProfileSpent + tokens > userProfileBudget) {
+                    dropped++;
+                    continue;
+                }
+                if (b.canSpend(tokens)) {
+                    kept.add(it);
+                    b.spend(tokens, false);
+                    if (isOpenIssue) {
+                        openIssueSpent += tokens;
+                    }
+                    if (isOrdinaryProfile) {
+                        userProfileSpent += tokens;
+                    }
+                } else {
+                    dropped++;
+                }
                 continue;
             }
-            if (!b.canSpend(tokens, bucketOf(it))) {
+            if (ordinary >= props.getTopK() || !b.canSpend(tokens, bucketOf(it))) {
                 dropped++;
                 continue;
             }
             b.spend(tokens, false);
             b.spendBucket(tokens, bucketOf(it));
             kept.add(it);
+            ordinary++;
         }
         MemoryMetrics.budgetEvicted(dropped);
         return kept;

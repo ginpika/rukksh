@@ -130,7 +130,9 @@ class MemoryArchitectureRegressionTest {
             var fiction = new MemoryExec(null,"a","novel","s1",null,MemorySurface.CHAT,false,null,MemoryIdentity.FICTION);
             assertNull(profiles.submit(fiction, "profile", null, "角色偏好", "explicit", refs));
             assertEquals("L2", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "method").layer());
-            assertEquals("L3", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "fact").layer());
+            assertEquals("L1", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "fact", true).layer());
+            assertEquals("L3", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "fact", false).layer());
+            assertEquals("L3", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "checkpoint", true).layer());
         }
     }
     @Test void sharedAuthorityAndOtherSessionCannotBeEditedByAgent() throws Exception {
@@ -207,9 +209,9 @@ class MemoryArchitectureRegressionTest {
             String refs = MemoryEvidence.ref("chat_message", 1, "收尾前的内容");
             f.items.closeSession(scope);
             long late = MemoryScopeCtx.run(scope, () -> f.items.insert(
-                    MemoryExtractor.ownershipFor(scope, "fact"),
+                    MemoryExtractor.ownershipFor(scope, "checkpoint"),
                     new MemoryItemStore.Governance("a","inferred","inferred","normal",MemoryIdentity.REAL),
-                    "fact",null,"延迟写入",0.9,"auto",null,refs));
+                    "checkpoint",null,"延迟写入",0.9,"auto",null,refs));
             assertEquals("archived", f.items.findById(late).orElseThrow().status());
         }
     }
@@ -243,15 +245,32 @@ class MemoryArchitectureRegressionTest {
             var revocations = new MemoryRevocationStore(f.jdbc);
             var vectors = mock(MemoryItemEmbeddingWriter.class);
             var profiles = new UserProfileService(candidates, revocations, f.items, vectors);
-            var extractor = new MemoryExtractor(new MemoryProps(),settings,client,new ObjectMapper(),f.items,vectors,profiles,revocations,
+            // 1) 严格治理模式（personalMode=false）：画像走 pending 候选审批，墓碑仍拦截已遗忘方法
+            var strictProps = new MemoryProps();
+            strictProps.setPersonalMode(false);
+            var strictExtractor = new MemoryExtractor(strictProps,settings,client,new ObjectMapper(),f.items,vectors,profiles,revocations,
                     new MemoryRetractionStore(f.jdbc, f.items, candidates));
             var scope = exec("a",null,"s1");
             revocations.add(null,MemoryVocabulary.fingerprint("AGENT",null,"a","AGENT","method","应忘掉的方法"),"忘掉",false);
-            assertTrue(extractor.extractConversationAsync(scope,"我使用Java",true,MemoryEvidence.ref("chat_message",1,"我使用Java")).join());
+            assertTrue(strictExtractor.extractConversationAsync(scope,"我使用Java",true,MemoryEvidence.ref("chat_message",1,"我使用Java")).join());
             var candidate = candidates.listByStatus("pending").get(0);
             assertEquals("explicit",candidate.evidenceLevel());
-            assertEquals(0,f.items.listAll().size(),"已遗忘的方法没有被重建，画像尚未批准");
+            assertEquals(0,f.items.listAll().size(),"已遗忘的方法没有被重建，严格模式下画像尚未批准");
             assertEquals("USER",f.items.findById(profiles.approve(candidate.id())).orElseThrow().owner());
+
+            // 2) 面向个人模式（默认 personalMode=true）：真实偏好直接生效跨会话可见，且依然遵守墓碑拦截
+            var personalExtractor = new MemoryExtractor(new MemoryProps(),settings,client,new ObjectMapper(),f.items,vectors,profiles,revocations,
+                    new MemoryRetractionStore(f.jdbc, f.items, candidates));
+            when(client.chat(any(),anyList(),anyString())).thenReturn(
+                    new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.Completion(
+                            "[{\"scope\":\"profile\",\"title\":\"回答语言\",\"body\":\"偏好简洁中文回答\",\"confidence\":0.9,\"evidence_quote\":\"简洁中文\"},"
+                            + "{\"scope\":\"method\",\"body\":\"应忘掉的方法\",\"confidence\":0.9}]", null, null));
+            assertTrue(personalExtractor.extractConversationAsync(scope,"简洁中文",true,MemoryEvidence.ref("chat_message",2,"简洁中文")).join());
+            assertTrue(f.items.visible(exec("a", null, "s2"), null, 20).stream()
+                    .anyMatch(it -> "USER".equals(it.owner()) && it.body().contains("偏好简洁中文回答")),
+                    "面向个人模式下，真实偏好应在新会话 s2 自动可见");
+            assertTrue(f.items.listAll().stream().noneMatch(it -> it.body().contains("应忘掉的方法")),
+                    "面向个人模式依然严格遵守显式遗忘墓碑");
         }
     }
 

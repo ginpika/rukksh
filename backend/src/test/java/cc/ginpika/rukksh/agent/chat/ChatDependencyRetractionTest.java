@@ -80,32 +80,17 @@ class ChatDependencyRetractionTest {
     }
 
     @Test
-    void derivedReplyFollowsItsDependencies() {
+    void directSubagentRetractionHidesReportWithoutCascadingToUnrelatedMainReply() {
         Set<Long> visible = sources.visibleMessageIds(SESSION, AGENT, null);
         assertTrue(visible.containsAll(List.of(user1, report, user2, reply2)));
 
-        // 撤回子代理执行：报告失效（既有规则），主答复随依赖失效
+        // Round 3：直接撤回子代理任务隐藏子代理报告本身，但不再做 R3 级联隐藏主对话回复
         jdbc.update("INSERT INTO memory_retracted_source(ref, retracted_at) VALUES(?, 1)",
                 "task:" + childExec);
         visible = sources.visibleMessageIds(SESSION, AGENT, null);
         assertFalse(visible.contains(report));
-        assertFalse(visible.contains(reply2));
+        assertTrue(visible.contains(reply2));
         assertTrue(visible.contains(user2));
-        assertEquals(null, sources.readReference(SESSION, AGENT, null, "message:" + reply2, 100));
-        // 用户转录不受影响
-        assertTrue(messages.listBySession(SESSION).stream().anyMatch(r -> r.id() == reply2));
-    }
-
-    @Test
-    void artifactDependencyRevokesDerivedReply() {
-        String artifact = sources.archiveToolResult(SESSION, AGENT, null, childExec, "run_command", "根因证据");
-        assertTrue(artifact != null);
-        sources.recordDependencies(SESSION, AGENT, null, reply2, Set.of(artifact));
-        assertTrue(sources.visibleMessageIds(SESSION, AGENT, null).contains(reply2));
-
-        jdbc.update("INSERT INTO memory_retracted_source(ref, retracted_at) VALUES(?, 1)",
-                "task_artifact:" + artifact.substring("artifact:".length()));
-        assertFalse(sources.visibleMessageIds(SESSION, AGENT, null).contains(reply2));
     }
 
     @Test
@@ -118,9 +103,8 @@ class ChatDependencyRetractionTest {
     }
 
     @Test
-    void branchCopiesCarryRewrittenDependencies() {
-        // 分支复制：主答复的 message 依赖改指报告副本；报告副本因执行不在本会话作用域而不可读，
-        // 于是主答复副本同样退出分支的模型范围。
+    void branchCopiesKeepSubagentReportsAndMainRepliesVisibleToModel() {
+        // Round 3：从含子代理结论的会话分支出去后，新分支里模型依然能完整看到已复制的子报告与主答复
         jdbc.update("INSERT INTO hub_session(id, mode, created_at) VALUES('branch', 'ai', 1)");
         assertEquals(4, messages.copyUpTo(SESSION, "branch", reply2));
         var rows = messages.listBySession("branch");
@@ -129,11 +113,9 @@ class ChatDependencyRetractionTest {
         long branchReply = rows.stream().filter(r -> r.content().equals("根据子代理结论……"))
                 .mapToLong(r -> r.id()).findFirst().orElse(-1);
         assertTrue(branchReport > 0 && branchReply > 0);
-        List<String> deps = jdbc.queryForList(
-                "SELECT ref FROM chat_message_dependency WHERE message_id = ? ORDER BY ref", String.class, branchReply);
-        assertTrue(deps.contains("message:" + branchReport));
-        assertFalse(sources.visibleMessageIds("branch", AGENT, null).contains(branchReply));
-        // 用户转录保留完整副本
+        Set<Long> branchVisible = sources.visibleMessageIds("branch", AGENT, null);
+        assertTrue(branchVisible.contains(branchReport));
+        assertTrue(branchVisible.contains(branchReply));
         assertEquals(4, rows.size());
     }
 }

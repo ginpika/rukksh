@@ -30,7 +30,7 @@ const TOOL_COPY = new Map<string, ActivityCopy>([
   ['update_work_project', ['正在更新项目', '在整理项目资料']],
   ['set_work_project_members', ['正在更新项目成员', '在整理项目成员']],
   ['bind_work_project_workspace', ['正在绑定项目工作目录', '在设置项目工作目录']],
-  ['manage_work_collaboration', ['正在更新协作记录', '在整理协作记录']],
+  ['manage_scene', ['正在切换支线副本窗口', '在开一个临时支线小剧场']],
   ['save_work_project_document', ['正在保存项目文档', '在整理项目文档']],
   ['roll_dice', ['正在掷骰子', '摇响了骰盅']],
 ])

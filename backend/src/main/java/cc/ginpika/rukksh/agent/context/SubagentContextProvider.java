@@ -36,6 +36,11 @@ public class SubagentContextProvider implements ContextProvider {
     }
 
     @Override
+    public boolean dynamicTail() {
+        return true;
+    }
+
+    @Override
     public String systemSuffix(ContextRequest req) {
         if (req.surface() != ContextRequest.Surface.SUBAGENT) {
             return "";

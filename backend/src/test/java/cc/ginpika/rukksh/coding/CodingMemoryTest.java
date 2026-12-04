@@ -34,13 +34,23 @@ class CodingMemoryTest {
             var ingest=mock(MemoryIngest.class);var json=new ObjectMapper();var memory=new CodingMemory(snapshots,ingest,props,new ContextProps(),json);
             Run run=mock(Run.class);when(run.id()).thenReturn("run");when(run.prompt()).thenReturn("pooling");when(run.attempt()).thenReturn(1);when(run.taskId()).thenReturn(7L);
             Repository repo=mock(Repository.class);when(repo.id()).thenReturn("r");
-            var messages=json.createArrayNode();messages.addObject().put("role","system").put("content","coding rules");
+            var messages=json.createArrayNode();
+            messages.addObject().put("role","system").put("content","coding rules");
+            messages.addObject().put("role","user").put("content","fix pooling");
+            memory.refresh(run,repo,messages,0);
+            // System prompt remains strictly immutable and clean (no _rukksh_memory wire leak).
+            assertEquals("coding rules",messages.get(0).path("content").asText());
+            assertFalse(messages.get(0).has("_rukksh_memory"));
+            assertTrue(messages.toString().contains("pooling evidence"));
+            assertFalse(messages.toString().contains("secret-other"));
+            // Repeated refresh with unchanged memory must keep messages identical byte-for-byte.
+            String beforeSecond=messages.toString();
             memory.refresh(run,repo,messages,1);
-            assertTrue(messages.get(0).path("content").asText().contains("pooling evidence"));
-            assertFalse(messages.get(0).path("content").asText().contains("secret-other"));
+            assertEquals(beforeSecond,messages.toString());
+            // Revocation removes the revoked memory cleanly while leaving system untouched.
             items.setStatus(id,"revoked");memory.refresh(run,repo,messages,2);
-            assertFalse(messages.get(0).path("content").asText().contains("pooling evidence"));
-            assertTrue(messages.get(0).path("content").asText().contains("coding rules"));
+            assertFalse(messages.toString().contains("pooling evidence"));
+            assertEquals("coding rules",messages.get(0).path("content").asText());
             memory.completed(run,repo,"a proposed result");
             verify(ingest).tapExec(argThat(e->"coding-repository:r".equals(e.projectId()) && e.agentOrBuiltin().equals(BuiltinAgents.CORE)),contains("待验收"),eq("a proposed result"));
         } finally {ds.destroy();}

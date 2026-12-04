@@ -40,12 +40,14 @@
 
 ```sh
 docker run -d --name rukksh --init --restart unless-stopped --shm-size 256m \
-  -p 18081:18081 -v rukksh-data:/data ghcr.io/ginpika/rukksh:latest
+  -p 127.0.0.1:18081:18081 -v rukksh-data:/data ghcr.io/ginpika/rukksh:latest
 ```
 
 打开 [http://localhost:18081](http://localhost:18081)，进入 **设置 → 大模型**，填写接口格式、服务地址、模型 ID，以及服务所需的 API Key。测试连接后，将该模型设为新会话的默认模型。
 
-可用 `--env-file` 或 `-e` 传入 `SSO_SERVER_URL` 等部署参数。使用需要 Chromium 沙箱的功能时，可在仓库目录为 `docker run` 添加 `--security-opt seccomp=./backend/browser-seccomp.json`，也可使用下方的单容器源码部署，它会自动加载该配置。
+启动无需 `.env`。在 **设置 → 部署 / 编程 Agent / 上下文 / 记忆** 中调整应用参数，保存后用 `docker restart rukksh` 应用。浏览器程序路径、文件目录和宿主执行配置需要 SSO 管理员或本机权限。公开访问前先在可信环境配置 SSO。监听端口、数据库路径和 Docker 端口映射由启动器管理。已有 `--env-file` 和 `-e` 设置优先生效。若 HostID 配置有误，可用 `-e SSO_SERVER_URL=` 启动同一数据卷，恢复访问后在设置页重置该项，再撤掉临时覆盖。
+
+使用需要 Chromium 沙箱的功能时，可在仓库目录为 `docker run` 添加 `--security-opt seccomp=./backend/browser-seccomp.json`，也可使用下方的单容器源码部署，它会自动加载该配置。
 
 ### 从源码构建
 
@@ -61,7 +63,7 @@ docker compose -f docker-compose.yml -f docker-compose.fullstack.yml up -d --bui
 docker compose up -d --build
 ```
 
-两种 Compose 部署使用相同的默认端口和数据卷。修改根目录 `.env` 中的 `RUKKSH_HOST_PORT` 可调整网页端口。需要修改其他部署参数时，将 [后端环境变量示例](./backend/.env.example) 复制为 `backend/.env`。
+两种 Compose 部署使用相同的默认端口和数据卷。可用 `RUKKSH_HOST_PORT` 调整网页端口。应用设置在页面保存，重启相应服务后生效。环境覆盖项见 [后端环境变量示例](./backend/.env.example)。
 
 <a id="prebuilt"></a>
 

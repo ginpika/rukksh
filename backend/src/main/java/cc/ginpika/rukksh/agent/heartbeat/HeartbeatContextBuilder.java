@@ -72,6 +72,18 @@ public class HeartbeatContextBuilder {
         if (input != null && !input.isBlank()) {
             messages.addObject().put("role", "user").put("content", input);
         }
+        /* Anthropic Messages 协议要求至少有一条非 system 对话消息；同时让心跳主会话拥有明确的触发点 */
+        boolean hasConversationMessage = false;
+        for (var node : messages) {
+            if (!"system".equals(node.path("role").asText())) {
+                hasConversationMessage = true;
+                break;
+            }
+        }
+        if (!hasConversationMessage) {
+            messages.addObject().put("role", "user")
+                    .put("content", "开始本轮心跳巡检：请根据当前职责与状态判断是否需要采取行动。");
+        }
         return new Built(messages, messages.toString());
     }
 }

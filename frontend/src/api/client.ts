@@ -646,16 +646,20 @@ export function sessionTodos(id: string): Promise<SessionTodo[]> {
   return requestJson<SessionTodo[]>(`/api/sessions/${encodeURIComponent(id)}/todos`)
 }
 
-export type ChatTodoApproval = {
-  operationId: number
-  replyMessageId: number
-  content: string
-  note: string | null
-  status: 'pending' | 'approved' | 'rejected' | 'stale'
-  decidedAt: number | null
+export type CompactResult = {
+  compacted: boolean
+  cutoffMessageId: number | null
+  compactedCount: number
+  summary: string | null
 }
 
-export type ChatTodoDecision = 'approve' | 'reject'
+/** 结构化压缩当前单聊会话（或当前活动任务段）的较早历史，保留最近 keepTurns 轮原文。 */
+export function compactSession(id: string, keepTurns = 2): Promise<CompactResult> {
+  return requestJson<CompactResult>(`/api/sessions/${encodeURIComponent(id)}/compact`, {
+    method: 'POST',
+    body: JSON.stringify({ keepTurns }),
+  })
+}
 
 /* ---------- 动态上下文诊断（调试页）：出站 Manifest 与实际选取结果 ---------- */
 
@@ -704,18 +708,7 @@ export function sessionContextManifests(id: string, limit = 20): Promise<Context
   )
 }
 
-export function sessionTodoApprovals(id: string): Promise<ChatTodoApproval[]> {
-  return requestJson<ChatTodoApproval[]>(`/api/sessions/${encodeURIComponent(id)}/todo-approvals`)
-}
-
-export function decideSessionTodoApproval(id: string, operationId: number, decision: ChatTodoDecision): Promise<ChatTodoApproval> {
-  return requestJson<ChatTodoApproval>(`/api/sessions/${encodeURIComponent(id)}/todo-approvals/${operationId}`, {
-    method: 'POST',
-    body: JSON.stringify({ decision }),
-  })
-}
-
-/** 任务段（R1）：会话内的一段工作；active 为当前活动段，resumable 为可恢复的历史段 */
+/** 任务段 / 可抛弃副本窗口（R1）：active 为当前活动段，resumable 为可恢复历史段 */
 export type SceneItem = {
   id: number
   name: string | null
@@ -723,11 +716,21 @@ export type SceneItem = {
   constraints: string | null
   status: 'active' | 'ended'
   createdAt: string
+  forked?: boolean
 }
 
 export type SceneState = {
   active: SceneItem | null
   resumable: SceneItem[]
+  forkEnabled?: boolean
+  forkOverride?: boolean | null
+}
+
+export type SceneSettleResult = {
+  scene: SceneItem
+  mode: 'merge_summary' | 'discard'
+  summary: string | null
+  mergedMessageId: number | null
 }
 
 /** 当前活动任务段与可恢复任务段 */
@@ -755,6 +758,44 @@ export function resumeScene(id: string, sceneId: number): Promise<SceneItem> {
   return requestJson<SceneItem>(`/api/sessions/${encodeURIComponent(id)}/scenes/${sceneId}/resume`, {
     method: 'POST',
   })
+}
+
+/** 从主线分叉可抛弃副本窗口（战斗/日常/实验支线）：只读继承主线大纲与最近 inheritTurns 轮 */
+export function forkScene(
+  id: string,
+  name: string | null,
+  rolePrompt: string | null,
+  constraints: string | null,
+  inheritTurns = 4,
+): Promise<SceneItem> {
+  return requestJson<SceneItem>(`/api/sessions/${encodeURIComponent(id)}/scenes/fork`, {
+    method: 'POST',
+    body: JSON.stringify({ name, rolePrompt, constraints, inheritTurns }),
+  })
+}
+
+/** 结算当前副本窗口：merge_summary（提炼摘要写回主线）或 discard（直接丢弃），无损保主线缓存 */
+export function settleScene(
+  id: string,
+  sceneId: number,
+  mode: 'merge_summary' | 'discard',
+  outcome?: string | null,
+): Promise<SceneSettleResult> {
+  return requestJson<SceneSettleResult>(`/api/sessions/${encodeURIComponent(id)}/scenes/${sceneId}/settle`, {
+    method: 'POST',
+    body: JSON.stringify({ mode, outcome: outcome || null }),
+  })
+}
+
+/** 切换会话级可抛弃副本窗口开关（true=强制开，false=强制关，null=创作/RP项目自动开） */
+export function setSceneBranching(id: string, enabled: boolean | null): Promise<{ sessionId: string; enabled: boolean | null }> {
+  return requestJson<{ sessionId: string; enabled: boolean | null }>(
+    `/api/sessions/${encodeURIComponent(id)}/scenes/branching`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    },
+  )
 }
 
 /** 请求体（与真实发送一致：model + messages + tools；stream 等由后端在出站前补上） */
@@ -3187,11 +3228,6 @@ export function purgeMemory(req: PurgeRequest): Promise<{ changed: number }> {
     method: 'POST',
     body: JSON.stringify(req),
   })
-}
-
-/** 扫描提升候选（L2→L4 / L4→L1），返回新生成的候选数 */
-export function scanPromotions(): Promise<{ candidates: number }> {
-  return requestJson<{ candidates: number }>('/api/memory/promote/scan', { method: 'POST' })
 }
 
 /** 待决提升候选列表 */

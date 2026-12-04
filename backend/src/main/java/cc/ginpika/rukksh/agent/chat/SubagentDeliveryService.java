@@ -130,7 +130,7 @@ public class SubagentDeliveryService {
             if (!scope.visible(event.execId(), row.id()) || messages.subagentReport(row.id(), event.execId()) != null) {
                 return false;
             }
-            long messageId = recordReport(row.id(), body, ChatMessageStore.KIND_SUBAGENT, metadata.toString());
+            long messageId = recordReport(row.id(), body, ChatMessageStore.KIND_SUBAGENT, metadata.toString(), event.sceneId());
             // R3：报告卡依赖其获授权的来源引用，来源失效后报告退出模型范围（转录保留）。
             messages.insertDependencies(messageId, event.sourceRefs());
             return true;
@@ -177,9 +177,9 @@ public class SubagentDeliveryService {
         if (reports.isEmpty()) {
             return;
         }
-        ModelTarget target = settings.resolveChatModel(row.modelId());
-        String summary = synthesizer.synthesizeScoped(target, prompts.chatSystem(row.promptId()),
-                settings.chatContextWindow(row.modelId()), contextProps.getReserveOutputTokens(), reports);
+        var resolved = SettingsService.ResolvedModel.resolve(settings, row.modelId());
+        String summary = synthesizer.synthesizeScoped(resolved.target(), prompts.chatSystem(row.promptId()),
+                resolved.contextWindow(), contextProps.getReserveOutputTokens(), reports);
         var metadata = om.createObjectNode().put("runId", event.runId());
         var execIds = metadata.putArray("execIds");
         var messageIds = metadata.putArray("messageIds");
@@ -192,9 +192,10 @@ public class SubagentDeliveryService {
                 return false;
             }
             if (summary != null && !summary.isBlank()) {
+                // 固定批次总结的 sceneId 与原报告一致，防止异步批次晚到时漂移落入用户新切换的 Role-Play 场景
+                Long batchSceneId = turnStore.sceneOfReply(row.id(), reports.getFirst().messageId());
                 long batchId = recordReport(row.id(), clip(summary, SCOPED_BATCH_SUMMARY_CHARS),
-                        ChatMessageStore.KIND_SUBAGENT_BATCH, metadata.toString());
-                // R3：批次归纳依赖成员报告卡；任一报告失效，归纳退出模型范围。
+                        ChatMessageStore.KIND_SUBAGENT_BATCH, metadata.toString(), batchSceneId);
                 messages.insertDependencies(batchId,
                         reports.stream().map(report -> "message:" + report.messageId()).toList());
             }
@@ -227,21 +228,37 @@ public class SubagentDeliveryService {
     }
 
     private long recordReport(String sessionId, String body, String kind, String metadata) {
+        return recordReport(sessionId, body, kind, metadata, null);
+    }
+
+    private long recordReport(String sessionId, String body, String kind, String metadata, Long explicitSceneId) {
         long messageId = messages.insert(sessionId, "assistant", body, null, null, null, kind, metadata);
-        Long scene = scenes == null ? null : scenes.activeSceneId(sessionId);
+        Long scene = explicitSceneId != null ? explicitSceneId
+                : (scenes == null ? null : scenes.activeSceneId(sessionId));
         turnStore.record(sessionId, TurnTrigger.Source.SUBAGENT_REPORT, messageId, scene);
         return messageId;
     }
 
-    /** 合成器的上下文基底：system + 本会话历史（本批各条结论气泡已排在末尾） */
+    /** 合成器的上下文基底：system + 本会话最近有界历史（避免长会话全量灌入撑爆上下文窗口） */
     private List<OpenAiChatClient.ChatMessage> synthesisContext(HubRow row) {
         List<OpenAiChatClient.ChatMessage> msgs = new ArrayList<>();
         msgs.add(new OpenAiChatClient.ChatMessage("system", prompts.chatSystem(row.promptId())));
-        for (MessageRow m : messages.listBySession(row.id())) {
-            if (legacySynthesisEligible(m)) {
-                msgs.add(new OpenAiChatClient.ChatMessage(m.role(), m.content()));
+        List<MessageRow> eligible = messages.listBySession(row.id()).stream()
+                .filter(this::legacySynthesisEligible).toList();
+        int from = Math.max(0, eligible.size() - 16);
+        int chars = 0;
+        List<OpenAiChatClient.ChatMessage> tail = new ArrayList<>();
+        for (int i = eligible.size() - 1; i >= from; i--) {
+            MessageRow m = eligible.get(i);
+            String c = m.content() == null ? "" : m.content();
+            if (chars + c.length() > 16_000 && !tail.isEmpty()) {
+                break;
             }
+            tail.add(new OpenAiChatClient.ChatMessage(m.role(), c));
+            chars += c.length();
         }
+        java.util.Collections.reverse(tail);
+        msgs.addAll(tail);
         return msgs;
     }
 
@@ -271,8 +288,8 @@ public class SubagentDeliveryService {
                     new OpenAiChatClient.ChatMessage("system",
                             prompts.resolve(SubagentSummaryBlock.KEY)),
                     new OpenAiChatClient.ChatMessage("user", report)),
-                    TokenUsageService.SOURCE_CHAT).content();
-            JsonNode card = om.readTree(cardJson);
+                    TokenUsageService.SOURCE_SUBAGENT).content();
+            JsonNode card = om.readTree(stripJsonFence(cardJson));
             String title = card == null ? "" : card.path("title").asText("").trim();
             String summary = card == null ? "" : card.path("summary").asText("").trim();
             if (summary.isEmpty()) {
@@ -285,6 +302,20 @@ public class SubagentDeliveryService {
             return new ChatDtos.SubagentBrief(event.title(), fallbackSummary(report),
                     event.status(), event.execId());
         }
+    }
+
+    private static String stripJsonFence(String raw) {
+        if (raw == null) return "";
+        String s = raw.strip();
+        if (s.startsWith("```")) {
+            int nl = s.indexOf('\n');
+            if (nl > 0) s = s.substring(nl + 1);
+            if (s.endsWith("```")) s = s.substring(0, s.length() - 3);
+            return s.strip();
+        }
+        int start = s.indexOf('{');
+        int end = s.lastIndexOf('}');
+        return (start >= 0 && end > start) ? s.substring(start, end + 1) : s;
     }
 
     /** 未跑出结论时的说明文案（气泡摘要与正文共用同一句） */

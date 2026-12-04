@@ -31,7 +31,15 @@ public final class BrowserUrls {
         if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
                 || address.isSiteLocalAddress() || address.isMulticastAddress()) return false;
         byte[] b = address.getAddress();
-        if (b.length == 16) return (b[0] & 0xe0) == 0x20;
+        if (b.length == 16) {
+            if ((b[0] & 0xe0) != 0x20) return false;
+            int h0 = b[0] & 255, h1 = b[1] & 255, h2 = b[2] & 255, h3 = b[3] & 255;
+            // 拒绝 6to4 (2002::/16)、Teredo (2001:0000::/32)、文档保留段 (2001:0db8::/32)
+            if (h0 == 0x20 && h1 == 0x02) return false;
+            if (h0 == 0x20 && h1 == 0x01 && h2 == 0x00 && h3 == 0x00) return false;
+            if (h0 == 0x20 && h1 == 0x01 && h2 == 0x0d && h3 == 0xb8) return false;
+            return true;
+        }
         int a = b[0] & 255, c = b[1] & 255, d = b[2] & 255;
         return a != 0 && a != 127 && a < 224 && a != 10
                 && !(a == 100 && c >= 64 && c <= 127) && !(a == 169 && c == 254)

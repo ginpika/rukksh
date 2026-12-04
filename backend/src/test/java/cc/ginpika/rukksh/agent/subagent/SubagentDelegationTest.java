@@ -38,6 +38,7 @@ class SubagentDelegationTest {
         ReflectionTestUtils.setField(service,"projects",mock(cc.ginpika.rukksh.project.ProjectStore.class));
         when(runner.openExec(any())).thenReturn(7L);
         when(runner.run(any(),eq(7L))).thenReturn(new AgentRunner.Outcome(7,"done","已核查来源 document-12",null));
+        when(runner.run(any(),eq(7L),any(),anyInt())).thenReturn(new AgentRunner.Outcome(7,"done","已核查来源 document-12",null));
     }
     static AiTool tool(String name,ToolRisk risk) {
         return new AiTool() {

@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.ai.knowledge.retrieval;
 
+import cc.ginpika.rukksh.ai.core.util.HybridFusion;
+import cc.ginpika.rukksh.ai.core.util.QueryTerms;
 import cc.ginpika.rukksh.config.FastProps;
 import cc.ginpika.rukksh.ai.knowledge.dto.SearchDtos;
 import cc.ginpika.rukksh.ai.llm.EmbeddingClient;
@@ -14,6 +16,8 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
@@ -28,6 +32,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class FastSearchService {
 
+    private static final Logger log = LoggerFactory.getLogger(FastSearchService.class);
     private static final int TOP = 40;
 
     private final ChunkStore chunks;
@@ -72,11 +77,12 @@ public class FastSearchService {
 
         List<String> matched = matchedTerms(q);
 
-        /* RAG 模式：只返回 chunk 命中（RRF 全量合并，含向量路；无实体卡片/文档聚合/图谱面板） */
+        /* RAG 模式：只返回 chunk 命中（RRF 全量合并 + 一致走 Rerank 精排，与 ragRecall 保持口径一致） */
         if (rag) {
             Map<Long, Double> scores = scoresOf(sources);
+            List<ChunkStore.Row> ranked = reranker.rerank(q.raw(), chunks.rowsByIds(merged));
             List<SearchDtos.Hit> hits = new ArrayList<>();
-            for (ChunkStore.Row row : chunks.rowsByIds(merged)) {
+            for (ChunkStore.Row row : ranked) {
                 hits.add(new SearchDtos.Hit("chunk", row.id(), null,
                         firstNonBlank(row.title(), "chunk " + row.id()),
                         snippet(row.content(), matched),
@@ -119,25 +125,29 @@ public class FastSearchService {
         return new RagRecall(reranker.rerank(q.raw(), chunks.rowsByIds(merged)), enrich);
     }
 
-    /** 召回源组装：关键词（unicode61+trigram）/ 向量（仅 RAG，失败降级跳过）/ 实体关联 chunk；
-     *  各路均剔除已禁用（disabled）的块，保证「禁用」在检索侧生效 */
+    /** 召回源组装：英文 BM25 / 中文 BM25 独立进 RRF（消除中英混搜秩偏差）+ 向量 + 图谱多跳关联 */
     private List<List<Long>> recallSources(QueryTerms.Parsed q, EntityEnricher.Result enrich,
                                            boolean withVector) {
-        List<Long> kwIds = chunks.excludeDisabled(kw.recall(q));
+        List<Long> enIds = chunks.excludeDisabled(kw.recallEn(q));
+        List<Long> cnIds = chunks.excludeDisabled(kw.recallCn(q));
         List<Long> vecIds = List.of();
         if (withVector) {
             try {
                 vecIds = chunks.excludeDisabled(
                         vec.recall(embedding.model(), embedding.embed(q.raw()).orElse(null)));
             } catch (RuntimeException e) {
+                log.warn("RAG 向量召回失败（降级为关键词+图谱）：{}", e.getMessage());
                 vecIds = List.of();
             }
         }
         List<Long> graphIds = chunks.excludeDisabled(enrich.chunkIds());
 
         List<List<Long>> sources = new ArrayList<>();
-        if (!kwIds.isEmpty()) {
-            sources.add(kwIds);
+        if (!enIds.isEmpty()) {
+            sources.add(enIds);
+        }
+        if (!cnIds.isEmpty()) {
+            sources.add(cnIds);
         }
         if (!vecIds.isEmpty()) {
             sources.add(vecIds);
@@ -150,16 +160,9 @@ public class FastSearchService {
 
     // ---------- 内部 ----------
 
-    /** chunk 级 RRF 分（各源内首个出现位置） */
+    /** chunk 级 RRF 分（多源累加，与排序口径一致） */
     private Map<Long, Double> scoresOf(List<List<Long>> sources) {
-        Map<Long, Double> scores = new LinkedHashMap<>();
-        for (List<Long> source : sources) {
-            for (int pos = 0; pos < source.size(); pos++) {
-                long id = source.get(pos);
-                scores.putIfAbsent(id, rrfScoreAt(props.getRrfK(), pos));
-            }
-        }
-        return scores;
+        return HybridFusion.rrfScores(sources, props.getRrfK());
     }
 
     /**
@@ -207,29 +210,13 @@ public class FastSearchService {
                 .toList();
     }
 
-    /** RRF：score(chunk) = Σ_source 1/(k + rank+1)，rank 取每个源内的首个出现位置 */
+    /** RRF：委托统一的 {@link HybridFusion#rrfOrder} */
     private static List<Long> rrf(List<List<Long>> sources, int k, int top) {
-        Map<Long, Double> acc = new HashMap<>();
-        Map<Long, Integer> seen = new HashMap<>();
-        for (List<Long> source : sources) {
-            Map<Long, Boolean> local = new HashMap<>();
-            for (int pos = 0; pos < source.size(); pos++) {
-                long id = source.get(pos);
-                if (local.put(id, Boolean.TRUE) == null) {
-                    acc.merge(id, 1d / (k + pos + 1d), Double::sum);
-                    seen.putIfAbsent(id, pos);
-                }
-            }
-        }
-        return acc.entrySet().stream()
-                .sorted((a, b) -> Double.compare(b.getValue(), a.getValue()))
-                .limit(top)
-                .map(Map.Entry::getKey)
-                .toList();
+        return HybridFusion.rrfOrder(sources, k, top);
     }
 
     private static double rrfScoreAt(int k, int pos) {
-        return 1d / (k + pos + 1d);
+        return HybridFusion.rrfScoreAt(k, pos);
     }
 
     private List<String> matchedTerms(QueryTerms.Parsed q) {

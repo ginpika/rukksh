@@ -21,8 +21,8 @@ function readLocation() {
   const sessionId = params.get('session') ?? ''
   const messageId = Number(params.get('message'))
   const origin = params.get('from') ?? ''
-  const roundtable = origin.startsWith('#/') && ['/collaboration', '/roundtable', '/workflow'].includes(routeFromHash(origin))
-  return { sessionId, messageId, backHref: roundtable ? origin : '#/' }
+  const groupOrigin = origin.startsWith('#/') && ['/groups', '/collaboration', '/roundtable', '/workflow'].includes(routeFromHash(origin))
+  return { sessionId, messageId, backHref: groupOrigin ? origin : '#/' }
 }
 
 function ConversationMessages({ sessionId, messageId }: { sessionId: string; messageId: number }) {

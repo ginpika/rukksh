@@ -79,10 +79,9 @@ public class AgentPromptService {
             versions.computeIfAbsent(v.promptKey(), k -> new ArrayList<>())
                     .add(new PromptDtos.VersionView(v.id(), v.name(), v.content(), v.updatedAt()));
         }
-        /* 成员展示对话与圆桌；默认 Agent 额外管理按状态激活的 Skills。 */
+        /* 成员展示对话；默认 Agent 额外管理按状态激活的 Skills。 */
         List<PromptDtos.CategoryView> categories = PromptLibrary.categories().stream()
                 .filter(c -> PromptLibrary.CAT_CHAT.equals(c.key())
-                        || PromptLibrary.CAT_ROUNDTABLE.equals(c.key())
                         || (isBuiltin(peerId) && PromptLibrary.CAT_SKILLS.equals(c.key())))
                 .map(c -> new PromptDtos.CategoryView(c.key(), c.name(), c.description(),
                         c.contextKeys().stream()
@@ -149,18 +148,6 @@ public class AgentPromptService {
                 你自动拥有系统当前运行场景的全部可用能力和工具，无需逐项申请成员工具授权或工作空间绑定。
                 以工具的真实结果为依据报告完成情况；用户停止、项目上下文、服务配置与任务状态仍以系统事实为准。
                 """;
-    }
-
-    /**
-     * 圆桌协作规程（「圆桌」上下文）的正文：<b>逐成员</b>一份——成员自己绑定的版本 → 全局（提示词页 → 内置）。
-     * 内置 Agent 直接取全局那一份。
-     */
-    public String roundtableSystem(String peerId) {
-        if (isBuiltin(peerId)) {
-            return composer.system(PromptLibrary.CTX_ROUNDTABLE, composer::resolve);
-        }
-        return composer.system(PromptLibrary.CTX_ROUNDTABLE,
-                store.orders(peerId, PromptLibrary.CTX_ROUNDTABLE), key -> resolve(peerId, key));
     }
 
     // ---------- 写（版本 / 绑定 / 顺序；视图由调用方重新取） ----------

@@ -36,12 +36,14 @@ With Docker installed, start Rukksh in one container. The `rukksh-data` volume k
 
 ```sh
 docker run -d --name rukksh --init --restart unless-stopped --shm-size 256m \
-  -p 18081:18081 -v rukksh-data:/data ghcr.io/ginpika/rukksh:latest
+  -p 127.0.0.1:18081:18081 -v rukksh-data:/data ghcr.io/ginpika/rukksh:latest
 ```
 
 Open [http://localhost:18081](http://localhost:18081). In **设置 → 大模型** (Settings → Models), add an endpoint with its API format, base URL, model ID, and API key if required. Test the connection and set the model as the default for new conversations.
 
-Pass deployment settings such as `SSO_SERVER_URL` with `--env-file` or `-e`. For the sandboxed Chromium features, pass `--security-opt seccomp=./backend/browser-seccomp.json` from a checkout, or use the single-container source deployment below, which loads that profile automatically.
+Start without an `.env` file. Use the Deployment, Coding Agent, Context, and Memory settings tabs to save application options, then run `docker restart rukksh` to apply them. Browser executable paths, file directories, and host execution settings require an SSO administrator or local access. Configure SSO in a trusted environment before publishing the instance. Manage the listening port, database path, and Docker port mapping at startup. Existing `--env-file` or `-e` overrides still take precedence. If a HostID setting prevents login, start the same data volume with `-e SSO_SERVER_URL=`, reset the saved setting in the Deployment tab, then remove the temporary override.
+
+For the sandboxed Chromium features, pass `--security-opt seccomp=./backend/browser-seccomp.json` from a checkout, or use the single-container source deployment below, which loads that profile automatically.
 
 ### Build from source
 
@@ -57,7 +59,7 @@ docker compose -f docker-compose.yml -f docker-compose.fullstack.yml up -d --bui
 docker compose up -d --build
 ```
 
-Both Compose commands use the same default port and volume. Set `RUKKSH_HOST_PORT` in the root `.env` to change the web port. For optional deployment settings, copy [the backend environment example](./backend/.env.example) to `backend/.env`.
+Both Compose commands use the same default port and volume. Set `RUKKSH_HOST_PORT` to change the web port. Save application options in Settings and restart the corresponding service to apply them. See [the backend environment example](./backend/.env.example) for optional launch overrides.
 
 <a id="prebuilt"></a>
 

@@ -75,7 +75,6 @@ class ChatSceneSwitchTest {
         when(prompts.builtinSystem(null)).thenReturn("保留对话已确认的约定。");
         var projects = mock(ProjectStore.class);
         var tools = new ToolRegistry(List.of(new RunCommandTool()), om);
-        props.setEphemeralChat(true);
         props.setReserveOutputTokens(512);
         var history = new ChatHistoryProvider(messages, turns, live = new ChatLiveStore(), om, props);
         var sources = new ChatContextSources(jdbc, om);

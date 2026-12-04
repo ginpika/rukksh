@@ -26,10 +26,15 @@ public class TodoProvider implements ContextProvider {
     }
 
     @Override
+    public boolean dynamicTail() {
+        return true;
+    }
+
+    @Override
     public List<ContextFragment> fragments(ContextRequest req) {
         String text = systemSuffix(req);
         return text.isBlank() ? List.of()
-                : List.of(ContextFragment.system(ContextFragment.Layer.TASK, "todos",
+                : List.of(ContextFragment.reminder(ContextFragment.Layer.TASK, "todos",
                         ContextFragment.Trust.AUTHORITATIVE_STATE, text));
     }
 

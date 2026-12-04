@@ -104,6 +104,21 @@ jobs:
             grep -E '^(application|text)/(javascript|ecmascript)'
           docker exec rukksh-fullstack-smoke test -s /data/rukksh.db
 
+      - name: Verify settings persist without an environment file
+        run: |
+          url=http://127.0.0.1:18082
+          curl --fail --silent --show-error "$url/api/settings/deployment" | \
+            jq -e 'any(.[]; .key == "CONTEXT_EPHEMERAL_CHAT" and .active == "false" and .editable)'
+          curl --fail --silent --show-error -X PUT -H 'Content-Type: application/json' \
+            --data '{"CONTEXT_EPHEMERAL_CHAT":"true","RUKKSH_CODING_RUNS":"3","MEMORY_TOP_K":"8"}' \
+            "$url/api/settings/deployment" | jq -e 'any(.[]; .key == "CONTEXT_EPHEMERAL_CHAT" and .pendingRestart)'
+          docker restart rukksh-fullstack-smoke
+          curl --fail --silent --show-error --max-time 5 \
+            --retry 45 --retry-delay 2 --retry-all-errors "$url/api/settings/deployment" | \
+            jq -e 'any(.[]; .key == "CONTEXT_EPHEMERAL_CHAT" and .active == "true" and (.pendingRestart | not)) and
+              any(.[]; .key == "RUKKSH_CODING_RUNS" and .active == "3") and
+              any(.[]; .key == "MEMORY_TOP_K" and .active == "8")'
+
       - name: Show container logs on failure
         if: failure()
         run: |

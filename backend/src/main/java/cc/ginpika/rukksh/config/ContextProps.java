@@ -16,27 +16,28 @@ public class ContextProps {
     /** 知识检索注入：按本次用户输入做三路召回（关键词 + 向量 + 图谱），命中的 chunk 与图谱证据注入 system */
     private boolean injectKnowledge = false;
 
-    /** 记忆注入：按本次用户输入召回相关记忆条目注入 system（用户是谁 / 在做什么 / 答应过什么）。默认开 */
+    /** 记忆注入：按本次用户输入召回相关记忆条目注入非 system 动态提醒块。默认开 */
     private boolean injectMemory = true;
 
-    /** P1 单聊试点。关闭时沿用现有历史选取与诊断路径。 */
-    private boolean ephemeralChat = false;
-
-    /** 阶段续接试点，依赖单聊动态上下文。 */
-    private boolean stageContinuation = false;
-
-    /** 单聊待办确认试点，依赖单聊动态上下文。 */
-    private boolean todoApprovals = false;
-
     /**
-     * R5 默认工作窗口（独立灰度，默认关）：当前任务段至多回放 {@link #workingWindowTurns} 个已完成 Turn，
-     * 历史正文估算另受可用输入预算的 {@link #workingWindowSharePercent}% 与
-     * {@code max(workingWindowTokenCap, 窗口 / 32)} 双重限制，取更紧的一项。
-     * 关闭时沿用「贴窗口才裁」的 P1 行为。
+     * 是否启用逐轮头删的固定工作滑窗（默认关）：
+     * <ul>
+     *   <li>关闭（默认，Prefix-Cache-First）：历史在每个 Epoch 内严格只追加，吃满跨轮 85–95% 前缀缓存，
+     *       到达压缩高水位时由后台异步一次性结构化压缩；</li>
+     *   <li>开启（兼容长文本 RP 紧缩场景）：按 {@code workingWindowTurns / workingWindowTokenCap}
+     *       主动收敛默认回放轮数。</li>
+     * </ul>
      */
-    private boolean boundedWorkingWindow = false;
+    private boolean slidingWorkingWindow = false;
 
+    /** 当前任务段默认回放的已完成 Turn 上限（仅当 slidingWorkingWindow=true 时生效） */
     private int workingWindowTurns = 8;
+
+    /** 自动结构化压缩触发高水位占比（相对模型上下文窗口，默认 65%） */
+    private int compactHighWaterPercent = 65;
+
+    /** 自动结构化压缩触发绝对 token 上限（默认 48K；避免 256K/1M 大窗口拖到 180K+ 才压缩） */
+    private long compactHighWaterTokens = 48_000L;
 
     /**
      * 历史正文预算的下限与基准（tokens）。小窗口按它兜底；大窗口按「窗口 / 32」自动放宽
@@ -61,8 +62,65 @@ public class ContextProps {
      */
     private int reserveOutputTokens = 8192;
 
+    /** 按需延迟加载专用工具（默认开）：仅常驻 ~16 个核心工具，其余经 load_tools 按需展开，大幅降低 token 税 */
+    private boolean deferredTools = true;
+
+    /** 单次 Turn 默认最大模型往返轮次（防止无限工具循环） */
+    private int maxToolRounds = 24;
+
+    /** 模型请求瞬时错误（429/5xx/超时）默认重试次数 */
+    private int maxModelRetries = 2;
+
     /** 降级时至少保留最近几轮原文（兜底，不因窗口小而把最近对话也丢空） */
     private int compressKeepTurns = 2;
+
+    public boolean isSlidingWorkingWindow() {
+        return slidingWorkingWindow;
+    }
+
+    public void setSlidingWorkingWindow(boolean slidingWorkingWindow) {
+        this.slidingWorkingWindow = slidingWorkingWindow;
+    }
+
+    public int getCompactHighWaterPercent() {
+        return compactHighWaterPercent;
+    }
+
+    public void setCompactHighWaterPercent(int compactHighWaterPercent) {
+        this.compactHighWaterPercent = Math.max(20, Math.min(95, compactHighWaterPercent));
+    }
+
+    public long getCompactHighWaterTokens() {
+        return compactHighWaterTokens;
+    }
+
+    public void setCompactHighWaterTokens(long compactHighWaterTokens) {
+        this.compactHighWaterTokens = Math.max(0L, compactHighWaterTokens);
+    }
+
+    public boolean isDeferredTools() {
+        return deferredTools;
+    }
+
+    public void setDeferredTools(boolean deferredTools) {
+        this.deferredTools = deferredTools;
+    }
+
+    public int getMaxToolRounds() {
+        return maxToolRounds;
+    }
+
+    public void setMaxToolRounds(int maxToolRounds) {
+        this.maxToolRounds = maxToolRounds;
+    }
+
+    public int getMaxModelRetries() {
+        return maxModelRetries;
+    }
+
+    public void setMaxModelRetries(int maxModelRetries) {
+        this.maxModelRetries = maxModelRetries;
+    }
 
     public boolean isInjectKnowledge() {
         return injectKnowledge;
@@ -78,30 +136,6 @@ public class ContextProps {
 
     public void setInjectMemory(boolean injectMemory) {
         this.injectMemory = injectMemory;
-    }
-
-    public boolean isEphemeralChat() {
-        return ephemeralChat;
-    }
-
-    public void setEphemeralChat(boolean ephemeralChat) {
-        this.ephemeralChat = ephemeralChat;
-    }
-
-    public boolean isStageContinuation() {
-        return stageContinuation;
-    }
-
-    public void setStageContinuation(boolean stageContinuation) {
-        this.stageContinuation = stageContinuation;
-    }
-
-    public boolean isTodoApprovals() {
-        return todoApprovals;
-    }
-
-    public void setTodoApprovals(boolean todoApprovals) {
-        this.todoApprovals = todoApprovals;
     }
 
     public boolean isCompressHistory() {
@@ -126,14 +160,6 @@ public class ContextProps {
 
     public void setCompressKeepTurns(int compressKeepTurns) {
         this.compressKeepTurns = compressKeepTurns;
-    }
-
-    public boolean isBoundedWorkingWindow() {
-        return boundedWorkingWindow;
-    }
-
-    public void setBoundedWorkingWindow(boolean boundedWorkingWindow) {
-        this.boundedWorkingWindow = boundedWorkingWindow;
     }
 
     public int getWorkingWindowTurns() {

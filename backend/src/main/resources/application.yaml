@@ -11,8 +11,11 @@ spring:
       max-file-size: 4MB
       max-request-size: 5MB
   datasource:
-    url: jdbc:sqlite:${RUKKSH_DB_PATH:${rukksh.default-db-path:../data/rukksh.db}}   # 生产用绝对路径或挂载卷
+    url: jdbc:sqlite:${RUKKSH_DB_PATH:${rukksh.default-db-path:../data/rukksh.db}}?transaction_mode=IMMEDIATE   # 生产用绝对路径或挂载卷；IMMEDIATE 避免 WAL 读写锁升级 SQLITE_BUSY 死锁
     driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 4
+      connection-init-sql: PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=15000; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;
   sql:
     init:
       mode: always
@@ -20,7 +23,7 @@ spring:
 
 logging:
   file:
-    name: ${RUKKSH_LOG_FILE:../data/logs/rukksh.log}   # 落文件便于回溯（相对 maven/docker 工作目录）
+    name: ${RUKKSH_LOG_FILE:${RUKKSH_DEFAULT_DATA_DIR:../data}/logs/rukksh.log}
   level:
     cc.ginpika.rukksh: INFO
 
@@ -51,8 +54,8 @@ rukksh:
     timezone: ${RUKKSH_WEB_TIMEZONE:Asia/Shanghai}
     allow-fake-ip: ${RUKKSH_WEB_ALLOW_FAKE_IP:false}   # 仅在代理使用 198.18.0.0/15 Fake-IP DNS 时开启（域名限定）
     proxy-server: ${RUKKSH_WEB_PROXY_SERVER:}         # 可选，如 http://127.0.0.1:7890；不存凭证
-  public-base: ${RUKKSH_PUBLIC_BASE:http://localhost:18081}
-  article-dir: ${RUKKSH_ARTICLE_DIR:../data/article}   # markdown 文章目录（相对 maven 工作目录）
+  public-base: ${RUKKSH_PUBLIC_BASE:}                # 空时以当前浏览器请求推断登录回跳地址
+  article-dir: ${RUKKSH_ARTICLE_DIR:${RUKKSH_DEFAULT_DATA_DIR:../data}/article}
   # 桌面壳（Tauri）：壳以 RUKKSH_DESKTOP=1 拉起后端并注入一次性令牌，此时 /api/** 需带
   # X-Rukksh-Token；静态资源与页面不校验。Web 部署保持关闭（默认），行为不变。
   desktop:
@@ -66,6 +69,9 @@ rukksh:
     token-ttl: 5m
     # /api/admin/** 白名单（role=admin 恒放行；空表时仅 SSO 关闭的 dev 可用）
     admin-usernames: [ginpika]
+    # 单人本地优先伙伴模式：开启 SSO 时默认仅允许 Owner/管理员账号登录，拒绝同 SSO 域其他账号
+    single-owner-only: ${SSO_SINGLE_OWNER_ONLY:true}
+    owner-usernames: []
   llm:
     base-url: ${LLM_BASE_URL:}                        # 带版本前缀，如 https://api.openai.com/v1
     api-key: ${LLM_API_KEY:}
@@ -87,19 +93,21 @@ rukksh:
     graph-hops: 2
     rrf-k: 60
     rerank-candidate: 20                              # RAG 精排候选池：RRF 后送 rerank 的前 N 条
-  context:                                            # 上下文平面（STEP 2）：主动注入 + 贴临界裁历史
-    inject-knowledge: ${CONTEXT_INJECT_KNOWLEDGE:false}  # 每轮按用户输入先召回知识库注入 system（默认关）
-    inject-memory: ${CONTEXT_INJECT_MEMORY:true}         # 每轮按用户输入先召回相关记忆条目注入 system（默认开）
-    ephemeral-chat: ${CONTEXT_EPHEMERAL_CHAT:false}     # P1 单聊试点：按完整请求预算选取上下文
-    stage-continuation: ${CONTEXT_STAGE_CONTINUATION:false} # P3 单聊试点：阶段续接与历史水位
-    todo-approvals: ${CONTEXT_TODO_APPROVALS:false} # P4 单聊试点：确认后完成待办
-    bounded-working-window: ${CONTEXT_BOUNDED_WORKING_WINDOW:false} # R5 默认工作窗口（独立灰度）：当前段先按轮数与正文上限收敛
-    working-window-turns: ${CONTEXT_WORKING_WINDOW_TURNS:8}         # R5：当前任务段默认回放的已完成 Turn 上限
-    working-window-token-cap: ${CONTEXT_WORKING_WINDOW_TOKEN_CAP:8192} # R5：历史正文预算下限/基准；大窗口按 窗口/32 放宽（1M≈31K），仍受 25% 占比约束
-    working-window-share-percent: ${CONTEXT_WORKING_WINDOW_SHARE_PERCENT:25} # R5：历史正文最多占可用输入预算的百分比
-    compress-history: ${CONTEXT_COMPRESS_HISTORY:true}   # 逼近窗口时才降级：先丢最早的轮次，仍超再截断
+  context:                                            # 统一 Prefix-Stable 上下文引擎：Epoch 只追加 + 异步水位压缩 + 延迟工具加载
+    inject-knowledge: ${CONTEXT_INJECT_KNOWLEDGE:false}  # 每轮按用户输入先召回知识库注入动态提醒块（默认关）
+    inject-memory: ${CONTEXT_INJECT_MEMORY:true}         # 每轮按用户输入先召回相关记忆条目注入动态提醒块（默认开）
+    sliding-working-window: ${CONTEXT_SLIDING_WORKING_WINDOW:false} # 默认关（Epoch Append-Only 吃满 Prefix Cache）；RP 紧缩可显式开
+    working-window-turns: ${CONTEXT_WORKING_WINDOW_TURNS:8}         # 仅 sliding-working-window=true 时生效的回放 Turn 上限
+    working-window-token-cap: ${CONTEXT_WORKING_WINDOW_TOKEN_CAP:8192} # 历史正文预算下限/基准；大窗口按 窗口/32 放宽（1M≈31K），仍受 25% 占比约束
+    working-window-share-percent: ${CONTEXT_WORKING_WINDOW_SHARE_PERCENT:25} # 历史正文最多占可用输入预算的百分比
+    compact-high-water-percent: ${CONTEXT_COMPACT_HIGH_WATER_PERCENT:65} # 自动异步压缩触发窗口占比高水位
+    compact-high-water-tokens: ${CONTEXT_COMPACT_HIGH_WATER_TOKENS:48000} # 自动异步压缩绝对 token 高水位上限
+    compress-history: ${CONTEXT_COMPRESS_HISTORY:true}   # 启用高水位异步结构化压缩与超窗保护
     reserve-output-tokens: ${CONTEXT_RESERVE_OUTPUT_TOKENS:8192} # 给模型输出留的 token（输入输出共用窗口）
-    compress-keep-turns: ${CONTEXT_COMPRESS_KEEP_TURNS:2} # 降级时至少保留最近几轮原文
+    compress-keep-turns: ${CONTEXT_COMPRESS_KEEP_TURNS:2} # 压缩时至少保留最近几轮原文
+    deferred-tools: ${CONTEXT_DEFERRED_TOOLS:true}        # 默认仅常驻 ~16 个核心工具，其余经 load_tools 按需展开
+    max-tool-rounds: ${CONTEXT_MAX_TOOL_ROUNDS:24}        # 单次 Turn 默认最大工具往返轮次
+    max-model-retries: ${CONTEXT_MAX_MODEL_RETRIES:2}     # 模型瞬时错误默认重试次数
   memory:                                             # 记忆体系 v2（STEP M1-M5）：条目提炼 / 巩固 / 注入
     enabled: ${MEMORY_ENABLED:true}                   # 总开关：关时提炼 / 巩固 / 条目召回一律短路（默认开）
     extract-model: ${MEMORY_EXTRACT_MODEL:}           # 提炼与巩固用模型（llm_model.id）；空 = 沿用聊天默认
@@ -110,8 +118,6 @@ rukksh:
     idle-ms: ${MEMORY_IDLE_MS:300000}                 # 空闲阈值（毫秒）：会话静默这么久后合并提炼一次
     episode-max: ${MEMORY_EPISODE_MAX:50}             # 情景层（episode）保留条数上限
     body-max-chars: ${MEMORY_BODY_MAX_CHARS:1200}     # 单条记忆正文长度上限（超出截断，正本可回读）
-    semantic-consolidate: ${MEMORY_SEMANTIC_CONSOLIDATE:false} # 语义级巩固（P4）：同域新值取代旧值，需一次 LLM，默认关
-    semantic-max-items: ${MEMORY_SEMANTIC_MAX_ITEMS:40}        # 语义巩固单轮扫描条目上限（控成本）
     consolidate-interval-ms: ${MEMORY_CONSOLIDATE_INTERVAL_MS:3600000} # 巩固扫描周期（毫秒）
     budget:                                            # 注入 token 预算（memory-v6 §8.3）：按层分桶
       total: ${MEMORY_BUDGET_TOTAL:1600}
@@ -122,8 +128,7 @@ rukksh:
       episode: ${MEMORY_BUDGET_EPISODE:200}
     work:                                              # 工作集（memory-v6 §13）：工作状态与长期记忆分离
       ttl-ms: ${MEMORY_WORK_TTL_MS:604800000}          # 工作项 TTL（到期不再注入）
-      distill-on-close: ${MEMORY_WORK_DISTILL:true}    # 会话收尾自动蒸馏进长期记忆
-    weights:                                           # 召回权重（memory-v6 §8.2）：余弦 × 层 × 域 × 证据
+    weights:                                           # 召回权重（memory-v6 §8.2）：综合相关度 × 层 × 域 × 证据
       layer:
         L1: 1.20
         L2: 1.00
@@ -138,10 +143,6 @@ rukksh:
         explicit: 1.10
         repeated: 1.00
         inferred: 0.90
-    promote:                                           # 提升层（memory-v6 §9.3）：L2 → L4 发布候选
-      auto: ${MEMORY_PROMOTE_AUTO:false}               # 默认只产候选（发布是显式动作，见 I7）
-      min-confidence: ${MEMORY_PROMOTE_MIN_CONFIDENCE:0.8}
-      max-per-scan: ${MEMORY_PROMOTE_MAX_PER_SCAN:50}
   heartbeat:                                          # 心跳后台（逐 Agent 各有一套：开关与节拍存在各自那行 heartbeat）
     enabled: ${SUBCONSCIOUS_ENABLED:false}            # 保留字段（心跳改为逐 Agent 后不再用它作全局开关）
     tick-ms: ${SUBCONSCIOUS_TICK_MS:60000}            # 播种某 Agent 心跳行时的默认节拍（毫秒）

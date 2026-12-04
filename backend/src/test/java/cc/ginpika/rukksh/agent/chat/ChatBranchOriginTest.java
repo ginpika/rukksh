@@ -20,8 +20,9 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 /**
- * R2 · 复制转录时保留来源归属：分支副本携带 origin 映射，原会话改绑、回退或撤回源消息后，
- * 副本退出模型可读范围，但保留在用户转录中。
+ * Round 3 · 单人本地助手的分支独立快照契约（移除旧版 R2 原会话改绑/回退导致分支副本隐身）：
+ * 分支会话一旦创建即独立于原会话，原会话改绑、回退或撤回不会让分支会话对模型失忆；
+ * 分支自身回退或直接撤回分支消息仍即时生效。
  */
 class ChatBranchOriginTest {
 
@@ -68,45 +69,30 @@ class ChatBranchOriginTest {
     }
 
     @Test
-    void originalRebindInvalidatesCopiesEvenWhenReboundBack() {
+    void originalRebindDoesNotCauseBranchAmnesia() {
         jdbc.update("INSERT INTO agent(id, name, created_at, updated_at) VALUES('peer', 'Peer', 1, 1)");
-        // 改绑 A → B：原会话代号推进，副本退出模型范围
         sessions.updateConfig(SOURCE, null, null, "peer", null, null, null, null);
-        assertTrue(sources.visibleMessageIds(BRANCH, AGENT, null).isEmpty());
-        assertTranscriptIntact();
-
-        // 改回 B → A：代号再次推进，旧授权不恢复
-        sessions.updateConfig(SOURCE, null, null, "", null, null, null, null);
-        assertTrue(sources.visibleMessageIds(BRANCH, AGENT, null).isEmpty());
-
+        assertEquals(2, sources.visibleMessageIds(BRANCH, AGENT, null).size());
         long branchUser = copiedId("user");
-        assertEquals(null, sources.readReference(BRANCH, AGENT, null, "message:" + branchUser, 100));
+        assertEquals("跑团提问", sources.readReference(BRANCH, AGENT, null, "message:" + branchUser, 100));
+        assertTranscriptIntact();
     }
 
     @Test
-    void originalRewindAndRevokeRemoveCopiesFromModelView() {
-        // 原会话回退：正本删除且代号推进
+    void originalRewindDoesNotEraseBranchSnapshot() {
         messages.deleteFrom(SOURCE, sourceUser);
         sessions.invalidateContextStage(SOURCE);
-        assertTrue(sources.visibleMessageIds(BRANCH, AGENT, null).isEmpty());
+        assertEquals(2, sources.visibleMessageIds(BRANCH, AGENT, null).size());
         assertTranscriptIntact();
     }
 
     @Test
-    void retractingOriginalMessageAloneRevokesTheCopy() {
-        jdbc.update("INSERT INTO memory_retracted_source(ref, retracted_at) VALUES(?, 1)",
-                "chat_message:" + sourceUser);
-        assertFalse(sources.visibleMessageIds(BRANCH, AGENT, null).contains(copiedId("user")));
-        assertTrue(sources.visibleMessageIds(BRANCH, AGENT, null).contains(copiedId("assistant")));
-    }
-
-    @Test
-    void branchOwnRewindOnlyAffectsTheBranch() {
-        // 分支自身回退：删掉分支里的提问之后，剩余副本仍可读
+    void branchOwnRetractionAndRewindOnlyAffectBranch() {
         long branchUser = copiedId("user");
-        jdbc.update("DELETE FROM chat_message WHERE session_id = ? AND id = ?", BRANCH, branchUser);
+        jdbc.update("INSERT INTO memory_retracted_source(ref, retracted_at) VALUES(?, 1)",
+                "chat_message:" + branchUser);
+        assertFalse(sources.visibleMessageIds(BRANCH, AGENT, null).contains(branchUser));
         assertTrue(sources.visibleMessageIds(BRANCH, AGENT, null).contains(copiedId("assistant")));
-        // 原会话仍完整可读
         assertTrue(sources.visibleMessageIds(SOURCE, AGENT, null).contains(sourceUser));
     }
 

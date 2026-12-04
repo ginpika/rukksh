@@ -4,9 +4,11 @@ import cc.ginpika.rukksh.ai.knowledge.dto.SearchDtos.Web;
 import cc.ginpika.rukksh.ai.knowledge.dto.SearchDtos.WebResult;
 import cc.ginpika.rukksh.config.DeepSeekWebSettings;
 import cc.ginpika.rukksh.config.DeepSeekWebSettings.Config;
+import cc.ginpika.rukksh.config.FastProps;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /** Shared remote retrieval policy; local chunk IDs, RRF and persistence remain local-only. */
@@ -20,7 +22,15 @@ public class WebRetrievalService {
     private final LinkedHashMap<PageKey, CachedPage> pages = new LinkedHashMap<>(16, .75f, true);
     private final DeepSeekWebSettings settings;
     private final DeepSeekWebClient client;
+    @Autowired(required = false)
+    private FastProps fastProps;
+
     public WebRetrievalService(DeepSeekWebSettings settings, DeepSeekWebClient client) { this.settings = settings; this.client = client; }
+
+    private long cacheTtlNanos() {
+        var ttl = fastProps == null || fastProps.getWeb() == null ? null : fastProps.getWeb().getCacheTtl();
+        return ttl != null && !ttl.isNegative() && !ttl.isZero() ? ttl.toNanos() : 600_000_000_000L;
+    }
     public boolean ragEnabled() { Config c = settings.resolve(); return c.ragEnabled() && c.configured(); }
     public Web search(String raw, boolean rag) { return search(raw, rag, null); }
     public Web search(String raw, boolean rag, Integer requestedCount) {
@@ -58,7 +68,7 @@ public class WebRetrievalService {
                 }
                 result = new Web(true, List.copyOf(hits), null, List.copyOf(fetchWarnings));
                 synchronized (cache) {
-                    cache.put(key, new Cached(System.nanoTime() + 60_000_000_000L, result));
+                    cache.put(key, new Cached(System.nanoTime() + cacheTtlNanos(), result));
                     while (cache.size() > 128) cache.remove(cache.keySet().iterator().next());
                 }
             } catch (RuntimeException e) { result = failure(e.getMessage()); }
@@ -84,7 +94,7 @@ public class WebRetrievalService {
         }
         var page = client.fetch(c, key.url());
         synchronized (pages) {
-            pages.put(key, new CachedPage(System.nanoTime() + 60_000_000_000L, page));
+            pages.put(key, new CachedPage(System.nanoTime() + cacheTtlNanos(), page));
             while (pages.size() > 128) pages.remove(pages.keySet().iterator().next());
         }
         return page;

@@ -57,9 +57,18 @@ public class OpenAiChatClient {
     /** Typed request failures let callers retry transient failures without repeating invalid requests. */
     public static final class ChatFailure extends IllegalStateException {
         private final int status;
-        public ChatFailure(int status,String detail,Throwable cause){super("chat 调用失败: "+detail,cause);this.status=status;}
-        public int status(){return status;}
-        public boolean retryable(){return status==0 || status==408 || status==429 || status>=500 && status<=599;}
+        private final Long retryAfterMillis;
+        public ChatFailure(int status, String detail, Throwable cause) {
+            this(status, detail, cause, null);
+        }
+        public ChatFailure(int status, String detail, Throwable cause, Long retryAfterMillis) {
+            super("chat 调用失败: " + detail, cause);
+            this.status = status;
+            this.retryAfterMillis = retryAfterMillis;
+        }
+        public int status() { return status; }
+        public Long retryAfterMillis() { return retryAfterMillis; }
+        public boolean retryable() { return status == 0 || status == 408 || status == 429 || (status >= 500 && status <= 599); }
     }
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiChatClient.class);
@@ -175,12 +184,27 @@ public class OpenAiChatClient {
 
     private record Submission(SubmissionListener listener, ObjectNode body) {}
 
-    /** A per-run cancellation handle; also cancels a request before its first response chunk. */
+    /** A per-run cancellation handle; also cancels a request before its first response chunk and propagates to derived controls. */
     public static final class CallControl {
         private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         private final java.util.concurrent.atomic.AtomicReference<okhttp3.Call> active = new java.util.concurrent.atomic.AtomicReference<>();
-        public void cancel() { cancelled.set(true); var call = active.get(); if (call != null) { call.cancel(); } }
+        private final java.util.Set<CallControl> children = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        public void cancel() {
+            cancelled.set(true);
+            var call = active.get();
+            if (call != null) { call.cancel(); }
+            for (CallControl child : children) { child.cancel(); }
+        }
         public boolean cancelled() { return cancelled.get(); }
+        public CallControl derive() {
+            CallControl child = new CallControl();
+            children.add(child);
+            if (cancelled.get()) { child.cancel(); }
+            return child;
+        }
+        public void detach(CallControl child) {
+            if (child != null) { children.remove(child); }
+        }
         private void attach(okhttp3.Call call) { active.set(call); if (cancelled.get()) { call.cancel(); } }
         private void release(okhttp3.Call call) { active.compareAndSet(call, null); }
     }
@@ -250,7 +274,8 @@ public class OpenAiChatClient {
             try (Response response = call.execute()) {
                 if (!response.isSuccessful()) {
                     String respBody = response.body() == null ? "" : response.body().string();
-                    throw new ChatFailure(response.code(),"HTTP " + response.code() + " " + abbreviate(respBody),null);
+                    Long retryAfter = parseRetryAfterMillis(response.header("Retry-After"));
+                    throw new ChatFailure(response.code(), "HTTP " + response.code() + " " + abbreviate(respBody), null, retryAfter);
                 }
                 StreamOutcome outcome = anthropic ? readAnthropicStream(response, target.model(), rate, listener, meter)
                         : readStream(response, rate, listener, meter);
@@ -279,19 +304,40 @@ public class OpenAiChatClient {
     }
 
     private static ObjectNode openAiBody(ObjectNode body, ModelTarget target) {
-        body.put("model", target.model());
-        body.put("stream", true);
-        body.putObject("stream_options").put("include_usage", true);
-        for (JsonNode message : body.path("messages")) {
-            if (message.has(AnthropicMessagesRequest.NATIVE_CONTENT)) {
-                ObjectNode wire = body.deepCopy();
-                for (JsonNode item : wire.path("messages")) {
-                    if (item instanceof ObjectNode object) object.remove(AnthropicMessagesRequest.NATIVE_CONTENT);
-                }
-                return wire;
+        ObjectNode wire = body.deepCopy();
+        wire.put("model", target.model());
+        wire.put("stream", true);
+        wire.putObject("stream_options").put("include_usage", true);
+        for (JsonNode item : wire.path("messages")) {
+            if (item instanceof ObjectNode object && hasInternalFields(object)) {
+                stripInternalFields(object);
             }
         }
-        return body;
+        return wire;
+    }
+
+    private static boolean hasInternalFields(JsonNode message) {
+        if (!message.isObject()) return false;
+        var names = message.fieldNames();
+        while (names.hasNext()) {
+            String name = names.next();
+            if (AnthropicMessagesRequest.NATIVE_CONTENT.equals(name) || name.startsWith("_rukksh_")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void stripInternalFields(ObjectNode object) {
+        List<String> remove = new java.util.ArrayList<>();
+        var names = object.fieldNames();
+        while (names.hasNext()) {
+            String name = names.next();
+            if (AnthropicMessagesRequest.NATIVE_CONTENT.equals(name) || name.startsWith("_rukksh_")) {
+                remove.add(name);
+            }
+        }
+        remove.forEach(object::remove);
     }
 
     /** 落库本次用量：供应商回传 usage 用真实值，否则按请求/输出文本估算（estimated=true） */
@@ -303,6 +349,11 @@ public class OpenAiChatClient {
                     + estimateText(requestBody.path("tools")) : 0;
             usage = TokenUsageService.Usage.estimated(prompt,
                     TokenUsageService.estimateTokens(meter.text.toString()));
+        } else if (succeeded && !usage.estimated() && usage.promptTokens() > 0) {
+            // 在线校准 Token 估算器：用供应商实测 prompt_tokens 平滑修正该模型的估算比例
+            long rawEst = cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.estimateRaw(requestBody);
+            cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.observe(
+                    TokenUsageService.providerOf(target.baseUrl()), target.model(), rawEst, usage.promptTokens());
         }
         String status = succeeded ? "success" : cancelled || meter.received ? "interrupted" : "failed";
         tokenUsage.record(source, target, succeeded ? usage : usage.partial(), status);
@@ -476,8 +527,19 @@ public class OpenAiChatClient {
             rawChoice.put("finish_reason", finishReason);
         }
         if (usage != null) {
-            raw.putObject("usage").put("prompt_tokens",usage.promptTokens())
-                    .put("completion_tokens",usage.completionTokens()).put("total_tokens",usage.totalTokens());
+            ObjectNode u = raw.putObject("usage")
+                    .put("prompt_tokens", usage.promptTokens())
+                    .put("completion_tokens", usage.completionTokens())
+                    .put("total_tokens", usage.totalTokens());
+            if (usage.cachedTokens() > 0) {
+                u.put("cached_tokens", usage.cachedTokens());
+            }
+            if (usage.cacheCreationTokens() > 0) {
+                u.put("cache_creation_input_tokens", usage.cacheCreationTokens());
+            }
+            if (usage.reasoningTokens() > 0) {
+                u.put("reasoning_tokens", usage.reasoningTokens());
+            }
         }
         return new StreamOutcome(new RawResult(message, raw.toString(), finishReason), usage);
     }
@@ -552,7 +614,7 @@ public class OpenAiChatClient {
             long total = tokens;
             double inst = (total - lastTokens) / windowSec;
             double avg = total / ((now - startNanos) / 1e9);
-            log.info("[llm-stream:{}] +{}s tokens={} 瞬时 {} tok/s | 平均 {} tok/s",
+            log.debug("[llm-stream:{}] +{}s tokens={} 瞬时 {} tok/s | 平均 {} tok/s",
                     label, "%.1f".formatted((now - startNanos) / 1e9), total,
                     "%.1f".formatted(inst), "%.1f".formatted(avg));
             lastNanos = now;
@@ -567,6 +629,26 @@ public class OpenAiChatClient {
             double sec = (System.nanoTime() - startNanos) / 1e9;
             log.info("[llm-stream:{}] 结束: {} tokens / {}s（平均 {} tok/s）",
                     label, tokens, "%.1f".formatted(sec), "%.1f".formatted(tokens / Math.max(sec, 1e-9)));
+        }
+    }
+
+    private static Long parseRetryAfterMillis(String header) {
+        if (header == null || header.isBlank()) {
+            return null;
+        }
+        String trimmed = header.strip();
+        try {
+            long sec = Long.parseLong(trimmed);
+            return sec <= 0 ? 0L : Math.min(60_000L, sec * 1000L);
+        } catch (NumberFormatException ignored) {
+            try {
+                long epochMs = java.time.ZonedDateTime.parse(trimmed, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant().toEpochMilli();
+                long delta = epochMs - System.currentTimeMillis();
+                return delta <= 0 ? 0L : Math.min(60_000L, delta);
+            } catch (Exception ignoredDate) {
+                return null;
+            }
         }
     }
 

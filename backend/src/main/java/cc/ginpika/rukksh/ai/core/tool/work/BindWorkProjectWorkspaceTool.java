@@ -25,7 +25,7 @@ public class BindWorkProjectWorkspaceTool extends WorkProjectTool {
         text(props, "workspace_id", "由 read_work_project 的 workspaces 返回的工作空间 ID");
         text(props, "directory", "用户指定的现有工作空间相对路径；根目录用 .");
         basis(props);
-        schema.putArray("required").add("project_id").add("workspace_id").add("directory").add("basis");
+        schema.putArray("required").add("project_id").add("workspace_id").add("directory");
         return schema;
     }
 }

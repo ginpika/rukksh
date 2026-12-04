@@ -119,6 +119,14 @@ public class TurnStore {
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
+    /** 某条回复消息归属的任务段（R1）：用于子代理批次总结对齐原报告的 sceneId，不漂移到后续切换的新场景。 */
+    public Long sceneOfReply(String sessionId, long replyMessageId) {
+        List<Long> rows = jdbc.query(
+                "SELECT scene_id FROM chat_turn WHERE session_id = ? AND reply_message_id = ? ORDER BY id DESC LIMIT 1",
+                (rs, n) -> nullableLong(rs, "scene_id"), sessionId, replyMessageId);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
     /** 本会话的 Turn，按落库顺序 */
     public List<TurnRow> turns(String sessionId) {
         return jdbc.query("SELECT " + COLS + " FROM chat_turn WHERE session_id = ? ORDER BY id",

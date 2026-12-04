@@ -16,6 +16,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class MemoryIngest {
     private static final Logger log=LoggerFactory.getLogger(MemoryIngest.class);
+    /** 助手长回复（代码粘贴/日志分析）送提炼前限长，避免一轮对话扇出多个冗余 12K 提炼窗口。 */
+    private static final int ASSISTANT_INGEST_CLIP = 4_000;
+    /** 纯寒暄/确认应答词：短消息命中这些词才作为噪声跳过；像「用PG」「选B」「叫我老王」等简短有效决策放行提炼。 */
+    private static final Set<String> PURE_FILLER = Set.of(
+            "好", "好的", "好呀", "好哒", "嗯", "嗯嗯", "哦", "哦哦", "行", "可以", "收到", "明白", "知道了",
+            "了解", "谢谢", "感谢", "哈哈", "哈哈哈", "ok", "okay", "yes", "no", "yep", "nope", "thanks", "thx", "ty", "继续");
     private final MemoryProps props;
     private final MemoryExtractor extractor;
     private final MemoryIngestStore jobs;
@@ -38,8 +44,20 @@ public class MemoryIngest {
         MemoryExec scope=ScopeGuard.resolve(exec);
         if(!ScopeGuard.allowWrite(props,scope,"MemoryIngest.tap")) return;
         boolean explicit=MemoryExtractor.isExplicit(user);
+        String strippedUser = user.strip();
+        String normalizedFiller = strippedUser.toLowerCase(java.util.Locale.ROOT).replaceAll("[。！？!?.，,~～\\s]+", "");
+        boolean hasAssistantContext = assistant != null && !assistant.isBlank();
+        if (!explicit && (PURE_FILLER.contains(normalizedFiller)
+                || (!hasAssistantContext && strippedUser.length() < props.getNoiseMinChars())
+                || strippedUser.length() < 2)) {
+            return;
+        }
         refs=MemoryTime.anchor(refs,props.getTimeZone());
-        String text="【原消息时间与来源】\n"+MemoryTime.material(refs)+"\n【用户】"+user.strip()+(assistant==null || assistant.isBlank()?"":"\n【助手】"+assistant.strip());
+        String clippedAssistant = assistant == null ? "" : assistant.strip();
+        if (clippedAssistant.length() > ASSISTANT_INGEST_CLIP) {
+            clippedAssistant = clippedAssistant.substring(0, ASSISTANT_INGEST_CLIP) + "…";
+        }
+        String text="【用户】"+user.strip()+(clippedAssistant.isEmpty()?"":"\n【助手】"+clippedAssistant);
         String group=jobs.enqueue(scope,text,refs,explicit,props.getIdleMs());
         if(explicit) work.execute(()->flush(group));
     }
@@ -66,7 +84,8 @@ public class MemoryIngest {
         List<MemoryIngestStore.Job> batch=jobs.claim(group,props.getBatchTurns());
         if(batch.isEmpty()) return;
         try {
-            String text=batch.stream().map(job->"【本段来源时间】\n"+MemoryTime.material(job.refs())+"\n"+job.text()).collect(java.util.stream.Collectors.joining("\n\n"));
+            // 仅由 MemoryExtractor 统一附加一次逐消息时间依据，消除 tap/flush/extractor 三重重复。
+            String text=batch.stream().map(MemoryIngestStore.Job::text).collect(java.util.stream.Collectors.joining("\n\n"));
             String refs=batch.stream().map(MemoryIngestStore.Job::refs).reduce(null,MemoryEvidence::merge);
             for(var job:batch) refs=MemoryEvidence.merge(refs,"[{\"ref\":\"graph_job:"+job.id()+":"+job.token()+"\"}]");
             var future=extractor.extractConversationAsync(batch.getLast().exec(),text,batch.stream().anyMatch(MemoryIngestStore.Job::explicit),refs);

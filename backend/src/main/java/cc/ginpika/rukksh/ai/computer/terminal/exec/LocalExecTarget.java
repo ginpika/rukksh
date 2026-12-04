@@ -265,6 +265,10 @@ public final class LocalExecTarget implements ExecTarget {
             throw new IllegalStateException("无法识别本机应用数据目录");
         }
         String file = url.substring(SQLITE.length());
+        int query = file.indexOf('?');
+        if (query >= 0) {
+            file = file.substring(0, query);
+        }
         if (file.isBlank() || file.startsWith(":") || file.startsWith("file:")) {
             throw new IllegalStateException("本机工作空间需要独立的 SQLite 数据文件目录");
         }

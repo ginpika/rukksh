@@ -57,7 +57,6 @@ public class CodingService {
     @org.springframework.beans.factory.annotation.Autowired
     private cc.ginpika.rukksh.coding.integration.CodingMemory codingMemory;
     private final cc.ginpika.rukksh.project.ProjectWorkspaceStore projectWorkspaces;
-    private final cc.ginpika.rukksh.project.ProjectWorkExecution projectWork;
     private cc.ginpika.rukksh.coding.engine.CodingSubagents subagents;
     private cc.ginpika.rukksh.coding.engine.CodingRoles roles;
     @org.springframework.beans.factory.annotation.Autowired
@@ -65,7 +64,7 @@ public class CodingService {
     private final ExecutorService pool=Executors.newVirtualThreadPerTaskExecutor();
     private final ScheduledExecutorService deadlines=Executors.newSingleThreadScheduledExecutor();
     private final ConcurrentMap<String,Execution> active=new ConcurrentHashMap<>();
-    private final ConcurrentMap<String,Object> locks=new ConcurrentHashMap<>();
+    private final Object[] lockStripes=new Object[64];
     private final Semaphore capacity;
     private final Semaphore admission;
     private static final class Execution {
@@ -78,15 +77,16 @@ public class CodingService {
     }
     public CodingService(CodingProps props,CodingStore store,CodingWorkspace files,CodingProcesses processes,
                         CodingTools tools,CodingContext context,ModelLoop loop,SettingsService settings,ObjectMapper json,cc.ginpika.rukksh.coding.workspace.WorkspaceProjects projects,CodingAgent agent,
-                        cc.ginpika.rukksh.project.ProjectWorkspaceStore projectWorkspaces,cc.ginpika.rukksh.project.ProjectWorkExecution projectWork){
+                        cc.ginpika.rukksh.project.ProjectWorkspaceStore projectWorkspaces){
         this.props=props;this.store=store;this.files=files;this.processes=processes;this.tools=tools;this.context=context;this.loop=loop;this.settings=settings;this.json=json;
+        for(int i=0;i<lockStripes.length;i++){lockStripes[i]=new Object();}
         capacity=new Semaphore(props.getMaxConcurrentRuns(),true);
         admission=new Semaphore(props.getMaxConcurrentRuns()+32,true);
         this.projects=projects;
         this.agent=agent;
         this.projectWorkspaces=projectWorkspaces;
-        this.projectWork=projectWork;
     }
+    private Object lockFor(String key){return lockStripes[Math.floorMod(key.hashCode(),lockStripes.length)];}
     @PostConstruct public void recover(){store.recover();}
     public Capabilities capabilities(){return new Capabilities(props.isEnabled(),props.isAllowLocalExecution(),props.getDockerImage(),0,props.getMaxRunMinutes(),"DOCKER: 无网络、只挂任务副本、资源受限。LOCAL: 仅管理员显式启用，具有宿主权限。",agent.profile());}
     public boolean ownsTask(String owner,long taskId){return store.ownsTask(owner,taskId);}
@@ -125,23 +125,19 @@ public class CodingService {
         if(owner==null || owner.isBlank()){return "当前执行缺少已认证用户身份，请从编程工作台发起任务。";}
         try{
             var scope=projectWorkspaces.scope(sessionId);
-            var assignment=scope!=null && scope.constrained()?projectWork.assignment(owner,sessionId).orElse(null):null;
-            String peer=AgentScope.get();
-            boolean scopedExecutor=assignment!=null && assignment.executing(peer);
             String repository=scope!=null && scope.constrained() ? scope.repositoryId() : null;
             if(scope!=null && scope.constrained()) {
-                if(repository==null) return "协作项目未绑定工作目录，未执行。请用户在项目页设置工作目录；不能自行选择其他现有项目。";
+                if(repository==null) return "项目未绑定工作目录，未执行。请在项目详情页绑定工作目录；不能自行选择其他现有项目。";
                 String action=args.path("action").asText();
-                if("start".equals(action) && !repository.equals(args.path("repositoryId").asText())) return "只能在当前协作项目绑定的目录内创建编程任务，未执行。";
+                if("start".equals(action) && !repository.equals(args.path("repositoryId").asText())) return "只能在当前项目绑定的目录内创建编程任务，未执行。";
                 if(!Set.of("start","list").contains(action) && !repository.equals(require(owner,args.path("runId").asText()).repositoryId()))
-                    return "该编程任务不属于当前协作项目绑定的目录，未执行。";
+                    return "该编程任务不属于当前项目绑定的目录，未执行。";
             }
             return switch(args.path("action").asText()){
                 case "list" -> {enabled();yield json.writeValueAsString(Map.of("agent",agent.profile(),
                         "projects",projects.projects(owner).stream().filter(p -> repository==null || repository.equals(p.id())).toList(),
                         "repositories",repositories(owner).stream().filter(p -> repository==null || repository.equals(p.id())).toList(),
-                        "executionAuthorized",scopedExecutor,"modes",scopedExecutor?List.of("PLAN","EDIT","EXECUTE"):repository==null?List.of("PLAN","EDIT"):List.of("PLAN"),
-                        "collaborationRuns",assignment==null?List.of():projectWork.runs(sessionId,assignment.todo()).stream().map(id->require(owner,id)).toList()));}
+                        "modes",List.of("PLAN","EDIT")));}
                 case "read" -> {
                     Run run=awaitResult(owner,args.path("runId").asText());
                     ObjectNode result=json.valueToTree(run);result.set("instruction",json.valueToTree(store.latestReceipt(run.id())));
@@ -149,29 +145,21 @@ public class CodingService {
                 }
                 case "diff" -> json.writeValueAsString(diff(owner,args.path("runId").asText()));
                 case "operations" -> json.writeValueAsString(operations(owner,args.path("runId").asText()));
-                case "verify" -> json.writeValueAsString(verifyCollaboration(owner,sessionId,peer,args.path("runId").asText()));
                 case "start" -> {
                     String mode=args.path("mode").asText("PLAN");
                     if(!Set.of("PLAN","EDIT","EXECUTE").contains(mode))yield "mode 只能是 PLAN/EDIT/EXECUTE。";
-                    if("EXECUTE".equals(mode) && !scopedExecutor)yield "普通聊天仅支持 PLAN/EDIT；EXECUTE 需要当前已绑定项目的有效执行派工。";
-                    if(repository!=null && !"PLAN".equals(mode) && !scopedExecutor)yield "请由主控先派工；只有当前执行者可以修改项目副本。";
-                    if(scopedExecutor && !"PLAN".equals(mode)) {
-                        var existing=projectWork.runs(sessionId,assignment.todo()).stream().map(id->require(owner,id))
-                                .filter(r->r.mode()!=Mode.PLAN && !"COMPLETED".equals(r.status())).findFirst();
-                        if(existing.isPresent())yield json.writeValueAsString(Map.of("run",existing.get(),"message","本待办已有编码副本，请 read 或 resume 同一 runId；需要构建测试时 resume(mode=EXECUTE)，不要另建分叉。"));
-                    }
+                    if("EXECUTE".equals(mode))yield "对话工具仅支持 PLAN/EDIT；如需命令执行（EXECUTE）请在 AI IDE 工作台发起。";
                     var request=new StartRun(args.path("repositoryId").asText(),args.path("prompt").asText(),null,Mode.valueOf(mode),Runner.DOCKER,null);
-                    var run=scopedExecutor?submit(owner,request,requestKey,assignment):submit(owner,request,requestKey);
-                    if(!scopedExecutor)store.linkConversation(owner,run.id(),sessionId,AgentScope.get());
+                    var run=submit(owner,request,requestKey);
+                    store.linkConversation(owner,run.id(),sessionId,AgentScope.get());
                     yield json.writeValueAsString(Map.of("run",run,"agent",agent.profile(),"url","#/coding?project="+run.repositoryId()+"&run="+run.id(),"message","任务已受理；尚未完成，请查看编程工作台。"));
                 }
                 case "message", "resume" -> {
-                    synchronized(locks.computeIfAbsent(args.path("runId").asText(),ignored->new Object())) {
+                    synchronized(lockFor(args.path("runId").asText())) {
                     Run run=require(owner,args.path("runId").asText());
-                    if(repository!=null && !scopedExecutor)yield "只有当前待办的执行者可以补充或继续编码任务。";
-                    if(run.mode()==Mode.EXECUTE && !scopedExecutor){yield "命令执行任务的补充与继续请由用户在编程工作台操作，或由当前项目的执行派工继续。";}
+                    if(run.mode()==Mode.EXECUTE){yield "命令执行任务的补充与继续请由用户在编程工作台操作。";}
                     Mode nextMode=args.hasNonNull("mode")?Mode.valueOf(args.path("mode").asText()):null;
-                    if(nextMode==Mode.EXECUTE && !scopedExecutor)yield "EXECUTE 需要有效的项目执行派工。";
+                    if(nextMode==Mode.EXECUTE)yield "EXECUTE 模式请在编程工作台操作。";
                     String input=args.path("input").asText();
                     var previous=store.receipt(run.id(),requestKey);
                     if(previous!=null) {
@@ -182,19 +170,13 @@ public class CodingService {
                         var stalled=new cc.ginpika.rukksh.coding.integration.CodingConvergence(store,json).check(run,input);
                         if(stalled!=null)yield json.writeValueAsString(stalled);
                     }
-                    // Only a valid request can rebind the run to a new dispatch.
-                    Runnable authorize=()->{if(repository!=null || projectWork.link(run.id()).isPresent()) projectWork.continueRun(owner,sessionId,peer,run.id());};
-                    String source=scopedExecutor?"COLLABORATION_AGENT":"AGENT";
                     Run next="message".equals(args.path("action").asText())
-                            ?steer(owner,run.id(),input,source,requestKey,authorize)
-                            :resume(owner,run.id(),new ResumeRun(input,false,nextMode),source,requestKey,authorize);
+                            ?steer(owner,run.id(),input,"AGENT",requestKey,()->{})
+                            :resume(owner,run.id(),new ResumeRun(input,false,nextMode),"AGENT",requestKey,()->{});
                     yield json.writeValueAsString(Map.of("run",next,"receipt",store.receipt(run.id(),requestKey),"normalizedPromptToInput",aliased));
                     }
                 }
-                case "cancel" -> {
-                    if(repository!=null)projectWork.continueRun(owner,sessionId,peer,args.path("runId").asText());
-                    yield json.writeValueAsString(cancel(owner,args.path("runId").asText()));
-                }
+                case "cancel" -> json.writeValueAsString(cancel(owner,args.path("runId").asText()));
                 default -> "未知编程动作";
             };
         }catch(CodingWorkspace.ApplicationConflict error){
@@ -215,105 +197,26 @@ public class CodingService {
         catch(ExecutionException error){throw new IllegalStateException(error.getCause());}
         return require(owner,id);
     }
-    /** Submission can only reference a finished, verified copy; the final project remains untouched until review. */
-    public String collaborationSubmission(String owner,String session,String peer,String todo) {
-        if(projectWork.runs(session,todo).isEmpty())return "";
-        var assignment=projectWork.executor(owner,session,peer);
-        if(!assignment.todo().equals(todo))return "编码成果不属于本次派工。";
-        for(String id:projectWork.runs(session,todo)) {
-            Run run=require(owner,id);if(run.mode()==Mode.PLAN || "COMPLETED".equals(run.status()))continue;
-            if(active.containsKey(id) || !"REVIEWABLE".equals(run.status()))return "编码副本尚未可审阅，请 read/继续同一 runId："+id;
-            if(run.mode()!=Mode.EXECUTE || !"PASSED".equals(run.validationStatus()) || !Objects.equals(files.treeHash(id),store.validationHash(id)))
-                return "编码成果尚未通过当前版本的实际验证。请 resume 同一 runId（mode=EXECUTE），用 run_validation(command=本步构建与测试命令) 跑通后再提交："+id;
-        }
-        return "";
-    }
-    /** The reviewer runs the author's recorded command again on the exact same copy, without editing it. */
-    public Map<String,Object> verifyCollaboration(String owner,String session,String peer,String id) {
-        var assignment=projectWork.reviewer(owner,session,peer,id);
-        synchronized(locks.computeIfAbsent(id,ignored->new Object())) {
-            Run run=require(owner,id);
-            if(run.mode()!=Mode.EXECUTE || !"REVIEWABLE".equals(run.status()) || active.containsKey(id))throw bad("请等待执行者完成可执行编码副本，再复核同一 runId。");
-            Execution exec=new Execution(props,json);
-            if(active.putIfAbsent(id,exec)!=null)throw bad("编码副本仍在使用。");
-            var monitor=deadlines.scheduleWithFixedDelay(()->{
-                try{if(projectWork.reviewer(owner,session,peer,id).version()!=assignment.version())throw new CancellationException();}
-                catch(RuntimeException error){exec.stopped.set(true);exec.control.cancel();}
-            },0,500,TimeUnit.MILLISECONDS);
-            var deadline=deadlines.schedule(()->exec.stopped.set(true),props.getMaxRunMinutes(),TimeUnit.MINUTES);
-            boolean cleaned=false;
-            boolean acquired=false;
-            try {
-                while(!(acquired=capacity.tryAcquire(250,TimeUnit.MILLISECONDS)))check(exec);
-                store.phase(id,"VERIFYING",null);check(exec);
-                // Build the integration candidate inside this isolated copy before independent validation.
-                boolean integrated=projects.bound(run)?projects.integrate(run):files.integrate(id,repository(owner,run.repositoryId()));
-                if(integrated) {
-                    var candidate=files.diff(id);store.validation(id,"NOT_RUN");store.artifact(id,candidate.artifactHash());
-                    store.event(id,"artifact.integrated",Map.of("hash",candidate.artifactHash(),"message","已同步其他已接受改动；旧验证失效，正在独立复跑整合版本"));
-                    run=require(owner,id);
-                }
-                Map<String,Object> report=tools.validate(run,repository(owner,run.repositoryId()),exec.stopped,true);
-                check(exec);
-                if(projectWork.reviewer(owner,session,peer,id).version()!=assignment.version())throw new CancellationException("复核派工已更新");
-                var artifact=files.diff(id);
-                if(!Objects.equals(artifact.artifactHash(),run.artifactHash()))throw bad("复核期间产物已变化，请交回执行者重新提交。");
-                if("PASSED".equals(report.get("status")))projectWork.reviewed(id,assignment,peer,artifact.artifactHash(),json.writeValueAsString(report));
-                return Map.of("runId",id,"artifactHash",artifact.artifactHash(),"verification",report,"message","请读取 diff 和执行证据，再用 review_todo 接受或拒绝；接受后系统应用此版本。");
-            }catch(RuntimeException error){throw error;}
-            catch(Exception error){throw new IllegalStateException(error);}
-            finally {
-                monitor.cancel(false);deadline.cancel(false);
-                try{processes.stopAll(run);processes.forget(run);cleaned=true;}
-                finally{store.phase(id,cleaned?"REVIEWABLE":"INTERRUPTED",cleaned?null:"复核进程清理未确认");active.remove(id,exec);if(acquired)capacity.release();exec.done.complete(null);}
-            }
-        }
-    }
-    /** Called only after the independent reviewer explicitly accepts this TODO. */
-    public List<Map<String,String>> collaborationArtifacts(String owner,String session,String todo) {
-        return projectWork.runs(session,todo).stream().map(id->{var run=require(owner,id);return Map.of("runId",id,"artifactHash",run.artifactHash()==null?"":run.artifactHash(),"status",run.status());}).toList();
-    }
-    public String applyCollaboration(String owner,String session,String peer,String todo) {
-        for(String id:projectWork.runs(session,todo)) {
-            Run run=require(owner,id);if(run.mode()==Mode.PLAN || "COMPLETED".equals(run.status()))continue;
-            var assignment=projectWork.reviewer(owner,session,peer,id);
-            var link=projectWork.link(id).orElseThrow();
-            var artifact=files.diff(id);
-            String checkedCommand;
-            try{checkedCommand=json.readTree(link.reviewEvidence()==null?"{}":link.reviewEvidence()).path("command").asText(null);}
-            catch(Exception error){return "独立验证记录不可读，请重新 verify 当前副本。";}
-            if(!peer.equals(link.reviewer()) || !Objects.equals(link.reviewVersion(),assignment.version()) || !artifact.artifactHash().equals(link.reviewedHash())
-                    || !Objects.equals(checkedCommand,tools.validationCommand(run,repository(owner,run.repositoryId())))
-                    || !"PASSED".equals(run.validationStatus()) || !Objects.equals(files.treeHash(id),store.validationHash(id)))
-                return "请先用 coding_task(action=verify, runId="+id+") 独立复跑当前编码版本，并核对 diff；不能以执行者的自述代替检查。";
-            accept(owner,id,artifact.artifactHash());
-            store.event(id,"collaboration.applied",Map.of("sessionId",session,"todoId",todo,"reviewer",peer,"hash",artifact.artifactHash()));
-        }
-        return "";
-    }
     public Run submit(String owner,StartRun req){
         return submit(owner,req,null);
     }
     public Run submit(String owner,StartRun req,String key){
-        return submit(owner,req,key,null);
-    }
-    private Run submit(String owner,StartRun req,String key,cc.ginpika.rukksh.project.ProjectWorkExecution.Assignment assignment){
         if(key!=null && !key.matches("[A-Za-z0-9:_-]{1,200}")){throw bad("幂等请求键无效");}
-        synchronized(locks.computeIfAbsent("request:"+owner+":"+(key==null?UUID.randomUUID():key),ignored->new Object())){
+        String lockKey = "request:"+owner+":"+(key==null?UUID.randomUUID():key);
+        synchronized(lockFor(lockKey)){
             if(key!=null){
                 Run existing=store.request(owner,key);
                 if(existing!=null){
                     if(req!=null && req.sessionId()!=null && !req.sessionId().equals(store.sessionOf(existing).id())){throw new DomainException(DomainException.ErrorKind.CONFLICT,"幂等键已用于另一个编程会话");}
                     if(req==null || !existing.repositoryId().equals(req.repositoryId()) || !existing.prompt().equals(req.prompt()==null?"":req.prompt().trim()) || existing.mode()!=(req.mode()==null?Mode.PLAN:req.mode()) || existing.runner()!=(projects.binding(req.repositoryId())!=null?Runner.WORKSPACE:req.runner()==null?Runner.DOCKER:req.runner()) || !Objects.equals(store.requestedModel(existing.id()),blankModel(req.modelId()))){throw new DomainException(DomainException.ErrorKind.CONFLICT,"幂等键已用于另一个请求");}
                     if(store.requestedAutoReview(existing.id())!=Boolean.TRUE.equals(req.autoReview())){throw new DomainException(DomainException.ErrorKind.CONFLICT,"幂等键已用于不同的审查权限");}
-                    if(assignment!=null && projectWork.link(existing.id()).filter(l->l.session().equals(assignment.session()) && l.todo().equals(assignment.todo()) && l.version()==assignment.version()).isEmpty())throw bad("幂等键属于另一项派工。");
                     return existing;
                 }
             }
-            return submitNew(owner,req,key,assignment);
+            return submitNew(owner,req,key);
         }
     }
-    private Run submitNew(String owner,StartRun req,String key,cc.ginpika.rukksh.project.ProjectWorkExecution.Assignment assignment){
+    private Run submitNew(String owner,StartRun req,String key){
         enabled();
         if(req==null || req.prompt()==null || req.prompt().isBlank() || req.prompt().length()>20_000){throw bad("任务目标不能为空且不得超过 20000 字符");}
         repository(owner,req.repositoryId());
@@ -336,10 +239,6 @@ public class CodingService {
         try{
             int rounds=0; // Legacy storage column; tool execution no longer has a round budget.
             Run run=store.create(owner,new StartRun(req.repositoryId(),req.prompt().trim(),modelId,mode,runner,rounds,req.sessionId(),req.autoReview()),rounds,key,blankModel(req.modelId()),agent.instructions());
-            if(assignment!=null) {
-                if(runner!=Runner.WORKSPACE || !assignment.repository().equals(run.repositoryId()))throw bad("协作执行必须使用本项目已绑定的工作空间。");
-                projectWork.attach(assignment,run.id());store.linkConversation(owner,run.id(),assignment.session(),assignment.executor());
-            }
             launch(run,null);return run;
         }catch(RuntimeException error){admission.release();throw error;}
     }
@@ -347,14 +246,17 @@ public class CodingService {
         return resume(owner,id,request,"USER",null,()->{});
     }
     private Run resume(String owner,String id,ResumeRun request,String source,String requestKey,Runnable authorize){
-        synchronized(locks.computeIfAbsent(id,ignored->new Object())){
+        synchronized(lockFor(id)){
             Run run=require(owner,id);
             Session session=store.sessionOf(run);
             if(session!=null && session.lastRunId()!=null && !id.equals(session.lastRunId())){throw new DomainException(DomainException.ErrorKind.CONFLICT,"历史轮次只读，请回到会话最新轮次继续");}
             if(active.containsKey(id) || !Set.of("REVIEWABLE","PAUSED","INTERRUPTED","FAILED","CANCELLED").contains(run.status())){throw new DomainException(DomainException.ErrorKind.CONFLICT,"当前状态不能继续执行");}
             if(!Files.isRegularFile(files.task(id).resolve("baseline.json"))){throw bad("仓库快照尚未建立完成，请创建新任务");}
             if(Files.exists(files.task(id).resolve("accept-journal.json"))){throw bad("上次接受修改中断，请先检查接受日志与原仓库，不能自动继续");}
-            if(store.unknownOperations(id) && (request==null || !request.acknowledgeUnknownOperations())){throw new DomainException(DomainException.ErrorKind.CONFLICT,"存在结果未知的历史操作，检查当前文件/进程状态后确认继续");}
+            if(store.unknownOperations(id)){
+                if(request==null || !request.acknowledgeUnknownOperations()){throw new DomainException(DomainException.ErrorKind.CONFLICT,"存在结果未知的历史操作，检查当前文件/进程状态后确认继续");}
+                store.acknowledgeUnknownOperations(id);
+            }
             String input=request==null || request.input()==null || request.input().isBlank()?"继续原任务。先核对中断前的文件和进程状态，再推进未完成部分。":request.input().trim();
             if(input.length()>20_000){throw bad("补充指令过长");}
             Mode mode=request==null || request.mode()==null?run.mode():request.mode();
@@ -368,7 +270,7 @@ public class CodingService {
         return steer(owner,id,input,"USER",null,()->{});
     }
     private Run steer(String owner,String id,String input,String source,String requestKey,Runnable authorize){
-        synchronized(locks.computeIfAbsent(id,ignored->new Object())) {
+        synchronized(lockFor(id)) {
         require(owner,id);if(input==null || input.isBlank() || input.length()>20_000){throw bad("补充指令为空或过长");}
         Execution exec=active.get(id);if(exec==null){throw new DomainException(DomainException.ErrorKind.CONFLICT,"任务不在运行，请使用继续任务");}
         if(store.pendingInputs(id).size()>=20){throw bad("待处理指令过多");}
@@ -386,7 +288,7 @@ public class CodingService {
     public List<Operation> operations(String owner,String id){require(owner,id);return store.operations(id);}
     public Map<String,Boolean> permissions(String owner,String id){require(owner,id);return Map.of("autoReview",store.autoReview(id));}
     public Run accept(String owner,String id,String artifactHash){
-        synchronized(locks.computeIfAbsent(id,ignored->new Object())){
+        synchronized(lockFor(id)){
             Run run=require(owner,id);
             if(run.status().equals("COMPLETED") && Objects.equals(run.artifactHash(),artifactHash)){return run;}
             if(active.containsKey(id) || !run.status().equals("REVIEWABLE") || run.mode()==Mode.PLAN){throw new DomainException(DomainException.ErrorKind.CONFLICT,"请等待可审查的修改完成后再接受");}
@@ -406,24 +308,27 @@ public class CodingService {
     }
     private static String blankModel(String id){return id==null || id.isBlank()?null:id;}
     private void executeScoped(Run run,String continuation,Execution exec){
-        var deadline=deadlines.schedule(()->{exec.budgetReached=true;exec.stopped.set(true);exec.control.cancel();},props.getMaxRunMinutes(),TimeUnit.MINUTES);
-        var authority=projectWork.link(run.id()).isEmpty()?null:deadlines.scheduleWithFixedDelay(()->{
-            try{projectWork.assertLive(run.id());}catch(RuntimeException error){exec.stopped.set(true);exec.control.cancel();}
-        },0,500,TimeUnit.MILLISECONDS);
+        var deadline=deadlines.schedule(()->{
+            exec.budgetReached=true;
+            exec.stopped.set(true);
+            exec.control.cancel();
+            if(subagents!=null){subagents.stopRoot(run.id());}
+        },props.getMaxRunMinutes(),TimeUnit.MINUTES);
         CodingStream stream=new CodingStream(run.attempt(),(type,payload)->store.event(run.id(),type,payload));
         boolean acquired=false;
         try{
-            while(!(acquired=capacity.tryAcquire(250,TimeUnit.MILLISECONDS))){check(exec);projectWork.assertLive(run.id());}
+            while(!(acquired=capacity.tryAcquire(250,TimeUnit.MILLISECONDS))){check(exec);}
             check(exec);store.phase(run.id(),"PREPARING",null);Repository repo=repository(run.ownerId(),run.repositoryId());
             if(run.attempt()>1 && run.mode()==Mode.EXECUTE){processes.recover(run);}
             if(projects.bound(run)){projects.prepare(run);}else{files.prepare(run.id(),repo);}check(exec);
-            var target=settings.resolveChatModel(run.modelId());
-            int contextWindow=settings.chatContextWindow(run.modelId());
+            var resolved=SettingsService.ResolvedModel.resolve(settings,run.modelId());
+            var target=resolved.target();
+            int contextWindow=resolved.contextWindow();
             var profile=store.profile(run.id());
             ArrayNode messages=context.messages(run,repo,continuation,profile==null?agent.instructions():profile.instructions());
             ObjectNode body=json.createObjectNode();body.set("messages",messages);body.set("tools",tools.schemas(run.mode()));
             if(subagents!=null){((ArrayNode)body.get("tools")).addAll(subagents.schemas(run.ownerId()));}
-            CodingOutput.configure(body,props,contextWindow,settings.chatOutputTokens(run.modelId()));
+            CodingOutput.configure(body,props,contextWindow,resolved.maxOutputTokens());
             CodingOutput output=new CodingOutput(props,store,run);
             store.event(run.id(),"model.selected",Map.of("model",target.model(),"contextWindow",contextWindow,"maxResponseTokens",body.path("max_tokens").asInt(0)));
             store.phase(run.id(),"RUNNING",null);store.checkpoint(run.id(),messages,0);
@@ -431,8 +336,8 @@ public class CodingService {
             ModelLoop.Hooks hooks=new ModelLoop.Hooks(){
                 @Override public void beforeRound(int round,ObjectNode request){
                     if(codingMemory!=null) codingMemory.refresh(run,repo,messages,round);
-                    check(exec);projectWork.assertLive(run.id());if(!store.pendingInputs(run.id()).isEmpty()){output.discardAnswerParts();}applyInputs(run,messages,round);
-                    context.compact(run,request,contextWindow);ModelLoop.ensureReasoning(messages);store.checkpoint(run.id(),messages,round);store.event(run.id(),"round.started",Map.of("round",round));
+                    check(exec);if(!store.pendingInputs(run.id()).isEmpty()){output.discardAnswerParts();}applyInputs(run,messages,round);
+                    context.compact(run,request,contextWindow,target);ModelLoop.ensureReasoning(messages);store.checkpoint(run.id(),messages,round);store.event(run.id(),"round.started",Map.of("round",round));
                     budget.beforeRound();
                 }
                 @Override public OpenAiChatClient.DeltaListener deltas(int round){return (reasoning,text)->{check(exec);stream.delta(round,reasoning,text);};}
@@ -493,7 +398,6 @@ public class CodingService {
         }catch(Exception error){store.phase(run.id(),exec.budgetReached || error instanceof CodingContext.ContextOverflow?"PAUSED":exec.stopped.get() || error instanceof CancellationException?"CANCELLED":"FAILED",String.valueOf(error.getMessage()));}
         finally{
             deadline.cancel(false);
-            if(authority!=null)authority.cancel(false);
             try{
                 if(subagents!=null){subagents.stopRoot(run.id());}
                 stream.flush();
@@ -519,20 +423,20 @@ public class CodingService {
         store.event(run.id(),"review.finished",result);
     }
     private List<String> dispatch(Run run,Repository repo,List<JsonNode> calls,Execution exec){
-        check(exec);projectWork.assertLive(run.id());
+        check(exec);
         if(subagents==null){return tools.execute(run,repo,calls,exec.stopped);}
-        // A pure specialist batch is read-only. Start all its independent loops before waiting for reports.
-        // Mixed batches retain order so a read cannot race a patch or command on the shared root copy.
-        if(calls.size()>1 && calls.stream().allMatch(c->"delegate_agent".equals(c.path("function").path("name").asText()))) {
-            var pending=calls.stream().map(call->CompletableFuture.supplyAsync(()->AgentScope.run(BuiltinAgents.CORE,()->{
-                try(var actor=UserScope.bind(run.ownerId())) {return dispatch(run,repo,List.of(call),exec).getFirst();}
-            }),pool)).toList();
-            try{return pending.stream().map(CompletableFuture::join).toList();}
-            catch(CompletionException error){if(error.getCause() instanceof RuntimeException cause)throw cause;throw error;}
+        // 纯只读批次（含 delegate_agent + read_file/search_text/list_files/git_status/git_diff）复用共享 ToolBatchExecutor 并行提速；
+        // 混入修改/命令工具时保持严格顺序，避免读与 patch 竞态。
+        if(calls.size()>1 && calls.stream().allMatch(c -> {
+            String n = c.path("function").path("name").asText("");
+            return "delegate_agent".equals(n) || CodingTools.READ_ONLY_TOOLS.contains(n);
+        })) {
+            return cc.ginpika.rukksh.ai.runtime.ToolBatchExecutor.run(calls, name -> true,
+                    call -> dispatch(run, repo, List.of(call), exec).getFirst(), false);
         }
         List<String> result=new ArrayList<>();
         for(JsonNode call:calls){
-            check(exec);projectWork.assertLive(run.id());String name=call.path("function").path("name").asText();
+            check(exec);String name=call.path("function").path("name").asText();
             if(cc.ginpika.rukksh.coding.engine.CodingSubagents.TOOLS.contains(name)){
                 String args=call.path("function").path("arguments").asText("{}");long operation=store.beginOperation(run,call.path("id").asText(),name,args);
                 store.event(run.id(),"tool.started",Map.of("operationId",operation,"tool",name,"args",args,"attempt",run.attempt()));

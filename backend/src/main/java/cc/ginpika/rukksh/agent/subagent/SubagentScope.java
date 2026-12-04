@@ -27,6 +27,8 @@ public class SubagentScope {
             WHERE t.kind = 'subagent' AND t.origin = 'agent'
               AND json_type(t.safe_payload, '$._rukksh_context') = 'object'
               AND json_extract(t.safe_payload, '$._rukksh_context.project_id') IS s.project_id
+              AND (json_extract(t.safe_payload, '$._rukksh_context.scope_revision') IS NULL
+                   OR json_extract(t.safe_payload, '$._rukksh_context.scope_revision') = s.scope_revision)
               AND t.status <> 'cancelled'
               AND parent.status NOT IN ('cancelled', 'interrupted')
               AND (ct.reply_message_id IS NULL OR EXISTS (
@@ -82,7 +84,8 @@ public class SubagentScope {
             """;
 
     private static final String SESSION = """
-            SELECT s.id, COALESCE(NULLIF(s.agent_id, ''), ?) AS agent_id, NULLIF(s.project_id, '') AS project_id
+            SELECT s.id, COALESCE(NULLIF(s.agent_id, ''), ?) AS agent_id, NULLIF(s.project_id, '') AS project_id,
+                   COALESCE(s.context_scope_revision, 0) AS scope_revision
             FROM hub_session s WHERE s.id = ? AND s.mode = 'ai'
               AND (NULLIF(s.agent_id, '') IS NULL OR s.agent_id = ? OR EXISTS (
                   SELECT 1 FROM agent WHERE id = s.agent_id

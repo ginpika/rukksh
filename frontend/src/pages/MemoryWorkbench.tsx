@@ -39,7 +39,6 @@ import {
   restoreWorkingSet,
   revokeMemoryItem,
   revokeMemoryShare,
-  scanPromotions,
   shareMemoryItem,
   updateMemoryItem,
   type AsOfView,
@@ -351,21 +350,6 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
       await applyPromotion(id)
       onChanged?.()
       notify('success', '已落地提升')
-      await loadPromotions()
-    } catch (e) {
-      notify('error', errMsg(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  /** 扫描提升候选 */
-  const onScanPromotions = async () => {
-    setBusy(true)
-    try {
-      const r = await scanPromotions()
-      onChanged?.()
-      notify('success', `已扫描，发现 ${r.candidates} 个提升候选`)
       await loadPromotions()
     } catch (e) {
       notify('error', errMsg(e))
@@ -1320,14 +1304,6 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
             <div className="flex items-center gap-2 text-xs text-muted">
               <span className="ui-heading text-sm">提升候选</span>
               <span>{promotions.length}</span>
-              <button
-                type="button"
-                className="ui-btn ui-btn--sm ui-btn--quiet"
-                disabled={busy}
-                onClick={() => void onScanPromotions()}
-              >
-                扫描提升候选
-              </button>
             </div>
             {promotions.length === 0 && <p className="text-xs text-muted">（暂无提升候选）</p>}
             {promotions.map((p) => (

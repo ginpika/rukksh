@@ -159,18 +159,15 @@ final class ChatSteering implements ModelLoop.Steering {
                 && (initialInput.contains(basis) || appliedUserInputs.stream().anyMatch(text -> text.contains(basis)));
     }
 
+    /**
+     * Context Engine v3 Prefix-Stable 原则：绝不原位改写 messages[0]（system）或 initialUserMessage，
+     * 改为仅在尾部追加一条轻量补充指引，保持整个历史与已跑工具前缀 100% 命中 KV-Cache。
+     */
     private void installSupplementGuidance(ArrayNode messages) {
-        if (messages.get(0) instanceof ObjectNode system && "system".equals(system.path("role").asText())) {
-            system.put("content", system.path("content").asText() + "\n\n" + SUPPLEMENT_GUIDANCE);
-        } else {
-            messages.insert(0, messages.objectNode().put("role", "system").put("content", SUPPLEMENT_GUIDANCE));
-        }
-        if (initialUserMessage == null) {
-            initialUserMessage = messages.addObject().put("role", "user");
-            addReference(references, initialUserMessage, initialMessageId);
-            lastUserMessage = initialUserMessage;
-        }
-        setPrimaryText(initialUserMessage, INITIAL_PREFIX + initialInput);
+        messages.addObject().put("role", "user").put("content",
+                "<context-reminder source=\"user_steering\" trust=\"authoritative_state\">\n"
+                        + SUPPLEMENT_GUIDANCE + "\n</context-reminder>");
+        lastUserMessage = null;
         supplementGuidanceInstalled = true;
     }
 

@@ -5,38 +5,37 @@ import cc.ginpika.rukksh.agent.chat.SessionEventBus;
 import cc.ginpika.rukksh.agent.chat.store.ChatMessageStore;
 import cc.ginpika.rukksh.agent.chat.store.HubSessionStore;
 import cc.ginpika.rukksh.agent.chat.turn.TurnStore;
-import cc.ginpika.rukksh.agent.roundtable.RoundtableChatService;
-import cc.ginpika.rukksh.agent.roundtable.store.RoundtableMessageStore;
 import cc.ginpika.rukksh.agent.runtime.AgentRunner;
 import cc.ginpika.rukksh.agent.runtime.TaskStore;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEvent;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventBus;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventType;
 import java.util.Map;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 把成员答复写回来源会话，沿用各会话已有的消息和刷新机制。 */
+/** 把成员答复写回来源会话（单聊与群聊统一落 chat_message）。 */
 @Component
 public class AgentMessageDelivery {
     private final HubSessionStore sessions;
     private final ChatThreads chats;
     private final TurnStore turns;
-    private final RoundtableMessageStore roundtable;
+    private final JdbcTemplate jdbc;
     private final SessionEventBus sessionEvents;
-    private final RuntimeEventBus roundtableEvents;
+    private final RuntimeEventBus runtimeEvents;
     private final TransactionTemplate transactions;
 
     public AgentMessageDelivery(HubSessionStore sessions, ChatThreads chats, TurnStore turns,
-                                RoundtableMessageStore roundtable,
-                                SessionEventBus sessionEvents, RuntimeEventBus roundtableEvents,
+                                JdbcTemplate jdbc,
+                                SessionEventBus sessionEvents, RuntimeEventBus runtimeEvents,
                                 TransactionTemplate transactions) {
         this.sessions = sessions;
         this.chats = chats;
         this.turns = turns;
-        this.roundtable = roundtable;
+        this.jdbc = jdbc;
         this.sessionEvents = sessionEvents;
-        this.roundtableEvents = roundtableEvents;
+        this.runtimeEvents = runtimeEvents;
         this.transactions = transactions;
     }
 
@@ -47,17 +46,22 @@ public class AgentMessageDelivery {
         String result = TaskStore.ST_DONE.equals(outcome.status()) ? outcome.output()
                 : (outcome.error() == null ? "执行失败。" : outcome.error());
         String body = "【" + recipientName + " · 工作消息 #" + outcome.execId() + "】\n\n" + result;
-        if (RoundtableChatService.MODE.equals(session.mode())) {
+        if ("group".equals(session.mode()) || "multi-agent".equals(session.mode())) {
             Long messageId = transactions.execute(status -> {
                 if (sessions.findById(hubId).isEmpty()) return null;
-                long id = roundtable.insert(hubId, null, RoundtableMessageStore.ROLE_PEER, recipientId,
-                        recipientName, body, null, null, null, null);
+                long now = System.currentTimeMillis();
+                jdbc.update("INSERT INTO chat_message(session_id, role, peer_id, peer_name, content, kind, created_at) "
+                                + "VALUES(?, 'peer', ?, ?, ?, ?, ?)",
+                        hubId, recipientId, recipientName, body, ChatMessageStore.KIND_AGENT_MESSAGE, now);
+                Long id = jdbc.queryForObject("SELECT last_insert_rowid()", Long.class);
                 sessions.touch(hubId, null);
                 return id;
             });
             if (messageId != null) {
-                roundtableEvents.publish(RuntimeEvent.of(RuntimeEventType.AGENT_MESSAGE, hubId, recipientId,
+                runtimeEvents.publish(RuntimeEvent.of(RuntimeEventType.AGENT_MESSAGE, hubId, recipientId,
                         null, Long.toString(outcome.execId()), null, Map.of("messageId", messageId)));
+                sessionEvents.publish(new SessionEventBus.Event(hubId,
+                        SessionEventBus.KIND_DELIVERED, true, session.title()));
             }
         } else {
             var title = transactions.execute(status -> {

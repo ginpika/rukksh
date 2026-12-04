@@ -35,8 +35,9 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 文档分析：LLM 抽取三元组（analyze）+ function calling 多轮循环入库/向量化（commit）。
@@ -44,6 +45,8 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class AnalyzeService {
+
+    private static final int MAX_COMMIT_ROUNDS = 24;
 
     private final OpenAiChatClient chat;
     private final GraphStore graph;
@@ -54,6 +57,8 @@ public class AnalyzeService {
     private final ObjectMapper om;
     private final PromptService prompts;
     private final ToolRegistry tools;
+    @Autowired(required = false)
+    private TransactionTemplate tx;
 
     public AnalyzeService(OpenAiChatClient chat, GraphStore graph, ChunkStore chunks,
                           EmbeddingClient embedding, DocumentStore documents,
@@ -133,11 +138,14 @@ public class AnalyzeService {
         messages.addObject().put("role", "user").put("content", sb.toString());
 
         String finish = null;
-        for (int round = 1; ; round++) {
+        for (int round = 1; round <= MAX_COMMIT_ROUNDS; round++) {
             if (Thread.currentThread().isInterrupted()) { throw new java.util.concurrent.CancellationException("知识入库已停止"); }
             ObjectNode body = om.createObjectNode();
             body.set("messages", messages);
             body.set("tools", tools.toolsOf(ToolSurface.COMMIT));
+            if (round == MAX_COMMIT_ROUNDS) {
+                body.put("tool_choice", "none");
+            }
             OpenAiChatClient.RawResult raw = chat.chatRaw(body, TokenUsageService.SOURCE_COMMIT);
             JsonNode message = raw.message();
 
@@ -235,11 +243,9 @@ public class AnalyzeService {
     }
 
     /**
-     * 提交勾选的三元组（步骤 2「提交」）：事务内直接写入——
-     * 已有实体保留原属性（只建缺失的），实体两端 link 到 chunk（chunk_entity），
-     * 关系带 source_chunk 落库（重复忽略并计数），chunk 状态置 enabled，新实体尝试向量化。
+     * 提交勾选的三元组（步骤 2「提交」）：短事务写入实体与关系，
+     * 新增实体的 Embedding HTTP 调用移出事务外批量执行，避免长占 SQLite 写锁。
      */
-    @Transactional
     public AnalyzeDtos.ChunkCommitResult commitChunk(long chunkId, List<Triple> triples) {
         if (triples == null || triples.isEmpty()) {
             throw new IllegalArgumentException("triples 为空");
@@ -248,38 +254,58 @@ public class AnalyzeService {
             throw new IllegalArgumentException("chunk 不存在: " + chunkId);
         }
         int[] nodes = {0};
-        int edges = 0;
-        int duplicates = 0;
+        int[] edges = {0};
+        int[] duplicates = {0};
         int[] propsWritten = {0};
-        boolean[] vectorized = {false};
-        List<Triple> written = new ArrayList<>();
-        for (Triple t : triples) {
-            if (t == null || isBlank(t.subject()) || isBlank(t.predicate()) || isBlank(t.object())) {
-                continue;
+        Map<String, String> newEntities = new java.util.LinkedHashMap<>();
+        Runnable dbWrite = () -> {
+            List<Triple> written = new ArrayList<>();
+            for (Triple t : triples) {
+                if (t == null || isBlank(t.subject()) || isBlank(t.predicate()) || isBlank(t.object())) {
+                    continue;
+                }
+                written.add(t);
+                String sid = ensureEntityInTx(t.subject().trim(), t.subjectType(), t.subjectAliases(),
+                        nodes, newEntities);
+                String oid = ensureEntityInTx(t.object().trim(), t.objectType(), t.objectAliases(),
+                        nodes, newEntities);
+                propsWritten[0] += mergeProps(sid, t.subjectProps());
+                propsWritten[0] += mergeProps(oid, t.objectProps());
+                graph.linkEntityChunk(chunkId, sid);
+                graph.linkEntityChunk(chunkId, oid);
+                if (graph.upsertRelation(sid, t.predicate().trim(), oid, chunkId) > 0) {
+                    edges[0]++;
+                } else {
+                    duplicates[0]++;
+                }
             }
-            written.add(t);
-            String sid = ensureEntity(t.subject().trim(), t.subjectType(), t.subjectAliases(),
-                    nodes, vectorized);
-            String oid = ensureEntity(t.object().trim(), t.objectType(), t.objectAliases(),
-                    nodes, vectorized);
-            propsWritten[0] += mergeProps(sid, t.subjectProps());
-            propsWritten[0] += mergeProps(oid, t.objectProps());
-            graph.linkEntityChunk(chunkId, sid);
-            graph.linkEntityChunk(chunkId, oid);
-            if (graph.upsertRelation(sid, t.predicate().trim(), oid, chunkId) > 0) {
-                edges++;
-            } else {
-                duplicates++;
+            try {
+                graph.saveChunkExtraction(chunkId, om.writeValueAsString(written));
+            } catch (JsonProcessingException e) {
+                throw new IllegalStateException("提取记录序列化失败", e);
+            }
+        };
+        if (tx != null) {
+            tx.executeWithoutResult(status -> dbWrite.run());
+        } else {
+            dbWrite.run();
+        }
+        boolean vectorized = false;
+        if (embedding.configured() && !newEntities.isEmpty()) {
+            List<Map.Entry<String, String>> entries = List.copyOf(newEntities.entrySet());
+            List<String> names = entries.stream().map(Map.Entry::getValue).toList();
+            List<float[]> vecs = embedding.embedBatch(names);
+            String model = embedding.model();
+            for (int i = 0; i < Math.min(entries.size(), vecs.size()); i++) {
+                float[] vec = vecs.get(i);
+                if (vec != null && vec.length > 0) {
+                    graph.saveEntityEmbedding(entries.get(i).getKey(), model, vec);
+                    vectorized = true;
+                }
             }
         }
-        // 留存提取记录：本次通过该 chunk 更新的实体/关系三元组清单（重复提交覆盖为最近一次）
-        try {
-            graph.saveChunkExtraction(chunkId, om.writeValueAsString(written));
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("提取记录序列化失败", e);
-        }
-        return new AnalyzeDtos.ChunkCommitResult(nodes[0], edges, duplicates, propsWritten[0],
-                vectorized[0]);
+        return new AnalyzeDtos.ChunkCommitResult(nodes[0], edges[0], duplicates[0], propsWritten[0],
+                vectorized);
     }
 
     /** 读取 chunk 最近一次提交的知识提取记录（无记录或数据损坏时返回 null），供再次进入步骤 2 时回显 */
@@ -440,10 +466,9 @@ public class AnalyzeService {
         return merged.size();
     }
 
-    /** 实体存在则复用（保留主类型与属性，新识别的类型/别名并入）；不存在则按 LLM 给的类型
-     *  建节点（缺省 CONCEPT）并尝试向量化。返回实体 id。 */
-    private String ensureEntity(String name, String type, List<String> aliases, int[] nodes,
-                                boolean[] vectorized) {
+    /** 实体存在则复用（保留主类型与属性，新识别的类型/别名并入）；不存在则建节点并登记待向量化清单（事务外再调 Embedding） */
+    private String ensureEntityInTx(String name, String type, List<String> aliases, int[] nodes,
+                                    Map<String, String> newEntities) {
         GraphStore.Entity e = graph.byName(name);
         if (e != null) {
             if (!isBlank(type)) {
@@ -455,13 +480,7 @@ public class AnalyzeService {
         graph.upsertEntity(isBlank(type) ? "CONCEPT" : type, name, aliases, null);
         nodes[0]++;
         String id = graph.byName(name).id();
-        if (embedding.configured()) {
-            Optional<float[]> vec = embedding.embed(name);
-            if (vec.isPresent()) {
-                graph.saveEntityEmbedding(id, embedding.model(), vec.get());
-                vectorized[0] = true;
-            }
-        }
+        newEntities.put(id, name);
         return id;
     }
 

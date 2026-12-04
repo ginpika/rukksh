@@ -10,6 +10,7 @@ import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.ai.core.tool.ToolValidator;
 import cc.ginpika.rukksh.ai.memory.MemoryIngest;
 import cc.ginpika.rukksh.ai.memory.MemoryWriter;
+import cc.ginpika.rukksh.ai.memory.WorkingSetService;
 import cc.ginpika.rukksh.ai.runtime.ModelLoop;
 import cc.ginpika.rukksh.config.ModelTarget;
 import cc.ginpika.rukksh.config.SettingsService;
@@ -81,6 +82,8 @@ public class AgentRunner {
     private cc.ginpika.rukksh.ai.memory.WorkingSetService workingSet;
     @org.springframework.beans.factory.annotation.Autowired
     private cc.ginpika.rukksh.ai.memory.store.MemoryItemStore memoryItems;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TaskCheckpointService taskCheckpoints;
     /** 校验节点（STEP 4）：写入 / 执行类工具落地前过一道参数自检（只读放行） */
     private final ToolValidator validator;
 
@@ -116,24 +119,35 @@ public class AgentRunner {
 
     /** 跑一次已登记的执行（execId 由 {@link #openExec} 给出）：多轮工具往返 → 落结论与过程 */
     public Outcome run(Request req, long execId) {
-        return runScopedToTask(req, execId, null);
+        return runScopedToTask(req, execId, null, null, 0);
+    }
+
+    public Outcome run(Request req, long execId, cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl control, int maxRounds) {
+        return runScopedToTask(req, execId, null, control, maxRounds);
     }
 
     /** A scoped delegation supplies its own request budget and retains its output as a task artifact. */
     public Outcome runDelegated(Request req, long execId, ModelLoop.RequestPreparation preparation) {
-        return runScopedToTask(req, execId, java.util.Objects.requireNonNull(preparation));
+        return runScopedToTask(req, execId, java.util.Objects.requireNonNull(preparation), null, 0);
     }
 
-    private Outcome runScopedToTask(Request req, long execId, ModelLoop.RequestPreparation preparation) {
+    public Outcome runDelegated(Request req, long execId, ModelLoop.RequestPreparation preparation,
+                                cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl control, int maxRounds) {
+        return runScopedToTask(req, execId, java.util.Objects.requireNonNull(preparation), control, maxRounds);
+    }
+
+    private Outcome runScopedToTask(Request req, long execId, ModelLoop.RequestPreparation preparation,
+                                    cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl control, int maxRounds) {
         var parent = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
-        if (parent == null) { return runScoped(req, execId, preparation); }
+        if (parent == null) { return runScoped(req, execId, preparation, control, maxRounds); }
         var scope = new cc.ginpika.rukksh.ai.core.MemoryExec(parent.userId(), parent.agentId(),
                 parent.projectId(), parent.sessionId(), execId, parent.surface(), false,
                 "task:" + execId, parent.identityOrInferred());
-        return cc.ginpika.rukksh.ai.core.MemoryScopeCtx.run(scope, () -> runScoped(req, execId, preparation));
+        return cc.ginpika.rukksh.ai.core.MemoryScopeCtx.run(scope, () -> runScoped(req, execId, preparation, control, maxRounds));
     }
 
-    private Outcome runScoped(Request req, long execId, ModelLoop.RequestPreparation preparation) {
+    private Outcome runScoped(Request req, long execId, ModelLoop.RequestPreparation preparation,
+                              cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl control, int maxRounds) {
         ModelTarget target = settings.resolveChatModel(req.modelId());
         if (!target.configured()) {
             execs.finishExec(execId, "failed", null, null, null, "LLM 未配置");
@@ -149,31 +163,57 @@ public class AgentRunner {
         }
         AgentRuntime.RunState state = new AgentRuntime.RunState();
 
-        /* 逐轮把这一轮产出就地落库：于是这条执行在跑的过程中也读得到进度——
-           派它的人据此知道它跑到哪一步，不必等它出结论。这是本类特有的落点，循环本身在内核里 */
+        /* 逐轮把这一轮产出就地落库，并在运行中写入结构化 JSON checkpoint（供 WorkingSetRestorer 崩溃恢复解析） */
+        int[] lastRound = {0};
         AgentRuntime.Listener listener = new AgentRuntime.Listener() {
+            @Override
+            public void round(int round) {
+                lastRound[0] = round;
+            }
+
             @Override
             public void progress() {
                 execs.updateProgress(execId, state.reasoning(),
                         ChatTraceCodec.writeTrace(om, state.trace()),
                         ChatTraceCodec.writeRounds(om, state.toolRounds()));
+                if (taskCheckpoints != null) {
+                    try {
+                        taskCheckpoints.save(execId, buildCheckpointJson(req, execId, lastRound[0], state));
+                    } catch (RuntimeException ignored) { /* best-effort checkpoint */ }
+                }
             }
         };
 
-        AgentRuntime.Result result = runtime.run(new AgentRuntime.Spec(target,
-                TokenUsageService.SOURCE_HEARTBEAT, body,
-                new AgentRuntime.ToolDispatch() {
-                    @Override
-                    public String run(JsonNode call) {
-                        return dispatch(req.dispatch(), call, execId);
-                    }
+        String billingSource = billingSourceOf(req.kind());
+        AgentRuntime.Result result;
+        try {
+            result = runtime.run(new AgentRuntime.Spec(target,
+                    billingSource, body,
+                    new AgentRuntime.ToolDispatch() {
+                        @Override
+                        public String run(JsonNode call) {
+                            return dispatch(req.dispatch(), call, execId);
+                        }
 
-                    @Override
-                    public boolean parallelizable(String name) {
-                        return req.dispatch().parallelizable(name);
-                    }
-                },
-                listener, state, null, preparation));
+                        @Override
+                        public boolean parallelizable(String name) {
+                            return req.dispatch().parallelizable(name);
+                        }
+                    },
+                    listener, state, null, preparation, control, maxRounds));
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            execs.finishExec(execId, TaskStore.ST_CANCELLED, state.reasoning(),
+                    ChatTraceCodec.writeTrace(om, state.trace()),
+                    ChatTraceCodec.writeRounds(om, state.toolRounds()),
+                    cancelled.getMessage() == null ? "执行已取消" : cancelled.getMessage());
+            throw cancelled;
+        } catch (RuntimeException error) {
+            execs.finishExec(execId, TaskStore.ST_FAILED, state.reasoning(),
+                    ChatTraceCodec.writeTrace(om, state.trace()),
+                    ChatTraceCodec.writeRounds(om, state.toolRounds()),
+                    error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
+            throw error;
+        }
 
         if (result.end() != AgentRuntime.End.ANSWERED) {
             execs.finishExec(execId, "failed", state.reasoning(),
@@ -206,6 +246,45 @@ public class AgentRunner {
             }
         }
         return new Outcome(execId, "done", output, null);
+    }
+
+    private String buildCheckpointJson(Request req, long execId, int round, AgentRuntime.RunState state) {
+        ObjectNode root = om.createObjectNode();
+        root.put("title", req.title() == null ? "" : req.title());
+        root.put("kind", req.kind() == null ? "" : req.kind());
+        root.put("round", round);
+        root.put("updatedAt", System.currentTimeMillis());
+        ArrayNode work = root.putArray("work");
+        var scope = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
+        if (workingSet != null && scope != null) {
+            try {
+                for (var item : workingSet.open(scope, 10)) {
+                    work.addObject()
+                            .put("kind", item.kind() == null ? WorkingSetService.KIND_PROGRESS : item.kind())
+                            .put("title", item.title() == null ? "" : item.title() + "：")
+                            .put("body", item.body() == null ? "" : item.body());
+                }
+            } catch (RuntimeException ignored) {
+                // fallback to tool step progress below
+            }
+        }
+        if (work.isEmpty()) {
+            long toolCount = state.trace().stream().filter(s -> "tool".equals(s.type())).count();
+            String lastTool = state.trace().stream().filter(s -> "tool".equals(s.type()))
+                    .reduce((a, b) -> b).map(s -> s.name() == null ? "" : s.name()).orElse("");
+            work.addObject()
+                    .put("kind", WorkingSetService.KIND_PROGRESS)
+                    .put("title", (req.title() == null ? "执行 #" + execId : req.title()) + "：")
+                    .put("body", "已推进至第 " + (round + 1) + " 轮（完成 " + toolCount + " 次工具调用"
+                            + (lastTool.isBlank() ? "" : "，最近工具：" + lastTool) + "）");
+        }
+        return root.toString();
+    }
+
+    private static String billingSourceOf(String kind) {
+        if (ExecStore.KIND_AGENT.equals(kind)) return TokenUsageService.SOURCE_SUBAGENT;
+        if (ExecStore.KIND_PLAN.equals(kind)) return TokenUsageService.SOURCE_PLAN;
+        return TokenUsageService.SOURCE_HEARTBEAT;
     }
 
     /** 落地一次调用：写库类工具的调用收进变更集（旧表 sub_exec_edit 已退役） */

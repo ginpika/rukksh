@@ -34,7 +34,7 @@ public class SetWorkProjectMembersTool extends WorkProjectTool {
         props.putObject("member_ids").put("type", "array").put("minItems", 1)
                 .put("description", "最终成员列表，顺序与协作页面一致").putObject("items").put("type", "string");
         basis(props);
-        schema.putArray("required").add("project_id").add("member_ids").add("basis");
+        schema.putArray("required").add("project_id").add("member_ids");
         return schema;
     }
 }

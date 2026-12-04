@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import cc.ginpika.rukksh.TestSqliteDb;
 import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.core.MemorySurface;
@@ -11,8 +12,6 @@ import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
 import java.util.Comparator;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 /**
  * 策略实现一致性（memory-v6 §18 · T26）：读谓词的 SQL 版（{@code MemoryItemStore.visible}）与
@@ -24,37 +23,13 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
  */
 class MemoryPolicyConsistencyTest {
 
-    private static final String DDL = """
-            CREATE TABLE graph_claim(
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              agent_id TEXT, scope TEXT NOT NULL, title TEXT, body TEXT NOT NULL,
-              confidence REAL NOT NULL DEFAULT 0.5, source TEXT NOT NULL DEFAULT 'auto',
-              pinned INTEGER NOT NULL DEFAULT 0, valid_from INTEGER NOT NULL,
-              valid_until INTEGER, superseded_by INTEGER, source_refs TEXT,
-              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-              user_id TEXT, owner TEXT, domain TEXT, layer TEXT, project_id TEXT, session_id TEXT,
-              task_id INTEGER, producer_agent TEXT, source_kind TEXT, evidence_level TEXT,
-              status TEXT, retention TEXT, version INTEGER, fingerprint TEXT,
-              valid_at INTEGER, invalid_at INTEGER, learned_at INTEGER, expired_at INTEGER,
-              identity TEXT, promoted_from INTEGER, expires_soft INTEGER)
-            CREATE TABLE memory_share(
-              id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL,
-              from_owner TEXT NOT NULL, from_agent TEXT, from_project TEXT,
-              to_kind TEXT NOT NULL, to_ref TEXT, status TEXT NOT NULL DEFAULT 'published',
-              note TEXT, created_at INTEGER NOT NULL, revoked_at INTEGER)""";
-
     /** 一条样本：条目 id + 它的归属（Java 镜像判定所需的全部输入） */
     private record Sample(long id, String owner, String domain, String layer, String projectId,
                           String sessionId, Long taskId, String agentId) {
     }
 
     private static MemoryItemStore store() {
-        SingleConnectionDataSource ds = new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
-        JdbcTemplate j = new JdbcTemplate(ds);
-        for (String stmt : DDL.split("\\n(?=CREATE )")) {
-            j.execute(stmt);
-        }
-        return new MemoryItemStore(j);
+        return new MemoryItemStore(TestSqliteDb.jdbc());
     }
 
     private static Sample insert(MemoryItemStore store, String owner, String domain, String layer,

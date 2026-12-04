@@ -3,7 +3,6 @@ import { ModelBrandIcon } from '../components/ModelBrandIcon'
 import SpeechButton from '../components/SpeechButton'
 import ChatMarkdown from '../components/ChatMarkdown'
 import UserQuestionCard from '../components/UserQuestionCard'
-import ChatTodoApprovalCard, { useChatTodoApprovals } from '../components/ChatTodoApprovalCard'
 import { questionTurn } from '../components/userQuestion'
 import ConversationBrowser from '../components/ConversationBrowser'
 import { OrbitalSeal } from '../shell/AstrolabeShell'
@@ -45,11 +44,12 @@ import {
   sessionTodos,
   updateSessionConfig,
   endScene,
+  forkScene,
   resumeScene,
   sessionScenes,
+  setSceneBranching,
+  settleScene,
   startScene,
-  type ChatTodoApproval,
-  type ChatTodoDecision,
   type MaPeer,
   type Project,
   type PromptsView,
@@ -421,9 +421,6 @@ const AssistantRow = memo(function AssistantRow({
   speechEnabled,
   canAnswer,
   onAnswer,
-  approvals,
-  approvalBusy,
-  onApprovalDecision,
 }: {
   msg: ChatMsg
   showCot: boolean
@@ -435,9 +432,6 @@ const AssistantRow = memo(function AssistantRow({
   speechEnabled: boolean
   canAnswer: boolean
   onAnswer: (text: string) => Promise<void>
-  approvals?: ChatTodoApproval[]
-  approvalBusy: boolean
-  onApprovalDecision: (operationId: number, decision: ChatTodoDecision) => Promise<void>
 }) {
   const turn = questionTurn(msg)
   return (
@@ -454,10 +448,6 @@ const AssistantRow = memo(function AssistantRow({
       ) : (
         <ChatMarkdown content={msg.content} />
       )}
-      {approvals?.map(approval => (
-        <ChatTodoApprovalCard key={approval.operationId} approval={approval} busy={approvalBusy}
-          onDecision={onApprovalDecision} />
-      ))}
       {/* 回复下方的一排操作按钮（悬停浮现，与提问气泡的「回退」同一套克制手感）：
           目前只有「分支」——以到这里为止的内容新建一个副本会话 */}
       {canBranch && (
@@ -629,66 +619,124 @@ const SceneBar = memo(function SceneBar({
   state,
   busy,
   onStart,
+  onFork,
   onEnd,
+  onSettle,
   onResume,
+  onToggleBranching,
 }: {
   state: SceneState | null
   busy: boolean
   onStart: (name: string, rolePrompt: string, constraints: string) => void
+  onFork: (name: string, rolePrompt: string, constraints: string, inheritTurns: number) => void
   onEnd: (sceneId: number) => void
+  onSettle: (sceneId: number, mode: 'merge_summary' | 'discard') => void
   onResume: (sceneId: number) => void
+  onToggleBranching: (enabled: boolean | null) => void
 }) {
-  const [formOpen, setFormOpen] = useState(false)
+  const [formMode, setFormMode] = useState<'start' | 'fork' | null>(null)
   const [name, setName] = useState('')
   const [rolePrompt, setRolePrompt] = useState('')
   const [constraints, setConstraints] = useState('')
+  const [inheritTurns, setInheritTurns] = useState(4)
   const [resumeOpen, setResumeOpen] = useState(false)
   const active = state?.active ?? null
   const resumable = state?.resumable ?? []
+  const forkEnabled = state?.forkEnabled ?? false
+  const forkOverride = state?.forkOverride ?? null
 
   const closeForm = () => {
-    setFormOpen(false)
+    setFormMode(null)
     setName('')
     setRolePrompt('')
     setConstraints('')
+    setInheritTurns(4)
   }
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    onStart(name.trim(), rolePrompt.trim(), constraints.trim())
+    if (formMode === 'fork') {
+      onFork(name.trim(), rolePrompt.trim(), constraints.trim(), inheritTurns)
+    } else {
+      onStart(name.trim(), rolePrompt.trim(), constraints.trim())
+    }
     closeForm()
   }
 
+  /** 三态切换：自动（创作项目默认开） → 强制开 → 强制关 → 自动 */
+  const cycleBranching = () => {
+    const next = forkOverride === null ? true : forkOverride === true ? false : null
+    onToggleBranching(next)
+  }
+  const branchingLabel =
+    forkOverride === true ? '副本: 开' : forkOverride === false ? '副本: 关' : `副本: 自动(${forkEnabled ? '开' : '关'})`
+
   return (
     <div className="relative mb-2">
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
         <span
           className={`flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs ${
             active
               ? 'border-accent/40 bg-accent/10 font-medium text-accent'
               : 'border-line bg-fg/[0.02] text-faint'
           }`}
-          title={active ? `任务约束：${active.constraints || '（无）'}` : '未开始任务，普通聊天'}
+          title={active ? `任务约束：${active.constraints || '（无）'}` : '未开始任务，主线对话'}
         >
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${active ? 'bg-accent' : 'bg-faint'}`} aria-hidden="true" />
-          <span className="max-w-56 truncate">{active ? `任务 · ${active.name || '未命名'}` : '普通聊天'}</span>
+          <span className="max-w-56 truncate">
+            {active ? `${active.forked ? '支线副本' : '任务'} · ${active.name || '未命名'}` : '主线对话'}
+          </span>
         </span>
         {active ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onEnd(active.id)}
-            className="flex cursor-pointer items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs text-muted transition hover:border-line-strong hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <AppIcon name="stop" className="h-3 w-3" />
-            结束任务
-          </button>
+          <>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSettle(active.id, 'merge_summary')}
+              title="将副本过程提炼为精简结论写回主线，并无损保留主线历史与前缀缓存"
+              className="flex cursor-pointer items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs text-accent transition hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <AppIcon name="check" className="h-3 w-3" />
+              结算回主线
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSettle(active.id, 'discard')}
+              title="直接丢弃副本过程并返回主线，不污染主线上下文"
+              className="flex cursor-pointer items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs text-muted transition hover:border-line-strong hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              丢弃副本
+            </button>
+            {!active.forked && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onEnd(active.id)}
+                className="flex cursor-pointer items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs text-muted transition hover:border-line-strong hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <AppIcon name="stop" className="h-3 w-3" />
+                结束任务
+              </button>
+            )}
+          </>
         ) : (
           <>
             <button
               type="button"
               disabled={busy}
-              onClick={() => { setResumeOpen(false); setFormOpen((v) => !v) }}
-              aria-expanded={formOpen}
+              onClick={() => { setResumeOpen(false); setFormMode((v) => (v === 'fork' ? null : 'fork')) }}
+              aria-expanded={formMode === 'fork'}
+              title="从主线分叉临时隔离副本（如 RP 战斗/日常支线），结束可结算摘要写回主线或丢弃"
+              className="flex cursor-pointer items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs text-muted transition hover:border-accent/60 hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <AppIcon name="plus" className="h-3 w-3" />
+              分叉副本
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => { setResumeOpen(false); setFormMode((v) => (v === 'start' ? null : 'start')) }}
+              aria-expanded={formMode === 'start'}
               className="flex cursor-pointer items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs text-muted transition hover:border-line-strong hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
             >
               <AppIcon name="plus" className="h-3 w-3" />
@@ -699,12 +747,12 @@ const SceneBar = memo(function SceneBar({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => { setFormOpen(false); setResumeOpen((v) => !v) }}
+                  onClick={() => { setFormMode(null); setResumeOpen((v) => !v) }}
                   aria-expanded={resumeOpen}
                   className="flex cursor-pointer items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs text-muted transition hover:border-line-strong hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <AppIcon name="play" className="h-3 w-3" />
-                  恢复任务
+                  恢复
                 </button>
                 {resumeOpen && (
                   <div className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-72 overflow-y-auto rounded-xl border border-line bg-bg p-1.5 shadow-xl">
@@ -723,27 +771,55 @@ const SceneBar = memo(function SceneBar({
                 )}
               </div>
             )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={cycleBranching}
+              title="控制本会话是否向模型开放自主分叉副本能力（manage_scene）：点击在 自动 / 开 / 关 之间切换"
+              className={`ml-auto cursor-pointer rounded-full border px-2.5 py-1 text-[11px] transition ${
+                forkEnabled
+                  ? 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/15'
+                  : 'border-line text-faint hover:border-line-strong hover:text-fg'
+              }`}
+            >
+              {branchingLabel}
+            </button>
           </>
         )}
       </div>
-      {formOpen && (
+      {formMode !== null && (
         <form
           onSubmit={submit}
           className="absolute bottom-full left-0 z-30 mb-2 w-full max-w-lg rounded-xl border border-line bg-bg p-3 shadow-xl"
         >
-          <p className="pb-2 text-xs font-medium uppercase tracking-[0.18em] text-faint">开始一段任务</p>
+          <p className="pb-2 text-xs font-medium uppercase tracking-[0.18em] text-faint">
+            {formMode === 'fork' ? '从主线分叉可抛弃副本窗口' : '开始一段独立任务'}
+          </p>
           <div className="flex flex-col gap-2">
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="任务名称（如：跑团、排查线上故障）"
-              aria-label="任务名称"
+              placeholder={formMode === 'fork' ? '副本名称（如：Boss战、酒馆日常、支线探索）' : '任务名称（如：跑团、排查线上故障）'}
+              aria-label="名称"
               className="w-full rounded-lg border border-line bg-fg/[0.02] px-3 py-2 text-sm text-fg outline-none focus:border-accent"
             />
+            {formMode === 'fork' && (
+              <label className="flex items-center justify-between gap-2 text-xs text-muted">
+                <span>只读继承主线最近轮数（不污染主线缓存）</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={12}
+                  value={inheritTurns}
+                  onChange={(e) => setInheritTurns(Math.max(0, Math.min(12, Number(e.target.value) || 0)))}
+                  className="w-16 rounded-lg border border-line bg-fg/[0.02] px-2 py-1 text-center text-xs text-fg"
+                />
+              </label>
+            )}
             <textarea
               value={rolePrompt}
               onChange={(e) => setRolePrompt(e.target.value)}
-              placeholder="临时角色（可选，仅本任务生效，如：你是地下城主持人）"
+              placeholder="临时角色（可选，仅本窗口生效，如：你是战斗裁判 / 地下城主持人）"
               aria-label="临时角色"
               rows={2}
               className="w-full resize-none rounded-lg border border-line bg-fg/[0.02] px-3 py-2 text-sm text-fg outline-none focus:border-accent"
@@ -751,7 +827,7 @@ const SceneBar = memo(function SceneBar({
             <textarea
               value={constraints}
               onChange={(e) => setConstraints(e.target.value)}
-              placeholder="任务约束（可选，仅本任务生效，如：只用代号青灯）"
+              placeholder="临时约束（可选，仅本窗口生效）"
               aria-label="任务约束"
               rows={2}
               className="w-full resize-none rounded-lg border border-line bg-fg/[0.02] px-3 py-2 text-sm text-fg outline-none focus:border-accent"
@@ -762,7 +838,7 @@ const SceneBar = memo(function SceneBar({
               </button>
               <button type="submit" disabled={busy} className={`${miniBtn} border-accent bg-accent text-accent-fg hover:border-accent-hover hover:bg-accent-hover`}>
                 <AppIcon name="check" className="h-3.5 w-3.5" />
-                开始
+                {formMode === 'fork' ? '分叉进入' : '开始'}
               </button>
             </div>
           </div>
@@ -833,7 +909,6 @@ export default function Home({ connErr }: Props) {
      它跨页面挂载存活，所以离开会话/切到别的页再回来，仍能续看推理进度、续点「停止」 */
   const live = useLiveChat(sessionId)
   const busy = live?.running === true
-  const { byReply: approvalsByReply, decide: decideTodoApproval, refresh: refreshTodoApprovals } = useChatTodoApprovals(sessionId)
 
   /** 消息列表的展示副本：历史 + 本次生成的提问、补充消息和流式回答。
    *  生成落定后由下面的效应并回 msgs 并清掉快照，此后以 msgs 为准 */
@@ -874,13 +949,6 @@ export default function Home({ connErr }: Props) {
   const [projectSaving, setProjectSaving] = useState(false)
   const activeSessionRef = useRef(sessionId)
   useEffect(() => { activeSessionRef.current = sessionId }, [sessionId])
-  const onApprovalDecision = useCallback(async (operationId: number, decision: ChatTodoDecision) => {
-    await decideTodoApproval(operationId, decision)
-    if (sessionId === null) return
-    void sessionTodos(sessionId).then(rows => {
-      if (activeSessionRef.current === sessionId) setTodos(rows)
-    }).catch(() => { /* 会话事件或下一轮结束时再刷新。 */ })
-  }, [decideTodoApproval, sessionId])
   /** 输入框左侧「…」菜单：向上弹出，切换模型 / 提示词 / CoT 显示 */
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -1187,13 +1255,34 @@ export default function Home({ connErr }: Props) {
     if (sessionId === null) return
     sceneAction(() => startScene(sessionId, name || null, rolePrompt || null, constraints || null))
   }, [sessionId, sceneAction])
+  const onForkScene = useCallback((name: string, rolePrompt: string, constraints: string, inheritTurns: number) => {
+    if (sessionId === null) return
+    sceneAction(() => forkScene(sessionId, name || null, rolePrompt || null, constraints || null, inheritTurns))
+  }, [sessionId, sceneAction])
   const onEndScene = useCallback((sceneId: number) => {
     if (sessionId === null) return
     sceneAction(() => endScene(sessionId, sceneId))
   }, [sessionId, sceneAction])
+  const onSettleScene = useCallback((sceneId: number, mode: 'merge_summary' | 'discard') => {
+    if (sessionId === null) return
+    sceneAction(async () => {
+      const res = await settleScene(sessionId, sceneId, mode)
+      if (mode === 'merge_summary') {
+        setToast(res.mergedMessageId ? '已将副本结论结算回主线' : '副本已结束并回到主线')
+      } else {
+        setToast('已丢弃副本并无损回到主线')
+      }
+      const rows = await sessionMessages(sessionId)
+      setMsgs(toChatMsgs(rows))
+    })
+  }, [sessionId, sceneAction])
   const onResumeScene = useCallback((sceneId: number) => {
     if (sessionId === null) return
     sceneAction(() => resumeScene(sessionId, sceneId))
+  }, [sessionId, sceneAction])
+  const onToggleSceneBranching = useCallback((enabled: boolean | null) => {
+    if (sessionId === null) return
+    sceneAction(() => setSceneBranching(sessionId, enabled))
   }, [sessionId, sceneAction])
 
   /* 对话页滚轮只作用于消息列表：内容不足一屏或已到边界时不再外溢回搜索页 */
@@ -1383,7 +1472,6 @@ export default function Home({ connErr }: Props) {
         showCot: cfg.showCot ?? null,
         showRounds: cfg.showRounds ?? null,
       })
-      if (cfg.agentId != null) refreshTodoApprovals(sid)
     } catch (e) {
       const msg = errorText(e)
       if (msg !== null) setToast(`会话设置保存失败：${msg}`)
@@ -1578,7 +1666,6 @@ export default function Home({ connErr }: Props) {
       ? await organizeSessionProject(sessionId, choice)
       : await createProject({ name: choice.name, kind: choice.kind, note: choice.note })
     setProjectId(p.id)
-    if (sessionId) refreshTodoApprovals(sessionId)
     setProjects(await listProjects().then(list => list.filter(item => item.status === 'active')))
     await refreshSessions()
     setToast(`已绑定项目「${p.name}」，可在新会话中继续`)
@@ -1590,7 +1677,6 @@ export default function Home({ connErr }: Props) {
     try {
       if (sessionId) {
         await bindSessionProject(sessionId, next || null)
-        refreshTodoApprovals(sessionId)
       }
       setProjectId(next)
       await refreshSessions()
@@ -1672,7 +1758,6 @@ export default function Home({ connErr }: Props) {
       try {
         /* 有落库 id 用 id 定位；发送失败没拿到 id 时后端按 keep（保留前 index 条）兜底 */
         await rewindSession(sessionId, { messageId: target.id ?? null, keep: index })
-        refreshTodoApprovals(sessionId)
       } catch (e) {
         const msg = errorText(e)
         if (msg !== null) setToast(`回退失败：${msg}`)
@@ -1978,8 +2063,8 @@ export default function Home({ connErr }: Props) {
                     那边就是一张空桌——发出第一句时后端按全体名册开一桌） */}
                 <button
                   type="button"
-                  onClick={() => window.location.assign('#/collaboration')}
-                  title="打开最近一次群聊"
+                  onClick={() => window.location.assign('#/groups')}
+                  title="打开多智能体群聊"
                   className="ba-home-slider-btn flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-1.5 text-base font-medium text-muted transition hover:text-fg"
                 >
                   <AppIcon name="table" className="h-3.5 w-3.5" />
@@ -2052,9 +2137,6 @@ export default function Home({ connErr }: Props) {
                     speechEnabled={speechEnabled}
                     canAnswer={!busy && !live?.error && i === lastConversationIndex}
                     onAnswer={send}
-                    approvals={m.id == null ? undefined : approvalsByReply.get(m.id)}
-                    approvalBusy={busy || projectSaving}
-                    onApprovalDecision={onApprovalDecision}
                   />
                 ),
               )}
@@ -2071,8 +2153,11 @@ export default function Home({ connErr }: Props) {
                 state={sceneState}
                 busy={busy || sceneBusy}
                 onStart={onStartScene}
+                onFork={onForkScene}
                 onEnd={onEndScene}
+                onSettle={onSettleScene}
                 onResume={onResumeScene}
+                onToggleBranching={onToggleSceneBranching}
               />
             )}
             <div className="flex items-center gap-2">

@@ -31,7 +31,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 public record ContextRequest(String model, String systemBase, String sessionId,
                              String agentId, String projectId, Long taskId,
                              boolean contextTrace, String userQuery, int historyTokenBudget,
-                             ArrayNode toolSchemas, Surface surface, MemoryIdentity identity) {
+                             ArrayNode toolSchemas, Surface surface, MemoryIdentity identity,
+                             boolean memoryOff, boolean preview) {
 
     /**
      * 一次组装属于哪条流。三条流（前台会话 / 子代理 / 心跳后台）各有自己的上下文源；
@@ -46,6 +47,23 @@ public record ContextRequest(String model, String systemBase, String sessionId,
         HEARTBEAT
     }
 
+    public ContextRequest(String model, String systemBase, String sessionId,
+                          String agentId, String projectId, Long taskId,
+                          boolean contextTrace, String userQuery, int historyTokenBudget,
+                          ArrayNode toolSchemas, Surface surface, MemoryIdentity identity,
+                          boolean memoryOff) {
+        this(model, systemBase, sessionId, agentId, projectId, taskId, contextTrace, userQuery,
+                historyTokenBudget, toolSchemas, surface, identity, memoryOff, false);
+    }
+
+    public ContextRequest(String model, String systemBase, String sessionId,
+                          String agentId, String projectId, Long taskId,
+                          boolean contextTrace, String userQuery, int historyTokenBudget,
+                          ArrayNode toolSchemas, Surface surface, MemoryIdentity identity) {
+        this(model, systemBase, sessionId, agentId, projectId, taskId, contextTrace, userQuery,
+                historyTokenBudget, toolSchemas, surface, identity, false, false);
+    }
+
     /**
      * 便捷构造（STEP 2 抽取阶段的历史签名，无作用域）：不写 agent/project/task 时用——
      * 语义与加作用域之前逐字一致（记忆注入退化为「只读用户画像」）。
@@ -54,7 +72,7 @@ public record ContextRequest(String model, String systemBase, String sessionId,
                           boolean contextTrace, String userQuery, int historyTokenBudget,
                           ArrayNode toolSchemas) {
         this(model, systemBase, sessionId, null, null, null, contextTrace, userQuery,
-                historyTokenBudget, toolSchemas, Surface.CHAT, null);
+                historyTokenBudget, toolSchemas, Surface.CHAT, null, false, false);
     }
 
     /** 便捷构造：带 surface、无作用域（子代理 / 心跳面的历史调用点） */
@@ -62,7 +80,7 @@ public record ContextRequest(String model, String systemBase, String sessionId,
                           boolean contextTrace, String userQuery, int historyTokenBudget,
                           ArrayNode toolSchemas, Surface surface) {
         this(model, systemBase, sessionId, null, null, null, contextTrace, userQuery,
-                historyTokenBudget, toolSchemas, surface, null);
+                historyTokenBudget, toolSchemas, surface, null, false, false);
     }
 
     /** 读侧身份：缺省 null → 视为现实身份 {@link MemoryIdentity#REAL}（保守：不因缺省就把内容当虚构） */

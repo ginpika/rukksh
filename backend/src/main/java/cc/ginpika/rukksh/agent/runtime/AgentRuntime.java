@@ -41,11 +41,23 @@ import org.springframework.stereotype.Component;
 @Component
 public class AgentRuntime {
 
+    private static final int DEFAULT_MAX_RETRIES = 2;
+    private static final int DEFAULT_MAX_OUTPUT_CONTINUATIONS = 2;
+    private static final int TRACE_BODY_CAP_CHARS = 65_536;
+
     private final OpenAiChatClient client;
+    private final ModelLoop modelLoop;
     private cc.ginpika.rukksh.ai.memory.MemoryLiveContext liveMemory;
+    private cc.ginpika.rukksh.config.ContextProps contextProps;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AgentRuntime(OpenAiChatClient client, ModelLoop modelLoop) {
+        this.client = client;
+        this.modelLoop = modelLoop == null ? new ModelLoop(client) : modelLoop;
+    }
 
     public AgentRuntime(OpenAiChatClient client) {
-        this.client = client;
+        this(client, new ModelLoop(client));
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -53,29 +65,29 @@ public class AgentRuntime {
         this.liveMemory = liveMemory;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setContextProps(cc.ginpika.rukksh.config.ContextProps contextProps) {
+        this.contextProps = contextProps;
+    }
+
     // ---------- 契约 ----------
 
-    /**
-     * 一次执行的全部输入。
-     *
-     * @param target    本次发往的模型
-     * @param source    计量留痕的来源（{@link cc.ginpika.rukksh.stats.TokenUsageService} 的 source）
-     * @param body      请求体：已含 model 与 messages（内核就地往 messages 追加工具往返）；
-     * @param dispatch  一次工具调用该由谁办
-     * @param listener  过程回调；不需要过程通知的流传 null
-     * @param runState  累计态（思考链 / 分段 / 工具往返 / 原始返回）的落点，由调用方持有
-     * @param steering  可选的运行中输入与模型请求生命周期
-     */
     public record Spec(ModelTarget target, String source, ObjectNode body, ToolDispatch dispatch,
                        Listener listener, RunState runState, ModelLoop.Steering steering,
-                       ModelLoop.RequestPreparation preparation) {
+                       ModelLoop.RequestPreparation preparation, OpenAiChatClient.CallControl control,
+                       int maxRounds) {
         public Spec(ModelTarget target, String source, ObjectNode body, ToolDispatch dispatch,
                     Listener listener, RunState runState) {
-            this(target, source, body, dispatch, listener, runState, null, null);
+            this(target, source, body, dispatch, listener, runState, null, null, null, 0);
         }
         public Spec(ModelTarget target, String source, ObjectNode body, ToolDispatch dispatch,
                     Listener listener, RunState runState, ModelLoop.Steering steering) {
-            this(target, source, body, dispatch, listener, runState, steering, null);
+            this(target, source, body, dispatch, listener, runState, steering, null, null, 0);
+        }
+        public Spec(ModelTarget target, String source, ObjectNode body, ToolDispatch dispatch,
+                    Listener listener, RunState runState, ModelLoop.Steering steering,
+                    ModelLoop.RequestPreparation preparation) {
+            this(target, source, body, dispatch, listener, runState, steering, preparation, null, 0);
         }
     }
 
@@ -121,6 +133,10 @@ public class AgentRuntime {
 
         /** 本轮没给正文、回退用思考内容作答；调用方可留痕 */
         default void fallbackToReasoning(int round, int chars, String rawResponse) {
+        }
+
+        /** 本轮模型请求触发可重试失败并准备重试；流式调用方应清空本轮已输出的半截内容，防止正文拼接污染 */
+        default void retrying(int round, int retry, int max, long delayMs, RuntimeException error) {
         }
     }
 
@@ -185,7 +201,13 @@ public class AgentRuntime {
     public String replyWhileWorking(ModelTarget target, ObjectNode body, String source,
                                     OpenAiChatClient.CallControl control, MemorySnapshot snapshot,
                                     ModelLoop.RequestPreparation preparation) {
-        body.remove(List.of("tools", "tool_choice", "parallel_tool_calls"));
+        // 保留已有 tools 前缀并通过 tool_choice="none" 禁调工具，避免含历史 tool_use 时触发 Anthropic 400 并保护缓存
+        body.remove("parallel_tool_calls");
+        if (body.path("tools").isArray() && !body.path("tools").isEmpty()) {
+            body.put("tool_choice", "none");
+        } else {
+            body.remove("tool_choice");
+        }
         if (control.cancelled()) { return ""; }
         if (liveMemory != null && snapshot != null) {
             var previous = MemoryLiveContext.current();
@@ -206,23 +228,30 @@ public class AgentRuntime {
     /** 跑一次：多轮模型往返与工具批，直到拿到最终回答、用户停止或上游失败 */
     public Result run(Spec spec) {
         var previous = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.begin((ArrayNode) spec.body().get("messages"));
-        boolean ownsStage = !cc.ginpika.rukksh.ai.memory.MemoryStage.active();
-        if (ownsStage) { cc.ginpika.rukksh.ai.memory.MemoryStage.begin(); }
         try {
-            Result result = runScoped(spec);
-            if (ownsStage) { cc.ginpika.rukksh.ai.memory.MemoryStage.commit(); }
-            return result;
-        } catch (RuntimeException error) {
-            cc.ginpika.rukksh.ai.memory.MemoryStage.clear();
-            throw error;
+            return runScoped(spec);
+        } finally {
+            cc.ginpika.rukksh.ai.memory.MemoryLiveContext.restore(previous);
         }
-        finally { cc.ginpika.rukksh.ai.memory.MemoryLiveContext.restore(previous); }
     }
 
     private Result runScoped(Spec spec) {
+        int resolvedMaxRounds = spec.maxRounds() > 0 ? spec.maxRounds()
+                : (contextProps != null ? Math.max(0, contextProps.getMaxToolRounds()) : 0);
+        int resolvedRetries = contextProps != null ? Math.max(0, contextProps.getMaxModelRetries()) : DEFAULT_MAX_RETRIES;
         var hooks = new ModelLoop.Hooks() {
+            @Override public int maxRounds() { return resolvedMaxRounds; }
+            @Override public int maxRequestRetries() { return resolvedRetries; }
+            @Override public int maxOutputContinuations() { return DEFAULT_MAX_OUTPUT_CONTINUATIONS; }
+            @Override public int maxToolOutputChars() { return spec.preparation() == null ? 32_000 : 128_000; }
+            @Override public void retrying(int round, int retry, int maximum, long delayMillis, RuntimeException error) {
+                if (spec.listener() != null) {
+                    spec.listener().retrying(round, retry, maximum, delayMillis, error);
+                }
+            }
             @Override public void beforeRound(int round, ObjectNode body) {
-                if (liveMemory != null) { liveMemory.refresh((ArrayNode) body.get("messages")); }
+                // Round 0 刚建完快照，绝不在 Round 0 原地改写；仅在后续工具轮复核撤回/变更。
+                if (round > 0 && liveMemory != null) { liveMemory.refresh((ArrayNode) body.get("messages")); }
                 if (spec.listener() != null) { spec.listener().round(round); }
             }
             @Override public OpenAiChatClient.DeltaListener deltas(int round) {
@@ -230,14 +259,14 @@ public class AgentRuntime {
             }
             @Override public void response(int round, ObjectNode body, OpenAiChatClient.RawResult raw, boolean tools) {
                 spec.runState().lastRawResponse = raw.rawResponse();
-                spec.runState().llmCalls.add(new ChatDtos.LlmCall(round, body.toString(), raw.rawResponse(), tools));
+                spec.runState().llmCalls.add(new ChatDtos.LlmCall(round, boundTraceBody(body), raw.rawResponse(), tools));
             }
             @Override public void rejected(int round, ObjectNode body, RuntimeException error, boolean tools) {
                 interrupted(round, body, tools);
                 if (spec.listener() != null) { spec.listener().rejected(round, body, error); }
             }
             @Override public void interrupted(int round, ObjectNode body, boolean tools) {
-                spec.runState().llmCalls.add(new ChatDtos.LlmCall(round, body.toString(), null, tools));
+                spec.runState().llmCalls.add(new ChatDtos.LlmCall(round, boundTraceBody(body), null, tools));
             }
             @Override public void reasoning(int round, String text) {
                 var state = spec.runState();
@@ -263,16 +292,24 @@ public class AgentRuntime {
                 if (spec.listener() != null) { spec.listener().fallbackToReasoning(round, text.length(), raw); }
             }
         };
-        var result = new ModelLoop(client).run(
+        var result = modelLoop.run(
                 new ModelLoop.Spec(spec.target(), spec.source(), spec.body(),
                         true,
                         calls -> ToolBatch.run(calls, spec.dispatch()::parallelizable, call -> {
-                            if (liveMemory != null) { liveMemory.refresh((ArrayNode) spec.body().get("messages")); }
                             if (spec.steering() != null && spec.steering().hasPending()) {
                                 return "收到用户的新消息，本次工具调用尚未执行。请先处理新消息，再判断是否仍需调用。";
                             }
                             return spec.dispatch().run(call);
-                        }), hooks, null, spec.steering(), spec.preparation()));
+                        }), hooks, spec.control(), spec.steering(), spec.preparation()));
         return new Result(result.content(), result.rawResponse(), End.valueOf(result.end().name()), result.round());
+    }
+
+    /** 防止 20 轮工具调用在 RunState.llmCalls 与 chat_message.context 中产生 O(N²) 内存与 SQLite 膨胀。 */
+    private static String boundTraceBody(ObjectNode body) {
+        String raw = body.toString();
+        if (raw.length() <= TRACE_BODY_CAP_CHARS) {
+            return raw;
+        }
+        return raw.substring(0, TRACE_BODY_CAP_CHARS) + "…[truncated " + (raw.length() - TRACE_BODY_CAP_CHARS) + " chars]";
     }
 }
