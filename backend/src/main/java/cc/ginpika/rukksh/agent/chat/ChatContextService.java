@@ -19,7 +19,6 @@ import cc.ginpika.rukksh.agent.chat.turn.ChatHistoryProvider;
 import cc.ginpika.rukksh.agent.chat.turn.Turn;
 import cc.ginpika.rukksh.agent.chat.turn.TurnStore;
 import cc.ginpika.rukksh.config.ContextProps;
-import cc.ginpika.rukksh.config.ModelApiFormat;
 import cc.ginpika.rukksh.config.ModelTarget;
 import cc.ginpika.rukksh.config.SettingsService;
 import cc.ginpika.rukksh.project.ProjectStore;
@@ -34,7 +33,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -271,7 +269,7 @@ public class ChatContextService {
         ContextRequest request = contextRequest(row, target, promptId, contextWindow,
                 userQuery == null ? "" : userQuery, preview);
         List<ContextFragment> extras = sceneExtras(scene);
-        ContextPlan.Window bounds = workingWindow(contextWindow, sceneId, row.id());
+        ContextPlan.Window bounds = workingWindow(contextWindow, sceneId, row.id()).forTarget(target);
         if (log.isInfoEnabled()) {
             log.info("[ctx] assemble session={} turn={} scene={}({}) rev={} visible={} windowTurns={} "
                             + "windowCap={} compacted={}",
@@ -280,10 +278,7 @@ public class ChatContextService {
                     bounds.scopeRevision(), visible.size(), bounds.maxTurns(), bounds.tokenCap(),
                     stage != null);
         }
-        int anthropicOutput = target.apiFormat() == ModelApiFormat.ANTHROPIC_MESSAGES
-                ? Objects.requireNonNullElse(target.maxOutputTokens(), ModelTarget.DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS)
-                : 0;
-        int outputReserve = Math.max(contextProps.getReserveOutputTokens(), anthropicOutput);
+        int outputReserve = contextProps.outputReserve(target);
         // 始终在目标 AgentScope 下装配，确保 TodoProvider 等按正确 Agent 作用域召回。
         return AgentScope.run(agentId, () -> context.plan(request, contextWindow,
                 outputReserve, currentUserId, visible, stage, extras, bounds));
@@ -364,9 +359,10 @@ public class ChatContextService {
         String systemBase = systemFor(row, promptId);
         String user = UserScope.get();
         boolean hasUser = user != null && !user.isBlank();
+        boolean temporary = sessions.memoryOff(row.id());
         boolean allowSceneTool = isSceneForkEnabled(row);
         java.util.function.Predicate<cc.ginpika.rukksh.ai.core.tool.AiTool> allow = tool ->
-                (hasUser || tool.domain() != ToolDomain.WORK)
+                (!temporary || !ChatToolPolicy.requiresMemory(tool)) && (hasUser || tool.domain() != ToolDomain.WORK)
                         && (allowSceneTool || !cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool.NAME.equals(tool.name()));
         ArrayNode toolSchemas;
         if (contextProps.isDeferredTools()) {
@@ -386,7 +382,7 @@ public class ChatContextService {
             }
         } else {
             toolSchemas = tools.toolsOf(ToolSurface.CHAT);
-            if (toolSchemas != null && (!hasUser || !allowSceneTool)) {
+            if (toolSchemas != null && (temporary || !hasUser || !allowSceneTool)) {
                 toolSchemas = toolSchemas.deepCopy();
                 for (int i = toolSchemas.size() - 1; i >= 0; i--) {
                     String name = toolSchemas.get(i).path("function").path("name").asText();
@@ -394,7 +390,7 @@ public class ChatContextService {
                         toolSchemas.remove(i);
                         continue;
                     }
-                    if (!hasUser && tools.find(name).filter(tool -> tool.domain() == ToolDomain.WORK).isPresent()) {
+                    if (tools.find(name).filter(allow.negate()).isPresent()) {
                         toolSchemas.remove(i);
                     }
                 }
@@ -410,8 +406,8 @@ public class ChatContextService {
         return new ContextRequest(target.model(), systemBase, row.id(),
                 row.agentId(), row.projectId(), null,
                 row.contextTrace(), userQuery,
-                historyBudget(contextWindow, systemBase, toolSchemas), toolSchemas,
-                ContextRequest.Surface.CHAT, MemoryIdentity.ofNarrative(narrative), sessions.memoryOff(row.id()), preview);
+                historyBudget(contextWindow, target, systemBase, toolSchemas), toolSchemas,
+                ContextRequest.Surface.CHAT, MemoryIdentity.ofNarrative(narrative), temporary, preview);
     }
 
     private String systemFor(HubRow row, String promptId) {
@@ -421,8 +417,8 @@ public class ChatContextService {
                 : peerPrompts.system(agentId);
     }
 
-    private int historyBudget(int contextWindow, String systemBase, ArrayNode toolSchemas) {
-        long used = contextProps.getReserveOutputTokens() + SAFETY_TOKENS
+    private int historyBudget(int contextWindow, ModelTarget target, String systemBase, ArrayNode toolSchemas) {
+        long used = contextProps.outputReserve(target) + SAFETY_TOKENS
                 + TokenUsageService.estimateTokens(systemBase)
                 + TokenUsageService.estimateTokens(toolSchemas == null ? "" : toolSchemas.toString());
         return (int) Math.max(0, contextWindow - used);

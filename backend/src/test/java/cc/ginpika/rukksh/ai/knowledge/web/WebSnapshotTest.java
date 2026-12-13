@@ -110,8 +110,11 @@ class WebSnapshotTest {
         assertTrue(WebUrlPolicy.publicAddress(InetAddress.getByName("8.8.8.8")));
         assertTrue(WebUrlPolicy.publicAddress(InetAddress.getByName("2606:4700:4700::1111")));
         assertFalse(WebUrlPolicy.publicAddress(InetAddress.getByName("198.51.100.1")));
-        org.springframework.test.util.ReflectionTestUtils.setField(policy,"allowFakeIp",true);
+        // Raw IP literals in Fake-IP ranges and local/internal domains remain strictly rejected.
         assertThrows(IllegalArgumentException.class,()->policy.validate("http://198.18.0.1"));
+        assertThrows(IllegalArgumentException.class,()->policy.validate("http://[fc00::1]/"));
+        assertThrows(IllegalArgumentException.class,()->policy.validate("http://localhost:8080/"));
+        assertThrows(IllegalArgumentException.class,()->policy.validate("http://metadata.google.internal/"));
     }
 
     @Test void tabControlsAreGeneratedAfterSanitizationAndAllVersionsRemainEvidence() {

@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.agent.context;
 
+import cc.ginpika.rukksh.config.ModelTarget;
+import cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator;
 import cc.ginpika.rukksh.shared.error.DomainException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -123,6 +125,90 @@ class ContextPlanTest {
                 .anyMatch(entry -> entry.reasons().contains("working_window")));
         assertTrue(fitted.body().path("messages").toString().contains("current"));
         assertTrue(fitted.body().path("messages").toString().contains("【历史证据索引】"));
+    }
+
+    @Test
+    void defaultWindowCanArchiveToolsWithoutDroppingCurrentEvidence() {
+        var call = JSON.createObjectNode().put("role", "assistant");
+        call.putArray("tool_calls").addObject().put("id", "old").putObject("function")
+                .put("name", "inspect").put("arguments", "{}");
+        var result = JSON.createObjectNode().put("role", "tool").put("tool_call_id", "old")
+                .put("content", "过期输出".repeat(1500));
+        var history = new ContextFragment(Layer.WORK, "history/USER_INPUT", Trust.TRANSCRIPT,
+                List.of(new Ref("user", "message:1"), new Ref("tool", "message:2:tool:0")),
+                List.of(JSON.createObjectNode().put("role", "user").put("content", "上轮任务"), call, result));
+        var plan = plan(3400, history, ContextFragment.reminder(Layer.EVIDENCE, "memory", Trust.DATA, "当前依据"),
+                turn(Layer.TASK, 3, "继续"));
+        String canonical = plan.body().toString();
+        var fitted = plan.fit(plan.body());
+        String wire = fitted.body().toString();
+        assertTrue(wire.contains("当前依据") && wire.contains("message:2:tool:0"));
+        assertFalse(wire.contains("tool_calls") || wire.contains("tool_call_id"));
+        assertEquals(canonical, plan.body().toString());
+        assertEquals(fitted.body(), plan.fit(plan.body()).body());
+    }
+
+    @Test
+    void windowLimitsAreIndependentAndExcludeCurrentInput() {
+        var turns = List.of(turn(Layer.WORK, 1, "旧".repeat(1000)), turn(Layer.WORK, 2, "上轮"),
+                turn(Layer.TASK, 3, "本轮".repeat(300)));
+        for (var bounds : List.of(new ContextPlan.Window(1, 0, 0, 0), new ContextPlan.Window(0, 100, 0, 0))) {
+            var plan = new ContextPlan(JSON.createObjectNode(), turns, SCOPE, bounds, 8192, RESERVE, null);
+            String wire = plan.fit(plan.body()).body().toString();
+            assertTrue(wire.contains("本轮") && wire.contains("上轮"));
+            assertFalse(wire.contains("旧旧"));
+        }
+    }
+
+    @Test
+    void oldHistoryGivesWayToFreshEvidenceAndPrivateMetadataIsFree() {
+        var evidence = ContextFragment.reminder(Layer.EVIDENCE, "memory", Trust.DATA, "刚核实的项目决定");
+        ((ObjectNode) evidence.messages().getFirst()).put("_rukksh_memory", "私有快照".repeat(1000));
+        var plan = plan(3100, turn(Layer.WORK, 1, "旧背景".repeat(500)), turn(Layer.WORK, 2, "最近追问"),
+                evidence, turn(Layer.TASK, 3, "怎么做？"));
+        String wire = plan.fit(plan.body()).body().toString();
+        assertTrue(wire.contains("刚核实的项目决定") && wire.contains("最近追问"));
+        assertFalse(wire.contains("旧背景") || wire.contains("私有快照"));
+    }
+
+    @Test
+    void calibrationIsScopedToProviderAndCannotShrinkStructuralEstimates() {
+        var target = new ModelTarget("https://fixture.invalid", "test", "model");
+        var bounds = new ContextPlan.Window(0, 0, 0, 0);
+        var inputs = List.of(turn(Layer.WORK, 1, "旧".repeat(800)), turn(Layer.TASK, 2, "新".repeat(800)));
+        try {
+            CalibratedTokenEstimator.observe(target.baseUrl(), target.model(), 100, 150);
+            var calibrated = new ContextPlan(JSON.createObjectNode(), inputs, SCOPE, bounds.forTarget(target),
+                    4100, RESERVE, null);
+            var other = new ModelTarget("https://other.invalid", "test", "model");
+            CalibratedTokenEstimator.observe(other.baseUrl(), other.model(), 100, 65);
+            var regular = new ContextPlan(JSON.createObjectNode(), inputs, SCOPE, bounds.forTarget(other),
+                    4100, RESERVE, null);
+            var projected = calibrated.fit(calibrated.body());
+            assertFalse(projected.body().toString().contains("旧旧"));
+            assertTrue(projected.body().toString().contains("新新"));
+            assertTrue(projected.selection().estimatedInputTokens() >= 1200);
+            var full = regular.fit(regular.body());
+            assertTrue(full.body().toString().contains("旧旧"));
+            assertEquals(ContextPlan.estimateRequest(full.body()), full.selection().estimatedInputTokens());
+        } finally {
+            CalibratedTokenEstimator.resetForTest();
+        }
+    }
+
+    @Test
+    void requiredPicturesSurviveMediaTrimmingAndBase64IsNotCountedAsText() {
+        var input = JSON.createObjectNode().put("role", "user");
+        var parts = input.putArray("content");
+        for (int i = 0; i < 3; i++) {
+            parts.addObject().put("type", "image_url").putObject("image_url").put("url", "data:image/png;base64," + i);
+        }
+        var plan = plan(20_000, new ContextFragment(Layer.TASK, "history/USER_INPUT", Trust.TRANSCRIPT,
+                List.of(new Ref("user", "message:1")), List.of(input)));
+        assertEquals(parts, plan.fit(plan.body()).body().at("/messages/0/content"));
+        var image = JSON.createObjectNode().put("type", "image");
+        image.putObject("source").put("type", "base64").put("data", "a".repeat(50000));
+        assertEquals(4096, ToolOutput.estimateTokens(image));
     }
 
     private static int requiredWindow(ContextFragment... fragments) {

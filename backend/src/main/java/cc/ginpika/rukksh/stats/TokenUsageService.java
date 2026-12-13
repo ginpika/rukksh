@@ -83,6 +83,11 @@ public class TokenUsageService {
 
     private static final Logger log = LoggerFactory.getLogger(TokenUsageService.class);
     private static final BigDecimal MILLION = new BigDecimal("1000000");
+    private static final ThreadLocal<String> BEAT = new ThreadLocal<>();
+    public static void startBeat(String id) { BEAT.set(id); }
+    public static void endBeat() { BEAT.remove(); }
+
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate ledger;
     private final TokenUsageStore store;
     private final Clock clock;
     private final AtomicLong recordingFailures = new AtomicLong();
@@ -102,6 +107,22 @@ public class TokenUsageService {
             store.insert(source, provider, model == null ? "" : model, usage.promptTokens(),
                     usage.completionTokens(), usage.totalTokens(), usage.estimated(), usage.quality(),
                     status, usage.cachedTokens(), usage.reasoningTokens(), usage.cacheCreationTokens());
+            String beat = BEAT.get();
+            var scope = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
+            if (beat == null && ledger != null && scope != null && scope.taskId() != null
+                    && scope.surface() != cc.ginpika.rukksh.ai.core.MemorySurface.CHAT) {
+                beat = ledger.query("SELECT b.run_id FROM task t JOIN autonomous_beat b ON b.run_id=t.run_id WHERE t.id=?",
+                        (rs,n)->rs.getString(1),scope.taskId()).stream().findFirst().orElse(null);
+            }
+            if (beat != null && ledger != null) {
+                var price = store.prices().stream().filter(p -> p.provider().equals(provider)
+                        && p.model().equals(model) && p.effectiveFrom() <= clock.millis()).findFirst().orElse(null);
+                var amount = price == null || !"CNY".equals(price.currency()) ? null :
+                        cost(price,usage.quality(),status,usage.promptTokens(),usage.completionTokens(),
+                                usage.totalTokens(),usage.cachedTokens(),usage.cacheCreationTokens());
+                ledger.update("UPDATE autonomous_beat SET tokens=tokens+?,cost=cost+?,unpriced=unpriced+? WHERE run_id=?",
+                        usage.totalTokens(),amount==null?0:amount.doubleValue(),amount==null?1:0,beat);
+            }
         } catch (Exception e) {
             recordingFailures.incrementAndGet();
             log.warn("token 用量落库失败：source={} model={} error={}",source,model,e.getMessage());

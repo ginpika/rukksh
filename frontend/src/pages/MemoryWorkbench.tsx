@@ -332,7 +332,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
   const onHandoff = async (id: number, state: 'accept' | 'reject' | 'done', ok: string) => {
     setBusy(true)
     try {
-      await moveHandoff(id, state)
+      if (!(await moveHandoff(id, state)).changed) throw new Error('交接状态未变化，请重新读取。')
       onChanged?.()
       notify('success', ok)
       await loadInbox()
@@ -347,9 +347,9 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
   const onApplyPromotion = async (id: number) => {
     setBusy(true)
     try {
-      await applyPromotion(id)
+      if (!(await applyPromotion(id)).changed) throw new Error('记忆层级未变化，请重新读取。')
       onChanged?.()
-      notify('success', '已落地提升')
+      notify('success', '已完成提升')
       await loadPromotions()
     } catch (e) {
       notify('error', errMsg(e))
@@ -526,7 +526,9 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
   const onShare = (it: MemoryItem) => {
     const toKind = window.prompt('共享给谁？（user / project / agent / session）', 'user')
     if (!toKind) return
-    const toRef = toKind === 'user' ? null : window.prompt('接收方 id（projectId / agentId / sessionId）', '')
+    if (!['user', 'project', 'agent', 'session'].includes(toKind)) return notify('error', '请选择有效的共享范围')
+    const toRef = toKind === 'user' ? null : window.prompt('接收方 id（projectId / agentId / sessionId）', '')?.trim()
+    if (toKind !== 'user' && !toRef) return
     void run(() => shareMemoryItem(it.id, { toKind, toRef }), '已发布共享')
   }
 
@@ -1325,7 +1327,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                   disabled={busy}
                   onClick={() => void onApplyPromotion(p.id)}
                 >
-                  落地
+                  确认提升
                 </button>
               </div>
             ))}

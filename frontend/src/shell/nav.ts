@@ -30,7 +30,6 @@ export type IconName =
   | 'table'
   | 'code'
   | 'todo'
-  | 'economy'
 
 /** 知识起始页的功能入口；保留原有路由与页面。 */
 export const KNOWLEDGE_NAV: (NavItem & { description: string })[] = [
@@ -44,9 +43,7 @@ export const KNOWLEDGE_NAV: (NavItem & { description: string })[] = [
 export const NAV: NavItem[] = [
   { path: '/', label: '首页', en: 'HOME', icon: 'home', group: '概览' },
   { path: '/todos', label: '项目与待办', en: 'PROJECTS & TODOS', icon: 'todo', group: '工作' },
-  { path: '/groups', label: '群聊', en: 'GROUP CHAT', icon: 'table', group: '工作' },
   { path: '/coding', label: 'AI IDE', en: 'AI IDE', icon: 'code', group: '工作' },
-  { path: '/economy', label: '经济', en: 'ECONOMY', icon: 'economy', group: '工作' },
   { path: '/knowledge', label: '知识', en: 'KNOWLEDGE', icon: 'graph', group: '内容' },
   { path: '/multi-agent', label: '智能体', en: 'AGENTS', icon: 'agent', group: '智能' },
   { path: '/system', label: '系统', en: 'SYSTEM', icon: 'system', group: '智能' },
@@ -56,17 +53,10 @@ export const NAV: NavItem[] = [
   { path: '/settings', label: '设置', en: 'SETTINGS', icon: 'settings', group: '管理' },
 ]
 
-export const ECONOMY_NAV: (NavItem & { description: string })[] = [
-  { path: '/economy/research', label: '隔夜策略工作台', en: 'OVERNIGHT', icon: 'economy', group: '工作', description: '依次分析周线、日线和分时，提交尾盘买入与次日早盘卖出的评估。' },
-  { path: '/economy/database', label: '观测数据库', en: 'OBSERVATIONS', icon: 'doc', group: '工作', description: '按标的与日期查找观测，回看截图、分步分析与总结，接着完成未结束的观测。' },
-]
-
 /** 侧栏分组顺序（Tailwind Mono 侧边栏档） */
 export const NAV_GROUPS = ['概览', '工作', '内容', '智能', '管理'] as const
 
 function pagePathOf(route: string): string {
-  if(route==='/economy/market'||route==='/economy/stock')return '/economy/research'
-  if (route === '/collaboration' || route === '/roundtable' || route === '/workflow') return '/groups'
   if (route === '/todos/projects' || route === '/todos/tasks') return '/todos'
   if (/^\/snapshots\/[^/]+$/.test(route)) return '/snapshots'
   if (/^\/article\/.+$/.test(route)) return '/articles'
@@ -77,13 +67,12 @@ function pagePathOf(route: string): string {
 /** 页面自身的标题信息与全局导航归属分别解析。 */
 export function pageNavOf(route: string): NavItem | undefined {
   const path = pagePathOf(route)
-  return ECONOMY_NAV.find(item => item.path === path) ?? KNOWLEDGE_NAV.find(item => item.path === path) ?? NAV.find(item => item.path === path)
+  return KNOWLEDGE_NAV.find(item => item.path === path) ?? NAV.find(item => item.path === path)
 }
 
 /** 页面归属哪条全局导航项（含子路由）。 */
 export function activePathOf(route: string): string {
   const path = pagePathOf(route)
-  if (ECONOMY_NAV.some(item => item.path === path)) return '/economy'
   return KNOWLEDGE_NAV.some(item => item.path === path) ? '/knowledge' : path
 }
 
@@ -99,13 +88,12 @@ export function breadcrumbsOf(route: string): BreadcrumbItem[] {
 
   const page = pageNavOf(route)
   if (page) {
-    if (ECONOMY_NAV.some(item => item.path === page.path)) crumbs.push({ path: '/economy', label: '经济' })
     if (KNOWLEDGE_NAV.some(item => item.path === page.path)) {
       const knowledge = NAV.find(item => item.path === '/knowledge')!
       crumbs.push({ path: knowledge.path, label: knowledge.label })
     }
     crumbs.push({ path: page.path, label: page.label })
-    if (route !== page.path && route !== '/collaboration' && route !== '/roundtable' && route !== '/workflow' && route !== '/economy/market' && route !== '/economy/stock') {
+    if (route !== page.path) {
       const label = page.path === '/articles' ? '文档详情'
         : page.path === '/snapshots' ? '快照详情'
         : route === '/todos/projects' ? '项目'

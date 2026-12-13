@@ -19,10 +19,14 @@ public class CodingTools {
     private final CodingWorkspace files;
     private final CodingProcesses processes;
     private final CodingStore store;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.coding.config.CodingProps props;
     public CodingTools(ObjectMapper json,CodingWorkspace files,CodingProcesses processes,CodingStore store){ this.json=json; this.files=files; this.processes=processes; this.store=store; }
     public ArrayNode schemas(Mode mode) {
         ArrayNode tools=json.createArrayNode();
         schema(tools,"list_files","列出代码仓库内目录，最多四层、1000 项。排除依赖、构建产物与敏感文件。",Map.of("directory","string"),List.of());
+        schema(tools,"read_spill","按原文字符位置读取当前任务的超长输出，使用返回的 nextOffset 继续。",
+                Map.of("handle","string","offset","integer"),List.of("handle"));
         schema(tools,"read_file","分段读取 UTF-8 文件，返回内容 SHA-256；每次最多 500 行。补丁必须使用最近读取的 hash。",Map.of("path","string","startLine","integer","lineCount","integer"),List.of("path"));
         schema(tools,"search_text","按字面文本搜索代码，返回文件与行号。glob 是文件模式，最多 100 条。",Map.of("query","string","glob","string"),List.of("query"));
         schema(tools,"git_status","查看当前任务副本相对基准的修改，不访问用户原仓库。",Map.of(),List.of());
@@ -52,7 +56,7 @@ public class CodingTools {
         tools.addObject().put("type","function").putObject("function").put("name",name).put("description",description).set("parameters",params);
     }
     public static final Set<String> READ_ONLY_TOOLS = Set.of(
-            "list_files", "read_file", "search_text", "git_status", "git_diff");
+            "list_files", "read_spill", "read_file", "search_text", "git_status", "git_diff");
 
     public List<String> execute(Run run,Repository repository,List<JsonNode> calls,AtomicBoolean stopped) {
         // 纯只读批次不抢写锁，支持并行读文件/搜代码；混入写或命令执行时串行持锁保证一致性
@@ -74,6 +78,8 @@ public class CodingTools {
                 JsonNode input=json.readTree(args); if(!input.isObject()){ throw new IllegalArgumentException("参数必须是 JSON 对象"); }
                 Object output=switch(name) {
                     case "list_files" -> files.list(run.id(),input.path("directory").asText("."));
+                    case "read_spill" -> readSpill(files.task(run.id()), input.path("handle").asText(),
+                            input.path("offset").asInt(0), outputLimit());
                     case "read_file" -> files.read(run.id(),input.path("path").asText(),input.path("startLine").asInt(1),input.path("lineCount").asInt(200));
                     case "search_text" -> files.search(run.id(),input.path("query").asText(),input.path("glob").asText("**"));
                     case "git_status" -> files.diff(run.id()).changes();
@@ -90,8 +96,9 @@ public class CodingTools {
                     default -> throw new IllegalArgumentException("工具不存在");
                 };
                 String result=encode(output);
-                if(result.length()>40_000){
-                    result = spillLargeOutput(run, call.path("id").asText("op"), name, result);
+                int maxOut = outputLimit();
+                if(result.length()>maxOut){
+                    result = encode(spillLargeOutput(files.task(run.id()), result, maxOut));
                 }
                 store.endOperation(operation,"DONE",result); store.event(run.id(),"tool.finished",Map.of("operationId",operation,"tool",name,"args",args,"attempt",run.attempt(),"status","DONE","result",result)); results.add(result);
             } catch(CancellationException error){ store.endOperation(operation,"UNKNOWN",encode(Map.of("error","取消期间工具副作用需核验"))); throw error; }
@@ -136,27 +143,46 @@ public class CodingTools {
         Map<String,Object> report=Map.of("status",status,"treeHash",tree,"command",command,"process",output);
         store.event(run.id(),"validation.finished",report); return report;
     }
-    /** 将超长工具输出落盘到运行目录下的独立 spill 文件（不污染 git 工作树），仅把头尾预览与总长度回传给模型。 */
-    private String spillLargeOutput(Run run, String callId, String toolName, String raw) {
-        String safeId = (callId == null ? "op" : callId).replaceAll("[^A-Za-z0-9._-]", "_");
-        String pathNote = "";
+    private int outputLimit() {
+        return props != null && props.getMaxOutputChars() > 0 ? props.getMaxOutputChars() : 40_000;
+    }
+
+    static Map<String,Object> spillLargeOutput(java.nio.file.Path task, String raw, int max) {
+        String handle = UUID.randomUUID().toString();
         try {
-            var dir = files.task(run.id()).resolve("spill");
-            java.nio.file.Files.createDirectories(dir);
-            var out = dir.resolve(toolName + "-" + safeId + ".log");
-            java.nio.file.Files.writeString(out, raw, java.nio.charset.StandardCharsets.UTF_8);
-            pathNote = out.toString();
-        } catch (Exception ignored) { /* best-effort spill */ }
-        String head = raw.substring(0, Math.min(3_000, raw.length()));
-        String tail = raw.length() > 6_000 ? raw.substring(raw.length() - 2_000) : "";
-        return encode(Map.of(
-                "status", "SPILLED",
-                "tool", toolName,
-                "totalChars", raw.length(),
-                "spillFile", pathNote,
-                "previewHead", head,
-                "previewTail", tail,
-                "message", "输出过长已溢出保存；请改用更小范围的参数（如 startLine/lineCount 或更精确的 search_text）分段读取。"));
+            var dir = java.nio.file.Files.createDirectories(task.resolve("spill"));
+            if (java.nio.file.Files.isSymbolicLink(dir)) throw new java.io.IOException();
+            java.nio.file.Files.writeString(dir.resolve(handle),raw,java.nio.file.StandardOpenOption.CREATE_NEW);
+        } catch (java.io.IOException inaccessible) {
+            return Map.of("status","TRUNCATED","message","无法保存原文，请缩小查询范围后重试。");
+        }
+        int end = Math.min(Math.min(3000,Math.max(0,(max-200)/6)),raw.length());
+        if (end>0 && Character.isHighSurrogate(raw.charAt(end-1))) end--;
+        return Map.of("status","SPILLED","handle",handle,"totalChars",raw.length(),
+                "previewHead",raw.substring(0,end),"message","使用 read_spill 读取完整结果。");
+    }
+
+    static Map<String,Object> readSpill(java.nio.file.Path task,String handle,int offset,int max) throws java.io.IOException {
+        if (!handle.matches("[0-9a-f-]{36}") || offset < 0) throw new IllegalArgumentException("原文引用或位置无效");
+        var dir = task.resolve("spill");
+        var file = dir.resolve(handle);
+        if (java.nio.file.Files.isSymbolicLink(dir) ||
+                !java.nio.file.Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("本任务没有该原文");
+        }
+        try (var reader = java.nio.file.Files.newBufferedReader(file)) {
+            long position = 0;
+            while (position < offset) {
+                long skipped = reader.skip(offset-position);
+                if (skipped==0) throw new IllegalArgumentException("位置超出原文");
+                position += skipped;
+            }
+            char[] chars = new char[Math.clamp((max-128)/6,2,8000)];
+            int count = Math.max(0,reader.read(chars));
+            if (count>0 && Character.isLowSurrogate(chars[0])) throw new IllegalArgumentException("位置位于字符中间");
+            if (count>0 && Character.isHighSurrogate(chars[count-1])) count--;
+            return Map.of("content",new String(chars,0,count),"nextOffset",offset+count,"done",reader.read()<0);
+        }
     }
 
     private String encode(Object value){ try{return json.writeValueAsString(value);}catch(Exception e){throw new IllegalArgumentException(e);} }

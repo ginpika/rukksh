@@ -57,6 +57,7 @@ export type GroupView = {
   members: GroupMemberBrief[]
   messageCount: number
   compacted: boolean
+  memoryOff?: boolean
   running: boolean
   createdAt: number
   updatedAt: number | null
@@ -95,6 +96,7 @@ export function listGroups(): Promise<GroupView[]> {
 }
 
 export function createGroup(req: {
+  memoryOff?: boolean
   title?: string | null
   memberIds?: string[]
   projectId?: string | null
@@ -127,18 +129,18 @@ export function deleteGroup(id: string): Promise<{ deleted: boolean; id: string 
   return requestJson(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
-export function listGroupMessages(id: string): Promise<GroupMessageView[]> {
-  return requestJson<GroupMessageView[]>(`/api/groups/${encodeURIComponent(id)}/messages`, undefined, 15000)
+export function listGroupMessages(id: string, before?: number): Promise<GroupMessageView[]> {
+  return requestJson<GroupMessageView[]>(`/api/groups/${encodeURIComponent(id)}/messages?limit=61${before ? `&before=${before}` : ''}`, undefined, 15000)
 }
 
 export function getGroupMessageContext(sessionId: string, messageId: number): Promise<{ messageId: number; context: string | null }> {
   return requestJson(`/api/groups/${encodeURIComponent(sessionId)}/messages/${messageId}/context`)
 }
 
-export function rewindGroup(id: string, messageId: number): Promise<{ sessionId: string; removed: number }> {
+export function rewindGroup(id: string, messageId: number, lastMessageId: number): Promise<{ sessionId: string; removed: number }> {
   return requestJson(`/api/groups/${encodeURIComponent(id)}/rewind`, {
     method: 'POST',
-    body: JSON.stringify({ messageId }),
+    body: JSON.stringify({ messageId, lastMessageId }),
   })
 }
 

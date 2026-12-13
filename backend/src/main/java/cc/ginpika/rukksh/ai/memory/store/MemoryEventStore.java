@@ -101,23 +101,9 @@ public class MemoryEventStore {
 
     public List<EventRow> window(MemoryExec exec, Long sinceMs, Long untilMs, String kind, String actor,
                                 Collection<String> excludeActors, int limit) {
-        return queryWindow(exec,sinceMs,untilMs,kind,actor,excludeActors,limit,null);
-    }
-    public List<EventRow> page(MemoryExec exec,Long since,Long until,String kind,String actor,Collection<String> excluded,long after,int limit) {
-        return queryWindow(exec,since,until,kind,actor,excluded,limit,after);
-    }
-    private List<EventRow> queryWindow(MemoryExec exec,Long sinceMs,Long untilMs,String kind,String actor,Collection<String> excludeActors,int limit,Long after) {
         StringBuilder sql = new StringBuilder("SELECT " + COLS + " FROM memory_event WHERE 1=1");
         List<Object> args = new ArrayList<>();
-        if (exec == null || !exec.human()) {
-            MemoryExec e = exec == null ? MemoryExec.none() : exec;
-            // 原始材料仅属于当前任务/会话；无绑定的后台结论属于本 Agent 的同一项目域。
-            sql.append(" AND agent_id IS NOT NULL AND (session_id = ? OR task_id = ? "
-                    + "OR (session_id IS NULL AND task_id IS NULL AND agent_id = ? "
-                    + "AND project_id IS ?))");
-            args.add(e.sessionId()); args.add(e.taskId());
-            args.add(e.agentOrBuiltin()); args.add(e.projectId());
-        }
+        restrictWindow(sql, args, exec);
         if (sinceMs != null) {
             sql.append(" AND created_at >= ?");
             args.add(sinceMs);
@@ -140,8 +126,7 @@ public class MemoryEventStore {
                     .append("))");
             args.addAll(excludeActors);
         }
-        if(after!=null) {sql.append(" AND id>?");args.add(after);}
-        sql.append(after==null?" ORDER BY created_at DESC, id DESC LIMIT ?":" ORDER BY id LIMIT ?");
+        sql.append(" ORDER BY created_at DESC, id DESC LIMIT ?");
         args.add(limit);
         return jdbc.query(sql.toString(), (rs, rowNum) -> map(rs), args.toArray());
     }
@@ -161,5 +146,22 @@ public class MemoryEventStore {
     public int clearAll() {
         jdbc.update("DELETE FROM memory_event_embedding");
         return jdbc.update("DELETE FROM memory_event");
+    }
+
+    /** 图事件与旧表必须使用相同的归属和身份判断，防止合并时放宽限制。 */
+    public static void restrictWindow(StringBuilder sql, List<Object> args, MemoryExec exec) {
+        if (exec == null || !exec.human()) {
+            MemoryExec e = exec == null ? MemoryExec.none() : exec;
+            String execIdentity = e.identityOrInferred().name();
+            // 严格校验归属与虚实身份：仅当前会话/任务（同项目与身份）或本 Agent 同项目无会话后台产出可见
+            sql.append(" AND agent_id IS NOT NULL "
+                    + "AND ((session_id = ? AND project_id IS ? AND COALESCE(identity,'INFERRED') = ?) "
+                    + "OR (task_id = ? AND project_id IS ? AND agent_id = ? AND COALESCE(identity,'INFERRED') = ?) "
+                    + "OR (session_id IS NULL AND task_id IS NULL AND agent_id = ? AND project_id IS ? "
+                    + "AND COALESCE(identity,'INFERRED') = ?))");
+            args.add(e.sessionId()); args.add(e.projectId()); args.add(execIdentity);
+            args.add(e.taskId()); args.add(e.projectId()); args.add(e.agentOrBuiltin()); args.add(execIdentity);
+            args.add(e.agentOrBuiltin()); args.add(e.projectId()); args.add(execIdentity);
+        }
     }
 }

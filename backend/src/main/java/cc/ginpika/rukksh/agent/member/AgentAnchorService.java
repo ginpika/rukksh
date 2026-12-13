@@ -41,6 +41,8 @@ public class AgentAnchorService {
     private final AgentStore store;
     private final GraphStore graph;
     private final ChunkStore chunks;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore evolution;
 
     public AgentAnchorService(AgentStore store, GraphStore graph, ChunkStore chunks) {
         this.store = store;
@@ -101,18 +103,44 @@ public class AgentAnchorService {
      */
     public String text(String peerId) {
         AgentRow peer = require(peerId);
+        StringBuilder sb = new StringBuilder();
         String anchorId = peer.anchorId();
-        if (anchorId == null || anchorId.isBlank()) {
+        boolean hasGraphAnchor = false;
+        if (anchorId != null && !anchorId.isBlank()) {
+            List<GraphStore.Entity> found = graph.entitiesByIds(List.of(anchorId));
+            if (!found.isEmpty()) {
+                hasGraphAnchor = true;
+                GraphStore.Entity anchor = found.get(0);
+                List<GraphStore.Edge> edges = graph.edgesTouching(List.of(anchor.id()));
+                List<GraphStore.Entity> related = graph.entitiesByIds(graph.neighborsOf(List.of(anchor.id())));
+                sb.append(KnowledgeResultFormatter.graphRelationsText(anchor, edges, related, chunkLabels(edgeChunkIds(edges))));
+            }
+        }
+        if (!hasGraphAnchor) {
+            sb.append("【自我认知坐标】身份：").append(peer.name());
+            if (peer.role() != null && !peer.role().isBlank()) {
+                sb.append("（").append(peer.role()).append("）");
+            }
+        }
+        var scope = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
+        if (evolution != null && evolution.allowed(scope) && scope.agentOrBuiltin().equals(peer.id())) {
+            var lessons = evolution.approved(peer.id(), scope.projectId(), 8);
+            if (!lessons.isEmpty()) {
+                sb.append("\n\n【已沉淀的工作原则与经验】");
+                for (var l : lessons) {
+                    String tag = l.isCore() ? "核心原则" : l.isValidated() ? "已验证" : "假设";
+                    sb.append("\n- [lesson=").append(l.id()).append(" · ").append(tag).append(" · ").append(l.kind())
+                            .append("] ").append(l.principle());
+                }
+            }
+            int signals = evolution.pending(peer.id(), scope.projectId(), 50).size();
+            if (signals > 0) {
+                sb.append("\n\n（当前有 ").append(signals).append(" 条未消化的摩擦/纠偏信号，可用 reflect_and_learn(action=\"list_signals\") 复盘）");
+            }
+        } else if (evolution == null && !hasGraphAnchor) {
             return "（尚未为你建立图谱人格锚点）";
         }
-        List<GraphStore.Entity> found = graph.entitiesByIds(List.of(anchorId));
-        if (found.isEmpty()) {
-            return "（尚未为你建立图谱人格锚点）";
-        }
-        GraphStore.Entity anchor = found.get(0);
-        List<GraphStore.Edge> edges = graph.edgesTouching(List.of(anchor.id()));
-        List<GraphStore.Entity> related = graph.entitiesByIds(graph.neighborsOf(List.of(anchor.id())));
-        return KnowledgeResultFormatter.graphRelationsText(anchor, edges, related, chunkLabels(edgeChunkIds(edges)));
+        return sb.toString();
     }
 
     /** 边集合中的非空 source_chunk id（去重） */

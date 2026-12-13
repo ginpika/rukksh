@@ -146,6 +146,13 @@ public class ContextProps {
         this.compressHistory = compressHistory;
     }
 
+    /** Anthropic 请求始终携带 max_tokens，输入预算必须实际预留这部分输出。 */
+    public int outputReserve(ModelTarget target) {
+        if (target.apiFormat() != ModelApiFormat.ANTHROPIC_MESSAGES) return reserveOutputTokens;
+        return Math.max(reserveOutputTokens, target.maxOutputTokens() == null
+                ? ModelTarget.DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS : target.maxOutputTokens());
+    }
+
     public int getReserveOutputTokens() {
         return reserveOutputTokens;
     }

@@ -48,10 +48,10 @@ public class ToolExecutionStore {
     public long start(String sessionId, String taskId, String tool, String args, String idemKey,
                       boolean cancellable) {
         GeneratedKeyHolder key = new GeneratedKeyHolder();
-        jdbc.update(con -> {
+        int inserted = jdbc.update(con -> {
             var ps = con.prepareStatement(
                     "INSERT INTO tool_execution(session_id, task_id, tool, args, idem_key, status, "
-                            + "cancellable, started_at) VALUES(?,?,?,?,?,?,?,?)",
+                            + "cancellable, started_at, agent_id) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                     java.sql.Statement.RETURN_GENERATED_KEYS);
             ps.setString(1, sessionId);
             ps.setString(2, taskId);
@@ -61,8 +61,11 @@ public class ToolExecutionStore {
             ps.setString(6, STATUS_RUNNING);
             ps.setInt(7, cancellable ? 1 : 0);
             ps.setLong(8, System.currentTimeMillis());
+            var scope = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
+            ps.setString(9,scope == null ? null : scope.agentId());
             return ps;
         }, key);
+        if (inserted == 0) throw new org.springframework.dao.DuplicateKeyException("重复工具投递");
         Number id = key.getKey();
         return id == null ? -1L : id.longValue();
     }
@@ -96,6 +99,22 @@ public class ToolExecutionStore {
         return jdbc.update("UPDATE tool_execution SET status = ?, error = COALESCE(error, ?), finished_at = ? "
                         + "WHERE status = ?",
                 STATUS_UNCERTAIN, "进程重启中断，工具副作用结果未知", System.currentTimeMillis(), STATUS_RUNNING);
+    }
+
+    public List<ToolExecRow> uncertain(String agent) {
+        return jdbc.query("""
+                SELECT e.* FROM tool_execution e
+                LEFT JOIN task t ON CAST(t.id AS TEXT)=e.task_id
+                LEFT JOIN hub_session h ON h.id=e.session_id
+                WHERE e.status='uncertain' AND COALESCE(e.agent_id,t.agent_id,h.agent_id,'builtin')=?
+                ORDER BY e.id DESC LIMIT 50
+                """,ToolExecutionStore::map,agent);
+    }
+
+    public boolean reconcile(String agent,long id,boolean completed) {
+        if (uncertain(agent).stream().noneMatch(row -> row.id()==id)) return false;
+        return jdbc.update("UPDATE tool_execution SET status=?,finished_at=?, error=COALESCE(error,'') || ' [人工核对]' WHERE id=? AND status='uncertain'",
+                completed?STATUS_DONE:STATUS_FAILED,System.currentTimeMillis(),id)==1;
     }
 
     /** 删除某会话的执行记录（删会话时清理） */

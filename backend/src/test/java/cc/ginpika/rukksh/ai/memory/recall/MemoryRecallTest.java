@@ -134,6 +134,15 @@ class MemoryRecallTest {
     }
 
     @Test
+    void latestEventsRemainReachableBeyondTheCandidateLimit() {
+        Fixture f = new Fixture();
+        for (int i = 1; i <= 205; i++) {
+            f.events.append("chat_message:" + i, "chat", "user", null, "第" + i + "轮", "chat_message", i);
+        }
+        assertEquals(205L, f.recall().recall("", null, null, null, null, 1).getFirst().event().refId());
+    }
+
+    @Test
     void recallScoresCosineInsideWindowOnly() {
         Fixture f = new Fixture();
         f.events.append("chat_message:1", "chat", "user", null, "线性代数怎么复习",

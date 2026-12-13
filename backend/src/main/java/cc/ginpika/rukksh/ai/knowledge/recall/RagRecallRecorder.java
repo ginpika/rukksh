@@ -28,6 +28,8 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class RagRecallRecorder {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cc.ginpika.rukksh.ai.core.MemoryAccess access;
 
     private static final Logger log = LoggerFactory.getLogger(RagRecallRecorder.class);
 
@@ -71,6 +73,7 @@ public class RagRecallRecorder {
      * @param source  来自哪条流：chat / multiagent / heartbeat / plan / agent
      */
     public void record(String tool, String argsJson, String result, String source) {
+        if (access != null && !access.traceAllowed()) return;
         String channel = CHANNELS.get(tool);
         if (channel == null) {
             return;
@@ -90,6 +93,7 @@ public class RagRecallRecorder {
     }
 
     public void recordWebInject(String query, String result, String agentId) {
+        if (access != null && !access.traceAllowed()) return;
         try {
             store.append(CH_WEB, "web_inject", "chat", agentId == null || agentId.isBlank() ? "builtin" : agentId,
                     query, clip(result), result.length());
@@ -109,6 +113,7 @@ public class RagRecallRecorder {
      * @param agentId 归属 Agent（空 → builtin）
      */
     public void recordMemoryInject(String query, String result, String source, String agentId) {
+        if (access != null && !access.traceAllowed()) return;
         String text = result == null ? "" : result;
         try {
             store.append(CH_MEMORY, TOOL_MEMORY_INJECT,

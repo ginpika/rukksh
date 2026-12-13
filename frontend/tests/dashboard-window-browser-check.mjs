@@ -1,0 +1,358 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+
+const frontend = fileURLToPath(new URL('../', import.meta.url))
+const dist = path.resolve(process.env.RUKKSH_FRONTEND_DIST || path.join(frontend, 'dist'))
+const output = path.resolve(frontend, '../backend/target/dashboard-window-browser-check')
+await fs.mkdir(output, { recursive: true })
+const require = createRequire(path.join(process.env.RUKKSH_PLAYWRIGHT_DIR || frontend, 'package.json'))
+const { chromium } = require('playwright')
+
+const browser = await chromium.launch({ channel: 'chrome', headless: true })
+const errors = []
+
+const peers = [
+  { id: 'builtin', sort: 0, name: '核心助手', builtin: true, terminals: [], modelId: 'm1', avatar: null, note: '主助手', role: '主控', roleColor: '#1f883d', executionKind: 'CHAT' },
+  { id: 'analyst', sort: 1, name: '研究员', builtin: false, terminals: [], modelId: 'm1', avatar: null, note: '负责调研', role: '研究', roleColor: '#0969da', executionKind: 'CHAT' },
+]
+const settingsPayload = {
+  models: [{ id: 'm1', name: 'GPT-5', baseUrl: 'https://api.example.invalid/v1', apiKey: 'sk-test-1234', model: 'gpt-5', builtin: false }],
+  defaultModelId: 'm1',
+  embedding: { mode: 'llm', llmModelId: 'm1', model: 'text-embedding-3-small' },
+  rerank: { mode: 'off', llmModelId: 'm1', model: '' },
+}
+
+async function renderMockPageJpeg(title, subtitle, accent, ctaLabel) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const p = await ctx.newPage()
+  await p.setContent(`
+    <!doctype html><html lang="zh"><body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc;color:#0f172a;">
+      <header style="display:flex;align-items:center;justify-content:space-between;padding:24px 56px;background:#fff;border-bottom:1px solid #e2e8f0;">
+        <div style="font-size:20px;font-weight:700;color:${accent};">${title}</div>
+        <nav style="display:flex;gap:28px;color:#475569;font-size:15px;"><span>文档</span><span>架构</span><span>发布说明</span></nav>
+      </header>
+      <main style="max-width:920px;margin:64px auto;padding:0 32px;">
+        <span style="display:inline-block;padding:6px 14px;border-radius:999px;background:${accent}18;color:${accent};font-size:13px;font-weight:600;">Live Playwright Viewport</span>
+        <h1 style="font-size:46px;line-height:1.15;margin:18px 0 16px;">${title}</h1>
+        <p style="font-size:20px;line-height:1.6;color:#475569;max-width:680px;">${subtitle}</p>
+        <div style="margin-top:34px;display:flex;gap:16px;">
+          <button style="padding:14px 28px;border:0;border-radius:10px;background:${accent};color:#fff;font-size:16px;font-weight:600;">${ctaLabel}</button>
+          <button style="padding:14px 24px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font-size:16px;">阅读摘要</button>
+        </div>
+        <div style="margin-top:52px;display:grid;grid-template-columns:repeat(3,1fr);gap:20px;">
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:22px;"><h3 style="margin:0 0 8px;">实时画面共享</h3><p style="margin:0;color:#64748b;font-size:14px;line-height:1.5;">用户与 Agent 在同一 Playwright 会话中实时协作。</p></div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:22px;"><h3 style="margin:0 0 8px;">双向动作可视</h3><p style="margin:0;color:#64748b;font-size:14px;line-height:1.5;">点击、滚动、输入与页面跳转实时推送到内置标签页。</p></div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:22px;"><h3 style="margin:0 0 8px;">安全只读隔离</h3><p style="margin:0;color:#64748b;font-size:14px;line-height:1.5;">默认只允许公开 GET 浏览，隐私切换即时生效。</p></div>
+        </div>
+      </main>
+    </body></html>
+  `)
+  const buf = await p.screenshot({ type: 'jpeg', quality: 78 })
+  await ctx.close()
+  return buf.toString('base64')
+}
+
+try {
+  const userPageJpeg = await renderMockPageJpeg(
+    'Example Docs · AI 随行网页',
+    '用户直接点击 + 号在内置窗口中打开此页面，并开启 AI 随行让 Agent 随时阅读与操作。',
+    '#2563eb',
+    '查看核心章节',
+  )
+  const agentPageJpeg = await renderMockPageJpeg(
+    'Rukksh Architecture Guide',
+    'Agent 正在自动检索并定位关键段落，用户可以实时观看操作光标并随时接管。',
+    '#0d9488',
+    '查看架构文档',
+  )
+
+  const liveStore = new Map()
+  const recorded = {
+    opens: [],
+    interacts: [],
+    sharings: [],
+    chatPrompts: [],
+  }
+  let sseDeliverMode = 'idle'
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 920 } })
+  await context.addInitScript(() => {
+    localStorage.setItem('rukksh.theme.v4', JSON.stringify({
+      v: 4, themeId: 'old', schemeMode: 'light', override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
+    }))
+  })
+  const page = await context.newPage()
+  page.setDefaultTimeout(10000)
+  page.on('pageerror', error => errors.push(error.message))
+
+  await context.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url()), p = url.pathname
+    if (url.origin !== 'http://dashboard-window.test') return route.abort()
+    if (!p.startsWith('/api/')) {
+      const file = path.resolve(dist, p === '/' ? 'index.html' : '.' + p)
+      if (!file.startsWith(dist + path.sep)) return route.abort()
+      try { return await route.fulfill({ path: file }) } catch { return route.fulfill({ status: 404, body: '' }) }
+    }
+    const json = data => route.fulfill({ json: data })
+    if (p === '/api/auth/me') return json({ id: 'fixture', username: 'fixture', nickname: '测试用户', role: 'admin' })
+    if (p === '/api/health') return json({ status: 'ok' })
+    if (p === '/api/events/stream' || p === '/api/system/stream') return route.fulfill({ contentType: 'text/event-stream', body: '' })
+
+    // Live Playwright co-browsing APIs
+    if (p === '/api/web/browser/live') return json(Array.from(liveStore.values()))
+    if (p === '/api/web/browser/stream') {
+      if (sseDeliverMode === 'agent-live') {
+        sseDeliverMode = 'done'
+        const openEv = {
+          seq: 11, kind: 'opened', browserId: 'agent-tab-9', chatSessionId: 's1',
+          ownerKind: 'agent', actor: 'agent', agentId: 'builtin', action: 'open',
+          detail: '打开 https://docs.rukksh.test/arch', x: null, y: null,
+          url: 'https://docs.rukksh.test/arch', title: 'Rukksh Architecture Guide',
+          shared: false, blocked: false, screenshot: agentPageJpeg, at: Date.now(),
+        }
+        const clickEv = {
+          seq: 12, kind: 'action', browserId: 'agent-tab-9', chatSessionId: 's1',
+          ownerKind: 'agent', actor: 'agent', agentId: 'builtin', action: 'click',
+          detail: '点击「查看架构文档」', x: 315, y: 378,
+          url: 'https://docs.rukksh.test/arch', title: 'Rukksh Architecture Guide',
+          shared: false, blocked: false, screenshot: agentPageJpeg, at: Date.now() + 50,
+        }
+        liveStore.set('agent-tab-9', {
+          browserId: 'agent-tab-9', chatSessionId: 's1', ownerKind: 'agent', agentId: 'builtin',
+          shared: false, url: clickEv.url, title: clickEv.title, elements: [], blocked: false,
+          screenshot: agentPageJpeg, lastAction: 'click', lastDetail: clickEv.detail,
+          lastActor: 'agent', lastX: clickEv.x, lastY: clickEv.y, updatedAt: clickEv.at,
+        })
+        const sseBody = `id: 11\nevent: browser\ndata: ${JSON.stringify(openEv)}\n\n`
+          + `id: 12\nevent: browser\ndata: ${JSON.stringify(clickEv)}\n\n`
+        return route.fulfill({ contentType: 'text/event-stream', body: sseBody })
+      }
+      return route.fulfill({ contentType: 'text/event-stream', body: ': keepalive\n\n' })
+    }
+    if (p === '/api/web/browser/open' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}')
+      recorded.opens.push(body)
+      const id = body.browserId || 'user-tab-1'
+      const view = {
+        browserId: id, chatSessionId: body.chatSessionId ?? 's1', ownerKind: 'user', agentId: null,
+        shared: body.shared ?? true, url: body.url, title: 'Example Docs', elements: [],
+        blocked: false, screenshot: userPageJpeg, lastAction: 'open',
+        lastDetail: `打开 ${body.url}`, lastActor: 'user', lastX: null, lastY: null, updatedAt: Date.now(),
+      }
+      liveStore.set(id, view)
+      return json(view)
+    }
+    const interactMatch = /^\/api\/web\/browser\/([^/]+)\/interact$/.exec(p)
+    if (interactMatch && req.method() === 'POST') {
+      const id = decodeURIComponent(interactMatch[1])
+      const cmd = JSON.parse(req.postData() || '{}')
+      recorded.interacts.push({ id, ...cmd })
+      if (cmd.action === 'close') {
+        liveStore.delete(id)
+        return json(null)
+      }
+      const existing = liveStore.get(id)
+      const next = {
+        ...existing,
+        lastAction: cmd.action,
+        lastDetail: cmd.action === 'click' ? '点击页面位置' : cmd.action,
+        lastActor: 'user',
+        lastX: cmd.x ?? null,
+        lastY: cmd.y ?? null,
+        updatedAt: Date.now(),
+      }
+      liveStore.set(id, next)
+      return json(next)
+    }
+    const sharingMatch = /^\/api\/web\/browser\/([^/]+)\/sharing$/.exec(p)
+    if (sharingMatch && req.method() === 'PATCH') {
+      const id = decodeURIComponent(sharingMatch[1])
+      const body = JSON.parse(req.postData() || '{}')
+      recorded.sharings.push({ id, ...body })
+      const existing = liveStore.get(id)
+      const next = {
+        ...existing,
+        shared: Boolean(body.shared),
+        lastAction: 'sharing',
+        lastDetail: body.shared ? '已开启 AI 随行协作' : '已切换为仅自己可见',
+        lastActor: 'user',
+        updatedAt: Date.now(),
+      }
+      liveStore.set(id, next)
+      return json(next)
+    }
+    if (p === '/api/chat/stream' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}')
+      recorded.chatPrompts.push(body)
+      const sse = [
+        `event: meta\ndata: ${JSON.stringify({ sessionId: body.sessionId || 's1', messageId: 99 })}\n\n`,
+        `event: delta\ndata: ${JSON.stringify({ content: '我已阅读当前随行网页「Example Docs」：页面展示了实时画面共享、双向动作可视与安全只读隔离三大特性。' })}\n\n`,
+        `event: done\ndata: ${JSON.stringify({ sessionId: body.sessionId || 's1', message: '我已阅读当前随行网页「Example Docs」：页面展示了实时画面共享、双向动作可视与安全只读隔离三大特性。' })}\n\n`,
+      ].join('')
+      return route.fulfill({ contentType: 'text/event-stream', body: sse })
+    }
+
+    if (p === '/api/settings') return json(settingsPayload)
+    if (p === '/api/settings/deployment') return json([])
+    if (p === '/api/settings/tts') return json({ endpoints: [], profiles: [], defaultProfileId: null })
+    if (p === '/api/agents/peers') return json(peers)
+    if (p === '/api/agents/workflow') return json({ agents: peers.map(peer => ({ id: peer.id, working: false })) })
+    if (p === '/api/sessions') return json([{ id: 's1', title: '首页活跃对话', generating: false, updatedAt: new Date().toISOString() }])
+    if (p === '/api/sessions/previews') return json({ s1: '我们在首页保留这个对话状态' })
+    if (p === '/api/sessions/s1/messages') return json([
+      { id: 1, role: 'user', content: '你好，准备测试内部窗口' },
+      { id: 2, role: 'assistant', content: '首页主界面将持续留在 Dashboard 窗口下方。' },
+    ])
+    if (p.endsWith('/live')) return json({ running: false, content: '', trace: [] })
+    if (p === '/api/groups') return json([])
+    if (p === '/api/projects') return json([{ id: 'proj1', name: 'Rukksh 重构', status: 'active', kind: 'software', note: '', createdAt: Date.now(), updatedAt: Date.now() }])
+    if (p === '/api/articles') return json({ total: 1, items: [{ url: 'arch-notes', title: '架构笔记', summary: '内部窗口设计说明', updatedAt: Date.now() }] })
+    if (p === '/api/articles/arch-notes') return json({ url: 'arch-notes', title: '架构笔记', summary: '内部窗口设计说明', markdown: '# 架构笔记\n\n标签页管理测试内容。', updatedAt: Date.now() })
+    if (p.endsWith('/prompts')) return json({ categories: [] })
+    if (p.endsWith('/tts')) return json({ profileId: null })
+    if (p.endsWith('/heartbeat')) return json({ enabled: false, tickMs: 60000, content: '', modelId: null })
+    if (p.endsWith('/pulse')) return json({ heartbeats: [], recentRuns: [] })
+    if (p.endsWith('/resources')) return json({ planUsage: [] })
+    if (p.endsWith('/plans')) return json([])
+    if (p.endsWith('/rag-recalls')) return json([])
+    if (p.endsWith('/anchor')) return json({ anchor: null, graph: { nodes: [], edges: [] } })
+    if (p.startsWith('/api/memory/autonomy/')) return json({ policy: { mode: 'review', dailyLimit: 12, dailyTokens: 100000, dailyCost: 5 }, lessons: [], beats: [], excluded: [], available: true, uncertain: [] })
+    if (p === '/api/coding/capabilities') return json({ enabled: true, maxRunMinutes: 30, agent: peers[0] })
+    if (p === '/api/coding/projects') return json([])
+    if (p === '/api/coding/workspaces') return json([])
+    if (p === '/api/coding/runs') return json([])
+    if (p === '/api/coding/sessions') return json([])
+    if (p === '/api/terminal') return json({ targets: [] })
+    return json([])
+  })
+
+  // 1. Land on home page and write an unsent draft in the composer.
+  await page.goto('http://dashboard-window.test/#/')
+  const homeMain = page.locator('main.sl-chat__main')
+  await homeMain.waitFor()
+  const composer = homeMain.locator('.sl-chat__composer textarea')
+  await composer.fill('切出 Dashboard 后仍须保留首页草稿')
+
+  // 2. Click Dashboard in sidebar -> opens internal window directly above live AgentHome.
+  await page.locator('.sl-agents__dashboard').click()
+  const win = page.getByRole('region', { name: 'Dashboard', exact: true })
+  await win.waitFor()
+  assert.equal(await page.locator('.rukksh-app-host__home').getAttribute('aria-hidden'), 'true')
+  assert.equal(await page.locator('.rukksh-app-host__home .sl-chat__composer textarea').inputValue(), '切出 Dashboard 后仍须保留首页草稿')
+  await win.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
+  assert.equal(await win.getByRole('link', { name: '经济', exact: true }).count(), 0)
+  assert.equal(await win.getByRole('link', { name: '群聊', exact: true }).count(), 0)
+
+  // Verify default floating window geometry (~60% width x ~80% height, centered, dark translucent backdrop).
+  await win.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
+  const box = await win.boundingBox()
+  assert.ok(box, 'internal window must have visible bounds')
+  assert.ok(Math.abs(box.width - 1440 * 0.6) <= 4, `expected ~60% width, got ${box.width}`)
+  assert.ok(Math.abs(box.height - 920 * 0.8) <= 4, `expected ~80% height, got ${box.height}`)
+  assert.ok(Math.abs((box.x + box.width / 2) - 720) <= 2, 'window must be horizontally centered')
+  assert.ok(Math.abs((box.y + box.height / 2) - 460) <= 2, 'window must be vertically centered')
+  const backdropBg = await page.locator('[data-internal-window-backdrop]').evaluate(el => getComputedStyle(el).backgroundColor)
+  assert.match(backdropBg, /^rgba\(0,\s*0,\s*0,\s*0\./, `expected dark translucent backdrop, got ${backdropBg}`)
+  await page.screenshot({ path: path.join(output, '01-dashboard-overview-light.png'), animations: 'disabled' })
+
+  // 3. Click "+" directly opens built-in Playwright webpage start tab!
+  const tabRegion = win.getByRole('region', { name: 'Dashboard 标签页' })
+  await tabRegion.getByRole('button', { name: '打开新网页标签' }).click()
+  await win.getByRole('heading', { name: '在内置浏览器中与 AI 一起浏览' }).waitFor()
+  await page.screenshot({ path: path.join(output, '02-browser-new-tab-light.png'), animations: 'disabled' })
+
+  // 4. Enter URL -> opens live Playwright webpage and replaces draft tab in-place.
+  const startUrlInput = win.getByRole('textbox', { name: '输入网页地址' })
+  await startUrlInput.fill('example.com/docs')
+  await win.getByRole('button', { name: '打开网页' }).click()
+  await tabRegion.getByRole('button', { name: 'Example Docs', exact: true }).waitFor()
+  assert.equal(recorded.opens.length, 1)
+  assert.equal(recorded.opens[0].url, 'https://example.com/docs')
+  assert.equal(recorded.opens[0].shared, true)
+
+  // Click live viewport image -> forwards mapped Playwright coordinates.
+  const liveImg = win.locator('.cb-viewport__img')
+  await liveImg.waitFor()
+  const imgBox = await liveImg.boundingBox()
+  assert.ok(imgBox && imgBox.width > 300, 'live browser viewport image must render')
+  await liveImg.click({ position: { x: Math.round(imgBox.width * 0.4), y: Math.round(imgBox.height * 0.5) } })
+  assert.equal(recorded.interacts.length, 1)
+  assert.equal(recorded.interacts[0].action, 'click')
+  assert.ok(recorded.interacts[0].x >= 480 && recorded.interacts[0].x <= 540)
+
+  // Toggle AI co-browsing sharing off and back on.
+  const shareToggle = win.getByRole('button', { name: 'AI 随行', exact: true })
+  await shareToggle.click()
+  await win.getByRole('button', { name: '仅自己可见', exact: true }).waitFor()
+  assert.equal(recorded.sharings.at(-1)?.shared, false)
+  await win.getByRole('button', { name: '仅自己可见', exact: true }).click()
+  await win.getByRole('button', { name: 'AI 随行', exact: true }).waitFor()
+  assert.equal(recorded.sharings.at(-1)?.shared, true)
+
+  // Ask AI directly from the inline Co-Browse Copilot dock -> shows streaming answer right in the tab!
+  const copilotInput = win.getByRole('textbox', { name: '让 AI 随行阅读或操作当前网页' })
+  await copilotInput.fill('帮我总结这个页面的三大特性')
+  await win.getByRole('button', { name: '发送 AI 随行指令' }).click()
+  await win.getByText(/实时画面共享、双向动作可视与安全只读隔离/).waitFor()
+  assert.ok(recorded.chatPrompts[0]?.input?.includes('browser_id=user-tab-1'))
+  await page.screenshot({ path: path.join(output, '03-browser-user-copilot-light.png'), animations: 'disabled' })
+
+  // 5. Also verify multi-tab Dashboard modules & quick menu ("更多标签页操作") still work cleanly.
+  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
+  const quickMenu = page.getByRole('menu', { name: '打开标签页' })
+  await quickMenu.waitFor()
+  await quickMenu.getByRole('menuitem', { name: '系统设置' }).click()
+  await win.getByRole('tabpanel', { name: '大模型' }).waitFor()
+
+  // 6. Close entire Dashboard window -> user browser session stays alive (NOT closed!), home draft intact.
+  await win.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
+  await win.waitFor({ state: 'detached' })
+  assert.equal(new URL(page.url()).hash, '#/')
+  assert.equal(await composer.inputValue(), '切出 Dashboard 后仍须保留首页草稿')
+  assert.equal(recorded.interacts.some(i => i.action === 'close'), false)
+
+  // 7. Trigger live Agent Playwright SSE activity -> floating pill appears over AgentHome!
+  sseDeliverMode = 'agent-live'
+  const livePill = page.getByRole('link', { name: '查看 AI 实时浏览器' })
+  await livePill.waitFor({ timeout: 8000 })
+  await page.screenshot({ path: path.join(output, '04-home-live-ai-pill.png'), animations: 'disabled' })
+
+  // Click live pill -> opens Dashboard window straight onto the Agent's live tab with animated AI cursor!
+  await livePill.click()
+  await win.waitFor()
+  await win.locator('[data-ai-cursor="true"]').waitFor()
+  await win.getByText('AI 动作：点击「查看架构文档」').waitFor()
+  await page.screenshot({ path: path.join(output, '05-browser-agent-live-light.png'), animations: 'disabled' })
+
+  // Switch to Dark mode and capture live Agent browser tab screenshot.
+  await win.getByRole('button', { name: /切换为深色/ }).click()
+  await page.screenshot({ path: path.join(output, '06-browser-agent-live-dark.png'), animations: 'disabled' })
+
+  // Close the Agent browser tab via tab "×" -> sends close command to Playwright!
+  await tabRegion.getByRole('button', { name: '关闭 Rukksh Architecture Guide 标签页' }).click()
+  assert.equal(recorded.interacts.some(i => i.id === 'agent-tab-9' && i.action === 'close'), true)
+
+  // 8. Maximize/restore & mobile viewport check.
+  await win.getByRole('button', { name: '最大化窗口' }).click()
+  assert.equal(await win.evaluate(el => el.classList.contains('is-maximized')), true)
+  await win.getByRole('button', { name: '还原窗口大小' }).click()
+  assert.equal(await win.evaluate(el => el.classList.contains('is-maximized')), false)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await tabRegion.getByRole('button', { name: 'Example Docs', exact: true }).click()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true)
+  await page.screenshot({ path: path.join(output, '07-browser-mobile-dark.png'), animations: 'disabled' })
+
+  await win.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
+  await win.waitFor({ state: 'detached' })
+  assert.equal(await composer.inputValue(), '切出 Dashboard 后仍须保留首页草稿')
+
+  assert.deepEqual(errors, [])
+  await context.close()
+  console.log('Dashboard internal window + built-in Playwright AI co-browsing end-to-end checks passed.')
+} finally {
+  await browser.close()
+}

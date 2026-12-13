@@ -73,15 +73,78 @@ public class MemoryGraphStore {
 
     /** Full source text is immutable per content version. Retraction changes visibility, never rewrites evidence. */
     public String episode(String source, String payload, MemoryExec exec, long observedAt) {
+        return episode(source, null, null, null, payload, exec, observedAt);
+    }
+
+    /** 记录带完整来源归属与角色元数据的事件情景（供统一 event 模式按权限回读）。 */
+    public String episode(String source, String kind, String actor, String title,
+                          String payload, MemoryExec exec, long observedAt) {
         String text = payload == null ? "" : payload;
         String hash = digest(text), id = digest(source + "\u0000" + hash);
-        jdbc.update("INSERT OR IGNORE INTO graph_episode(id,source_ref,content_hash,payload,exec_json,observed_at,status) "
-                        + "VALUES(?,?,?,?,?,?,'active')", id, source, hash, text, encode(exec), observedAt);
-        if(!text.isEmpty()) {
-            jdbc.update("INSERT OR IGNORE INTO graph_support(claim_id,episode_id,stance) SELECT s.claim_id,?,s.stance FROM graph_support s JOIN graph_episode e ON e.id=s.episode_id WHERE e.source_ref=? AND e.payload='' AND e.id<>?",id,source,id);
-            jdbc.update("DELETE FROM graph_support WHERE episode_id IN (SELECT id FROM graph_episode WHERE source_ref=? AND payload='' AND id<>?)",source,id);
+        String agentId = exec == null ? null : exec.agentOrBuiltin();
+        String projectId = exec == null ? null : exec.projectId();
+        String sessionId = exec == null ? null : exec.sessionId();
+        Long taskId = exec == null ? null : exec.taskId();
+        String identity = exec == null ? null : exec.identityOrInferred().name();
+        jdbc.update("INSERT OR IGNORE INTO graph_episode("
+                        + "id,source_ref,content_hash,payload,exec_json,observed_at,status,"
+                        + "kind,actor,title,agent_id,project_id,session_id,task_id,identity) "
+                        + "VALUES(?,?,?,?,?,?,'active',?,?,?,?,?,?,?,?)",
+                id, source, hash, text, encode(exec), observedAt,
+                kind, actor, title, agentId, projectId, sessionId, taskId, identity);
+        if (!text.isEmpty()) {
+            jdbc.update("INSERT OR IGNORE INTO graph_support(claim_id,episode_id,stance) SELECT s.claim_id,?,s.stance FROM graph_support s JOIN graph_episode e ON e.id=s.episode_id WHERE e.source_ref=? AND e.payload='' AND e.id<>?", id, source, id);
+            jdbc.update("DELETE FROM graph_support WHERE episode_id IN (SELECT id FROM graph_episode WHERE source_ref=? AND payload='' AND id<>?)", source, id);
         }
         return id;
+    }
+
+    /** 授权范围内查询统一的图事件时间线（过滤已撤回与内部攒批副本），供 recall_memory(mode=event) 回读。 */
+    public List<MemoryEventStore.EventRow> windowEpisodes(MemoryExec exec, Long sinceMs, Long untilMs,
+                                                          String kind, String actor,
+                                                          Collection<String> excludeActors, int limit) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT rowid AS rid, source_ref, kind, actor, title, payload, observed_at FROM graph_episode "
+                        + "WHERE status = 'active' AND (source_ref LIKE 'chat_message:%' OR source_ref LIKE 'task:%')");
+        List<Object> args = new ArrayList<>();
+        MemoryEventStore.restrictWindow(sql, args, exec);
+        if (sinceMs != null) {
+            sql.append(" AND observed_at >= ?");
+            args.add(sinceMs);
+        }
+        if (untilMs != null) {
+            sql.append(" AND observed_at < ?");
+            args.add(untilMs);
+        }
+        if (kind != null && !kind.isBlank()) {
+            sql.append(" AND kind = ?");
+            args.add(kind);
+        }
+        if (actor != null && !actor.isBlank()) {
+            sql.append(" AND actor = ?");
+            args.add(actor);
+        }
+        if (excludeActors != null && !excludeActors.isEmpty()) {
+            sql.append(" AND (actor IS NULL OR actor NOT IN (")
+                    .append(String.join(",", excludeActors.stream().map(a -> "?").toList()))
+                    .append("))");
+            args.addAll(excludeActors);
+        }
+        sql.append(" ORDER BY observed_at DESC, rowid DESC LIMIT ?");
+        args.add(Math.max(1, limit));
+        return jdbc.query(sql.toString(), (rs, n) -> {
+            String src = rs.getString("source_ref");
+            String refType = src != null && src.contains(":") ? src.substring(0, src.indexOf(':')) : "episode";
+            long refId = 0L;
+            if (src != null && src.contains(":")) {
+                try {
+                    refId = Long.parseLong(src.substring(src.indexOf(':') + 1));
+                } catch (NumberFormatException ignored) { /* non-numeric suffix */ }
+            }
+            return new MemoryEventStore.EventRow(
+                    -rs.getLong("rid"), src, rs.getString("kind"), rs.getString("actor"),
+                    rs.getString("title"), rs.getString("payload"), refType, refId, rs.getLong("observed_at"));
+        }, args.toArray());
     }
 
     public void support(long claimId, String episodeId) {
@@ -478,13 +541,23 @@ public class MemoryGraphStore {
         var claim=(exec!=null && exec.human()?claims().findById(claimId):claims().historicalById(exec,claimId)).orElseThrow(()->new IllegalArgumentException("事实不存在或无权访问"));
         var rows=jdbc.query("SELECT e.* FROM graph_support s JOIN graph_episode e ON e.id=s.episode_id WHERE s.claim_id=? ORDER BY e.observed_at,e.id LIMIT ? OFFSET ?",(r,n)->{
             String source=r.getString("source_ref"),scopeJson=r.getString("exec_json");
-            boolean readable=exec!=null && exec.human();
-            if(!readable && (source.startsWith("chunk:") || source.startsWith("project_document:"))) readable=true;
-            if(!readable && scopeJson!=null && !"null".equals(scopeJson)) {
+            boolean readable = exec != null && exec.human();
+            if (!readable && source.startsWith("chunk:")) {
+                readable = true;
+            } else if (!readable && source.startsWith("project_document:")) {
+                String[] parts = source.split(":", 4);
+                readable = exec != null && parts.length >= 2
+                        && exec.projectId() != null && exec.projectId().equals(parts[1]);
+            }
+            if (!readable && scopeJson != null && !"null".equals(scopeJson)) {
                 try {
-                    var scope=JSON.readValue(scopeJson,MemoryExec.class);
-                    readable=exec!=null && (scope.sessionId()!=null && scope.sessionId().equals(exec.sessionId()) || scope.taskId()!=null && scope.taskId().equals(exec.taskId()));
-                } catch(Exception e) { throw new IllegalStateException("来源作用域损坏",e); }
+                    var scope = JSON.readValue(scopeJson, MemoryExec.class);
+                    boolean sameIdentity = exec != null && scope.identityOrInferred() == exec.identityOrInferred();
+                    boolean sameProject = exec != null && Objects.equals(scope.projectId(), exec.projectId());
+                    readable = exec != null && sameIdentity && sameProject
+                            && ((scope.sessionId() != null && scope.sessionId().equals(exec.sessionId()))
+                                || (scope.taskId() != null && scope.taskId().equals(exec.taskId())));
+                } catch (Exception e) { throw new IllegalStateException("来源作用域损坏", e); }
             }
             return new Evidence(r.getString("id"),source,r.getString("status"),readable?r.getString("payload"):"",readable,r.getLong("observed_at"));
         },claimId,Math.max(1,Math.min(20,limit)),Math.max(0,offset));

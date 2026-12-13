@@ -123,8 +123,11 @@ public class TerminalService {
         String name = call.path("function").path("name").asText("");
         String args = call.path("function").path("arguments").asText("");
         JsonNode parsed = LlmJson.readTree(args);
+        if (RunCommandTool.NAME.equals(name)) {
+            var outcome = runCommand(parsed, source, allowedTargetIds,targetId,directory);
+            return new ToolResult(name,args,outcome.text(),false,outcome.status());
+        }
         String content = switch (name) {
-            case RunCommandTool.NAME -> runCommand(parsed, source, allowedTargetIds,targetId,directory);
             case ListTerminalsTool.NAME -> targetId==null ? listTargetsText(allowedTargetIds) : scopedTargetText(allowedTargetIds,targetId,directory);
             default -> "未知工具: " + name;
         };
@@ -162,42 +165,43 @@ public class TerminalService {
 
     // ---------- 模型侧：执行 ----------
 
-    private String runCommand(JsonNode args, String source, Set<String> allowedTargetIds,String scopedTarget,String directory) {
+    private record CommandResult(String text, ToolResult.Status status) {}
+    private CommandResult runCommand(JsonNode args, String source, Set<String> allowedTargetIds,String scopedTarget,String directory) {
         String targetName = args.path("target").asText("").trim();
         if (targetName.isEmpty()) {
-            return "参数缺少 target：先调用 " + ListTerminalsTool.NAME + " 看看有哪些目标。";
+            return new CommandResult("参数缺少 target：先调用 " + ListTerminalsTool.NAME + " 看看有哪些目标。", ToolResult.Status.DENIED);
         }
         String command = args.path("command").asText("");
         if (command.isBlank()) {
-            return "参数缺少 command";
+            return new CommandResult("参数缺少 command", ToolResult.Status.DENIED);
         }
         TerminalStore.TargetRow target = store.targetByName(targetName).orElse(null);
         if (target == null) {
-            return "没有名为「" + targetName + "」的工作空间。\n" + (scopedTarget==null ? listTargetsText(allowedTargetIds) : scopedTargetText(allowedTargetIds,scopedTarget,directory));
+            return new CommandResult("没有名为「" + targetName + "」的工作空间。\n" + (scopedTarget==null ? listTargetsText(allowedTargetIds) : scopedTargetText(allowedTargetIds,scopedTarget,directory)), ToolResult.Status.DENIED);
         }
-        if(scopedTarget!=null && !scopedTarget.equals(target.id())) return "此目标不是本项目绑定的工作空间，未执行。";
+        if(scopedTarget!=null && !scopedTarget.equals(target.id())) return new CommandResult("此目标不是本项目绑定的工作空间，未执行。", ToolResult.Status.DENIED);
         /* 授权边界先于一切：不在名单里的目标连「启用没启用」都不该透露，也不该被执行 */
         if (allowedTargetIds != null && !allowedTargetIds.contains(target.id())) {
-            return "工作空间「" + targetName + "」不在你被授权的工作空间内，未执行。\n"
-                    + (scopedTarget==null ? listTargetsText(allowedTargetIds) : scopedTargetText(allowedTargetIds,scopedTarget,directory));
+            return new CommandResult("工作空间「" + targetName + "」不在你被授权的工作空间内，未执行。\n"
+                    + (scopedTarget==null ? listTargetsText(allowedTargetIds) : scopedTargetText(allowedTargetIds,scopedTarget,directory)), ToolResult.Status.DENIED);
         }
         if (!target.enabled()) {
-            return "工作空间「" + targetName + "」未启用（逐目标开关），未执行。\n"
-                    + (scopedTarget==null ? listTargetsText(allowedTargetIds) : scopedTargetText(allowedTargetIds,scopedTarget,directory));
+            return new CommandResult("工作空间「" + targetName + "」未启用（逐目标开关），未执行。\n"
+                    + (scopedTarget==null ? listTargetsText(allowedTargetIds) : scopedTargetText(allowedTargetIds,scopedTarget,directory)), ToolResult.Status.DENIED);
         }
         ExecTarget impl = impls.get(target.kind());
         if (impl == null) {
-            return "未知的目标类型：" + target.kind();
+            return new CommandResult("未知的目标类型：" + target.kind(), ToolResult.Status.DENIED);
         }
         if (impl instanceof LocalExecTarget local) {
             String unavailable = local.unavailableReason();
             if (unavailable != null) {
-                return unavailable;
+                return new CommandResult(unavailable, ToolResult.Status.DENIED);
             }
         }
         ExecTarget.ExecOptions options = options(target);
         if(scopedTarget!=null) {
-            if(directory==null || directory.isBlank()) return "项目工作目录未设置，未执行。";
+            if(directory==null || directory.isBlank()) return new CommandResult("项目工作目录未设置，未执行。", ToolResult.Status.DENIED);
             options=new ExecTarget.ExecOptions(directory,options.timeoutMs(),options.maxOutputChars());
         }
 
@@ -206,20 +210,20 @@ public class TerminalService {
             audit(target, command, options.workdir(),
                     new ExecTarget.ExecOutcome(ExecTarget.NO_EXIT_CODE, "", rejected, 0L, false, false),
                     source);
-            return rejected;
+            return new CommandResult(rejected, ToolResult.Status.DENIED);
         }
         try {
             String executable=scopedTarget==null ? command : "test \"$(pwd -P)\" = "+ExecTarget.quote(directory)+" || exit 73; "+command;
             ExecTarget.ExecOutcome outcome = impl.run(target, executable, options);
             audit(target, command, options.workdir(), outcome, source);
-            return render(target, command, outcome);
+            return new CommandResult(render(target, command, outcome), outcome.timedOut() ? ToolResult.Status.UNCERTAIN : outcome.ok() ? ToolResult.Status.DONE : ToolResult.Status.FAILED);
         } catch (RuntimeException e) {
             log.warn("终端命令执行失败（{} {}）：{}", target.kind(), target.name(), e.getMessage());
             audit(target, command, options.workdir(),
                     new ExecTarget.ExecOutcome(ExecTarget.NO_EXIT_CODE, "",
                             String.valueOf(e.getMessage()), 0L, false, false),
                     source);
-            return "命令执行失败：" + e.getMessage();
+            return new CommandResult("命令执行失败：" + e.getMessage(), ToolResult.Status.UNCERTAIN);
         }
     }
 

@@ -275,9 +275,20 @@ public class ChatHistoryProvider implements ContextProvider {
             if (reply != null && reply.messageId() != null) {
                 refs.add(new ContextFragment.Ref("reply", "message:" + reply.messageId()));
                 if (req.contextTrace() && !turn.inFlight()) {
+                    java.util.Map<String, String> toolNames = new java.util.HashMap<>();
                     for (int i = 0; i < reply.toolRounds().size(); i++) {
-                        if ("tool".equals(reply.toolRounds().get(i).path("role").asText())) {
-                            refs.add(new ContextFragment.Ref("tool", "message:" + reply.messageId() + ":tool:" + i));
+                        JsonNode round = reply.toolRounds().get(i);
+                        String role = round.path("role").asText();
+                        if ("assistant".equals(role)) {
+                            toolNames.clear();
+                            for (JsonNode call : round.path("tool_calls")) {
+                                toolNames.put(call.path("id").asText(), call.path("function").path("name").asText());
+                            }
+                        } else if ("tool".equals(role)) {
+                            String name = toolNames.get(round.path("tool_call_id").asText());
+                            if (name == null || cc.ginpika.rukksh.agent.chat.ChatContextSources.preservesToolResult(name)) {
+                                refs.add(new ContextFragment.Ref("tool", "message:" + reply.messageId() + ":tool:" + i));
+                            }
                         }
                     }
                 }
@@ -331,12 +342,16 @@ public class ChatHistoryProvider implements ContextProvider {
 
     private List<TurnMessages> grouped(ContextRequest req, boolean clip, Replay replay, long minExclusiveId) {
         List<TurnMessages> grouped = new ArrayList<>();
-        int images = ChatAttachments.supportsImages(req.model()) ? ChatAttachments.MAX_IMAGES : 0;
+        boolean supportsImages = ChatAttachments.supportsImages(req.model());
+        int images = supportsImages ? ChatAttachments.MAX_IMAGES : 0;
         for (Turn t : turns(req.sessionId(), replay, minExclusiveId).reversed()) {
             var files = ChatAttachments.read(om, t.trigger().attachments());
             List<JsonNode> out = new ArrayList<>();
-            emit(out, t, req.contextTrace(), clip, files, images);
-            images = Math.max(0, images - (int) files.stream().filter(ChatAttachments.Content::image).count());
+            int allowedImages = t.inFlight() ? (supportsImages ? Integer.MAX_VALUE : 0) : images;
+            emit(out, t, req.contextTrace(), clip, files, allowedImages);
+            if (!t.inFlight()) {
+                images = Math.max(0, images - (int) files.stream().filter(ChatAttachments.Content::image).count());
+            }
             if (!out.isEmpty()) {
                 grouped.add(new TurnMessages(t, out));
             }

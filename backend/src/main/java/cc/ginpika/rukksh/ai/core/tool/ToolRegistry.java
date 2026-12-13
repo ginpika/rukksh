@@ -172,7 +172,7 @@ public class ToolRegistry {
             "search_vector_chunks",
             "read_document",
             "list_documents",
-            "search_documents",
+            "search_documents_by_title",
             "search_web",
             "fetch_web",
             "read_web_snapshot",

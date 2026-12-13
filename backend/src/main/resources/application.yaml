@@ -26,7 +26,7 @@ spring:
   sql:
     init:
       mode: always
-      schema-locations: classpath:schema.sql,classpath:coding/schema.sql,classpath:todo/schema.sql,classpath:economy/schema.sql
+      schema-locations: classpath:schema.sql,classpath:coding/schema.sql,classpath:todo/schema.sql
 
 logging:
   file:
@@ -59,7 +59,7 @@ rukksh:
     headless: ${RUKKSH_WEB_HEADLESS:true}
     locale: ${RUKKSH_WEB_LOCALE:zh-CN}
     timezone: ${RUKKSH_WEB_TIMEZONE:Asia/Shanghai}
-    allow-fake-ip: ${RUKKSH_WEB_ALLOW_FAKE_IP:false}   # 仅在代理使用 198.18.0.0/15 Fake-IP DNS 时开启（域名限定）
+    allow-fake-ip: ${RUKKSH_WEB_ALLOW_FAKE_IP:true}    # 允许公网域名解析至 198.18.0.0/15 等代理 Fake-IP DNS（原始 IP、本机与内网仍严格拒绝）
     proxy-server: ${RUKKSH_WEB_PROXY_SERVER:}         # 可选，如 http://127.0.0.1:7890；不存凭证
   public-base: ${RUKKSH_PUBLIC_BASE:}                # 空时以当前浏览器请求推断登录回跳地址
   article-dir: ${RUKKSH_ARTICLE_DIR:${RUKKSH_DEFAULT_DATA_DIR:../data}/article}

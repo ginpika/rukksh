@@ -91,7 +91,7 @@ class ChatEphemeralContextTest {
         var recorder = new ToolExecutionRecorder(new ToolExecutionStore(jdbc), mock(RuntimeEventBus.class));
         runner = new ChatTurnRunner(new AgentRuntime(client), recorder, settings, sessions, messages, om, tools,
                 mock(SubagentToolPort.class), mock(MemoryWriter.class), projects, new ChatTaskRunner(new TaskStore(jdbc)),
-                turns, mock(SessionTodoService.class), context, dispatcher, completion);
+                turns, mock(SessionTodoService.class), context, dispatcher, completion, new ChatLiveStore());
         manifests = new ChatContextManifests(sessions, turns);
         runner.setContextPilot(sources, manifests);
     }
@@ -134,10 +134,19 @@ class ChatEphemeralContextTest {
 
     @Test
     void archivesOversizeLiveToolResultAndReadsExactEvidenceInTheSameTurn() {
-        String log = "INFO health probe ok\n".repeat(2000);
+        verifyEvidence(2000, "");
+    }
+
+    @Test
+    void keepsOriginalMiddleBeyondSharedLoopCap() {
+        verifyEvidence(8000, "end of log\n".repeat(12000));
+    }
+
+    private void verifyEvidence(int lines, String tail) {
+        String log = "INFO health probe ok\n".repeat(lines);
         String evidence = "ERROR root cause 🧩 missing tls certificate";
         when(terminal.run(any(JsonNode.class), eq(TerminalService.SOURCE_CHAT)))
-                .thenReturn(new ToolResult(RunCommandTool.NAME, "{}", log + evidence, false));
+                .thenReturn(new ToolResult(RunCommandTool.NAME, "{}", log + evidence + tail, false));
         when(client.chatRaw(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
             ObjectNode body = inv.getArgument(1);
             recordOutbound(body, inv.getArgument(5));
@@ -153,7 +162,7 @@ class ChatEphemeralContextTest {
             var ref = Pattern.compile("artifact:[1-9][0-9]*").matcher(preview);
             assertTrue(ref.find(), "the reduced live tool result must include its readable artifact reference");
             return toolCall("read", ChatContextSources.TOOL_NAME, om.createObjectNode().put("action", "read")
-                    .put("source", ref.group()).put("offset", log.length()).put("length", 200));
+                    .put("source", ref.group()).put("offset", log.length()).put("length", evidence.codePointCount(0, evidence.length())));
         }).thenAnswer(inv -> {
             ObjectNode body = inv.getArgument(1);
             recordOutbound(body, inv.getArgument(5));
@@ -163,7 +172,7 @@ class ChatEphemeralContextTest {
         });
 
         assertEquals(evidence, chat("根据服务日志找出启动失败的根因"));
-        assertEquals(log + evidence, jdbc.queryForObject(
+        assertEquals(log + evidence + tail, jdbc.queryForObject(
                 "SELECT content FROM task_artifact WHERE kind = 'tool_result'", String.class));
         var outbound = manifests.recent(SESSION, ACTOR, null, 10);
         assertEquals(List.of(2, 1, 0), outbound.stream().map(ChatContextManifests.Manifest::round).toList());

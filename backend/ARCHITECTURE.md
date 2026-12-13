@@ -14,9 +14,10 @@ flowchart TD
     Web --> Coding["AI IDE 编程工作台 (coding/*)"]
     Web --> Heartbeat["后台心跳与常驻职责 (agent/heartbeat)"]
 
-    Chat --> ContextV3["Context Engine v3 (agent/context)"]
+    Chat --> ContextV4["Context Engine v4 (agent/context)"]
     Chat --> Runtime["AgentRuntime (agent/runtime)"]
     Group --> GroupCtx["GroupContextAssembler"]
+    GroupCtx --> ContextV4
     Group --> Runtime
     Heartbeat --> Runner["AgentRunner (agent/runtime)"]
     Subagent["统一有界 SubAgent 引擎 (agent/subagent)"] --> Runner
@@ -35,10 +36,21 @@ flowchart TD
         CWM["ContextWindowManager (多模态安全窗口管理)"]
     end
 
-    ContextV3 --> MemoryV7["Memory v7 个人记忆 (ai/memory)"]
-    ContextV3 --> Knowledge["Document KG & RAG (ai/knowledge)"]
+    ContextV4 --> MemoryV8["Memory v8 个人记忆 & 自我演化 (ai/memory)"]
+    ContextV4 --> Knowledge["Document KG & RAG (ai/knowledge)"]
     SharedLoop --> LLM["OpenAiChatClient / AnthropicMessagesStream (ai/llm)"]
 ```
+
+## 从一轮请求看职责边界
+
+| 阶段 | 负责的代码 | 应保持的行为 |
+| --- | --- | --- |
+| 接受请求 | 单聊 `ChatTurnRunner` 与 `ChatLiveStore`，群聊 `GroupChatService` | 同一会话只有一轮前台生成。同步请求、首个 SSE 事件之前也要拦截回退。 |
+| 选择上下文 | `ContextPlan` 与 `MemoryLiveContext` | 每次尝试复核已选记忆，再拟合出站副本。群聊按消息行保护本轮用户输入，裁剪后合并连续同角色发言。后台由 `WindowGuard` 检查预算。 |
+| 执行与提交 | `AgentRuntime`、`ModelLoop`、`ChatTurnRunner.settleReply` | 单聊把回复、轮次配对、产物与任务终态放在一个短事务里。模型调用在事务外，回答后的提炼故障单独处理。 |
+| 回退 | `ChatSessionService`、`GroupSessionStore`、`TaskStore`、`MemoryRetractionStore` | 用触发轮次、服务端写入的 `turn_key` 和父任务关系定位派生任务。撤回来源并保留审计。迟到回报在提交事务中复核，清空记忆保留已撤回任务的编号。 |
+
+故障复现、验证范围及剩余限制见[第一轮整修记录](../docs/reviews/backend-stability-round1-2026-12-13.md)。
 
 ## 五大核心支柱
 
@@ -46,32 +58,37 @@ flowchart TD
 所有场景（单聊、群聊、子代理、心跳/计划、实名成员委派、AI IDE Coding）共用同一套底层运行协议与韧性机制：
 - **`ModelLoop`**：唯一模型 ↔ 工具往返协议循环；支持派生可取消 `CallControl`、可重试失败指数退避 + 抖动 + `Retry-After`、重试前 `retrying` 流式重置（杜绝 SSE 正文拼接污染）、`tool_choice="none"` 优雅收尾。
 - **`OutputContinuation`**：主线与 Coding 共用的输出截断续接能力——当上游返回 `finish_reason = length | max_tokens` 时，丢弃不完整 `tool_calls`、累积纯文本段并自动续接。
-- **`ToolOutputSpill`**：统一超长工具输出落盘保护，避免单次 MB 级工具输出膨胀 `chat_message.tool_rounds` 与 JVM 堆。
-- **`ToolBatchExecutor`**：跨场景共享的有界并发（`MAX_PARALLEL=4`）虚拟线程批执行器，自动透传 `UserScope` / `MemoryScopeCtx` / `AgentScope`，取消信号即时穿透。
-- **`AgentRunner` & `TaskRecovery`**：运行中逐轮落结构化 JSON `memory_checkpoint`（含 `work` 数组供 `WorkingSetRestorer` 重启还原），异常/取消兜底落终态（零僵尸 `running` 任务），重启时将中断在途的 `tool_execution` 置为 `uncertain`。
+- **工具原文和预览**。单聊在共享循环截断前保存允许回读的完整结果，按任务和会话校验 `artifact`，用 `read_context_source` 分页。Coding 的 `read_spill` 仅接受当前运行的逻辑句柄。无法保留原文时提示缩小范围。
+- **`ToolBatchExecutor`**：跨场景共享的分段并行批执行器（连续只读段按 `MAX_PARALLEL=4` 虚拟线程并发，写操作作为串行屏障），自动透传 `UserScope` / `MemoryScopeCtx` / `AgentScope`，取消信号即时向同批兄弟任务广播。
+- **`AgentRunner` & `TaskRecovery`**：后台执行统一接入 `ContextWindowManager.WindowGuard` 发送前窗口准入与熔断保护；运行中逐轮落结构化 JSON `memory_checkpoint`（含 `work` 数组供 `WorkingSetRestorer` 重启还原），异常/取消兜底落终态，`ToolExecutionRecorder` 识别软/硬失败并记录演化信号，重启时将中断在途的 `tool_execution` 置为 `uncertain`。
 
-### 2. Memory v7 个人记忆与 Document KG 物理分离（`ai/memory` ↔ `ai/knowledge`）
-- **物理隔离、联邦召回**：个人长期记忆（`graph_claim` / `USER` & `AGENT` & `PROJECT`）与文档知识图谱（`graph_entity` / `graph_relation`，`namespace='knowledge'`）物理分离；知识图谱实体不再向 `graph_claim` 写入 JSON 镜像，清空个人记忆（`MemoryItemStore.clearAll(true)`）绝不误删文档知识图谱。
-- **证据与写入权限**。自动提炼按条核对服务端标记的用户原话。个人模式可写入最长有效期为 30 天的软偏好，并记录 Agent 执行与原话引用。全局规则由用户在记忆管理中创建、批准、编辑或撤回。
-- **时间演化与预算护栏**。`MemoryItemRecall` 按作用域结合时间衰减、`access_count` 与 `salience` 排序。`MemorySnapshotBuilder` 为普通 `USER` 画像设置独立预算。确认过的全局规则进入 `Layer.TASK / Trust.AUTHORITATIVE_STATE`，早期自动写入的规则和动态召回进入 `Layer.EVIDENCE / Trust.DATA`。
-- **出站前复核与夜间整理**。单聊、Coding 与原本会注入记忆的后台运行在每次模型尝试前按当前作用域复核已入选的条目。复核跟随同一范围内仍获授权的取代链。`MemoryMaintenanceService` 定期清理过期快照并归档长期未访问的低显著度情节。
+### 2. Memory v8 个人记忆、自我演化与 Document KG 边界（`ai/memory` ↔ `ai/knowledge`）
+- **存储边界**。个人长期记忆与部分知识关系共用 `graph_claim`，通过归属、命名空间和来源类型区分。个人记忆的可见性、体检（`MemoryHealthService`）、目录（`MemoryCatalogService`）、巩固（`active()`）与双时态查询（`asOf()`）均严格排除 `owner='KNOWLEDGE'` 与内部项目文档/锚点/图元数据。
+- **信念修正、偏好冲突与权限**。`MemoryExtractor` 仅对规范化正文精确相等走零成本 `NOOP`，所有数值/版本/否定更正及自动推断软偏好均进入冲突裁决（`SUPERSEDE`/`UPDATE`）；`UserProfileService` 重复印证软偏好时自动续期 30 天、抬升 `salience` 并自动提交 `repeated` 候选；`MemoryEditService` 严禁 Agent 改写 `manual`/`pinned` 用户正式画像。
+- **有界延迟召回与发送前复核**。`EmbeddingClient` 与 `RerankClient` 在交互读路径启用线程级超时护栏（默认 1.8s / 1.5s，零重试 + 60s LRU 查询向量缓存），超时无缝降级本地词法；`MemoryItemRecall` 精排后不再回填未精排尾部噪声。`MemoryLiveContext` 每次按已选 ID 复核可见性和工作项状态。共享撤权和工作项归档不一定写入 `memory_revision`。
+- **统一事件回读与撤回闭环**。`graph_episode` 持有完整索引化元数据（`kind/actor/title/agent_id/project_id/session_id/task_id/identity`），`MemoryRecall`（`mode="event"`）按授权与去重合并 `graph_episode` 与 `memory_event`；回退时联动撤回 `ingest:*`/`window:*` 副本及依赖经验。
+- **经验与人工审阅**。按成员配置手动、审阅、主动三档。`reflect_and_learn` 记录带来源的假设，自评按独立任务或群提问去重，仅供参考。模型读取要求人工确认，旧库自评通过的记录也须复核。用户可以单独发布改写后的通用原则。项目停用、虚构身份、临时会话和总开关在模型入口生效。
+- **回答依据**。`lesson_delivery` 按提交时选中的经验编号保存与单聊轮次的关系，不依赖保留完整模型请求。输入证据和模型实际采纳是两件事。撤回会扣回已删除任务产生的自评，停用来源失效的经验，并阻止失效任务再次写回。
+- **临时对话**。创建时设置 `memory_off`，分支继承。临时对话关闭个人记忆、经验、图谱与跨任务委派。历史消息、附件、会话内工具证据和执行记录仍保留。
 
-### 3. Context Engine v3（`agent/context` + `agent/chat`）
-- **稳定缓存前缀**。
+### 3. Context Engine v4（`agent/context` + `agent/chat` + `agent/group`）
+- **Tier-1 微压缩与逐次发送**。单聊与群聊在工具往返与重试时通过 `ContextPlan` 重建出站副本：超预算时优先对陈旧在途工具结果做 Tier-1 原地微压缩（归档并收束为紧凑指针，保留 `tool_calls/tool_call_id` 配对），保护历史对话与本轮记忆/RAG；`read_context_source` 支持 `pattern` 正则行筛选与 `start_line/end_line` 行读；没有归档回调的场景（如群聊）会裁剪工具正文。必选输入仍超窗时在本地拒绝发送。详见[第七轮评审](../docs/reviews/agent-architecture-review-round7-2026-12-13.md)。
+- **稳定缓存前缀与线格式校准**。
   - `tools` 顺序恒定为 `[core..., read_context_source, sticky_deferred...]`，粘性延迟工具持久化在 `hub_session.loaded_tools_json` 中；
-  - `ChatSteering` 以尾部提醒追加轮内补充。单聊和 Coding 原位更新或移除过时的记忆片段，其余内容保持稳定。规则继续走权威任务层，召回资料走证据层。
-  - `CalibratedTokenEstimator` 基于供应商真实 `prompt_tokens` 做在线 EWMA 校准，多模态图片固定成本核算，彻底消除 Base64 图像导致的错误溢出与压缩风暴。
-- **保留 R1 Role-Play Scene Fork，移除 R2/R3 历史包袱**：完整保留 `hub_session.scene_fork_enabled` 与 `ChatScenes` 副本分叉/合并/丢弃能力；移除跨分支关联失忆（R2）与派生回复级联隐藏（R3），分支会话独立演进。
-- **SQL 切片与条件结算**。`ContextProvider.fragmentsAfter(req, cutoff)` 按压缩水位取历史。`ChatCompactionService` 按轮次关联场景插话，并核验授权版本、工作段与旧快照后提交摘要。结束普通任务段时清理上一普通段摘要。支线结算返回原主线。改绑会话时结束旧活动场景并使其压缩快照失效。
-- **Coding 重复压缩**。将用户目标、实时记忆与已有摘要分开处理。压缩模型接收历史交接与历史对话，实时记忆在压缩后附回已有的用户输入位置。
+  - `AnthropicMessagesRequest` 将 Breakpoint #3 稳定锚定在活跃工具轮之前的最后历史 `assistant` 上，BP #4 落在尾部最新消息，避免多轮工具循环让跨轮历史缓存失活；
+  - `CalibratedTokenEstimator` 基于真实出站 `wire` payload 按 `(provider, model, apiFormat, hasTools)` 分桶做在线 EWMA 校准，自动跳过含图请求与内部 `_anthropic_content`/`signature` 字段；
+  - `ChatSteering` 以尾部提醒追加轮内补充，单聊、群聊与演化提供者均通过动态尾部提醒注入，不破坏静态前缀。
+- **保留 R1 Role-Play Scene Fork，移除 R2/R3 历史包袱**：完整保留 `hub_session.scene_fork_enabled` 与 `ChatScenes` 副本分叉/合并/丢弃能力；轮中 `settle` 仍保持该轮 `FICTION` 身份防渗漏。
+- **SQL 切片、条件结算与压缩熔断**。`ContextProvider.fragmentsAfter(req, cutoff)` 按压缩水位取历史；`ChatCompactionService` 在阶段压缩收口时联动蒸馏本会话工作集；`ContextWindowManager.WindowGuard` 为 Coding 与后台执行提供连续不收敛熔断保护与滞回压缩。
 - **Anthropic 缓存写入全链路计费**：完整采集并计价 `cache_creation_input_tokens`（默认 `1.25×` 或显式 `cache_write_per_million`）。
 
 ### 4. 五大多智能体协同场景与统一 SubAgent 内核
-- **单聊委派（`agent/subagent`）**：单一有界、可取消的 SubAgent 执行内核（同步/异步均过 `concurrency` 信号量、`CallControl` 取消登记与步数上限）；`ScopedSubagentRun` 支持 `round == MAX_MODEL_CALLS` 的 `tool_choice="none"` 优雅收尾；`SubagentDeliveryService` 固定批次总结的 `sceneId` 与原报告一致。
-- **多智能体群聊（`agent/group`）**：Grok 风格无状态机群聊，使用独立 `hub_session.routing_mode` 列、轮次串行防交错、`[PASS]` 首部缓冲防 SSE 闪现、`MemoryEvidence.ref` 标准 JSON 记忆取证、回退联动记忆撤回及内联窗口溢出兜底。
-- **后台心跳与常驻职责（`agent/heartbeat`）**：受控轮数 + 停机即取消 + `delegate_subagent` 与 `delegate_heartbeat` 共享单拍配额 + 后台工具面过滤不可路由工具（`chrome`/`web_browser`/`coding_task`）。
-- **实名成员异步消息（`agent/peer`）**：独立有界轮数与停机可取消，共享知识检索且隔离收件成员私有记忆。
-- **AI IDE 编程工作台（`coding/*`）**：独立沙箱副本、基线 Diff、操作日志与多角色只读专家（`CodingSubagents`），复用 `ModelLoop`、`ToolBatchExecutor`、`ContextWindowManager` 与 `CodingMemory`。
+- **单聊委派（`agent/subagent`）**：单一有界、可取消的 SubAgent 执行内核；`SubagentContextProvider` 改用日粒度日期保护跨子代理缓存前缀。
+- **多智能体群聊**。按群维护前端消息、草稿与流状态。`group_turn` 在成员发言前关联触发消息和快照。回退事务校验同群用户消息及所见最后一条消息，更新版本、撤销来源、删除消息，任一步失败均回滚。压缩只在版本、项目、原摘要同时匹配时提交。界面向前分页，模型按压缩水位读精简列。
+- **工具结果**。终端、编程、工作项目和待办通过结构化状态交付。旧工具由兼容适配器处理。稳定投递编号按会话、轮次和调用编号去重。结果不明的操作可在成员详情核对，核对仅改审计记录。已有外部效果不会随回退撤销。
+- **后台心跳**。手动模式停止自动唤醒。默认审阅模式仅按已启用的职责唤醒。主动模式额外领取无项目范围内未恢复的同会话同工具重复失败或有效交接。成功确认，无动作也完成，失败冷却 15 分钟，最多三次。每日自动运行次数、Token、人民币费用在派发前核验，已开始的调用可能超预算。详见[第九轮整改记录](../docs/reviews/round9-implementation.md)。
+- **实名成员异步消息（`agent/peer`）**：独立有界轮数、统一窗口准入与停机可取消，共享知识检索且隔离收件成员私有记忆。结果回投来源会话，不作为收件人的全局记忆提炼。
+- **AI IDE 编程工作台（`coding/*`）**：独立沙箱副本、基线 Diff、操作日志与多角色只读专家（`CodingSubagents` 补齐重试准入与 `ResolvedModel`），复用 `ModelLoop`、`ToolBatchExecutor`、`ContextWindowManager` 与 `CodingMemory`。
 
 ### 5. 模块边界与分层守门
 `LayeringTest`（ArchUnit）在每次构建时强制守门：
@@ -89,7 +106,7 @@ flowchart TD
 | 单聊循环、停止、插话与流式重置 | `agent/chat/ChatTurnRunner`、`ChatSteering`、`ChatLiveStore` |
 | 上下文装配、KV-Cache 与 Role-Play Scene | `agent/chat/ChatContextService`、`ChatScenes`、`agent/context/ContextBuilder`、`ContextPlan` |
 | 共享模型循环、截断续接与超长输出落盘 | `ai/runtime/ModelLoop`、`OutputContinuation`、`ToolOutputSpill`、`ToolBatchExecutor`、`CalibratedTokenEstimator` |
-| 个人记忆 v7 与维护整理 | `ai/memory/MemoryPolicy`、`MemorySnapshotBuilder`、`MemoryLiveContext`、`MemoryMaintenanceService` |
+| 个人记忆 v8、维护整理与自我演化 | `ai/memory/MemoryPolicy`、`MemoryExtractor`、`MemoryBudget`、`MemoryLiveContext`、`MemoryMaintenanceService`、`ai/memory/evolution/CognitiveEvolutionStore`、`agent/context/EvolutionContextProvider` |
 | 文档知识图谱与中英文混合 RAG | `ai/knowledge/store/GraphStore`、`ChunkStore`、`retrieval/FastSearchService`、`KeywordRecaller`、`EntityEnricher` |
 | 统一有界 SubAgent 与投递 | `agent/subagent/SubagentService`、`ScopedSubagentRun`、`agent/chat/SubagentDeliveryService` |
 | 多智能体群聊 | `agent/group/GroupChatService`、`GroupContextAssembler`、`GroupFloorScheduler`、`GroupSessionStore` |

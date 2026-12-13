@@ -2063,7 +2063,7 @@ export default function Home({ connErr }: Props) {
                     那边就是一张空桌——发出第一句时后端按全体名册开一桌） */}
                 <button
                   type="button"
-                  onClick={() => window.location.assign('#/groups')}
+                  onClick={() => window.location.assign('#/')}
                   title="打开多智能体群聊"
                   className="ba-home-slider-btn flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-1.5 text-base font-medium text-muted transition hover:text-fg"
                 >

@@ -137,7 +137,35 @@ public class TurnStore {
         jdbc.update("DELETE FROM chat_turn WHERE session_id = ?", sessionId);
     }
 
-    /** 按 Turn id 与 sessionId 查询绑定回复消息的请求上下文 JSON（供记忆快照观察关联）。 */
+    /** Only persist identifiers selected for an actual model submission. */
+    public void recordDelivery(long turnId, String session, long lessonId) {
+        jdbc.update("""
+                INSERT OR IGNORE INTO lesson_delivery(turn_id,lesson_id)
+                SELECT t.id,a.id FROM chat_turn t
+                JOIN hub_session h ON h.id=t.session_id AND COALESCE(h.memory_off,0)=0
+                JOIN chat_message m ON m.id=t.trigger_message_id AND m.session_id=t.session_id
+                JOIN agent_lesson a ON a.id=? AND a.agent_id=COALESCE(h.agent_id,'builtin')
+                JOIN lesson_review r ON r.lesson_id=a.id
+                WHERE t.id=? AND t.session_id=? AND a.status<>'retired'
+                AND (a.project_id IS NULL OR a.project_id=h.project_id)
+                """, lessonId, turnId, session);
+    }
+
+    public List<String> deliveredLessons(long turnId, String session) {
+        return jdbc.query("""
+                SELECT a.id,a.source_refs,a.status FROM lesson_delivery d
+                JOIN agent_lesson a ON a.id=d.lesson_id
+                JOIN chat_turn t ON t.id=d.turn_id JOIN chat_message m ON m.id=t.reply_message_id
+                WHERE d.turn_id=? AND t.session_id=? AND m.session_id=t.session_id
+                ORDER BY a.id
+                """,(rs,n)->{
+            String label = "经验 #" + rs.getLong(1);
+            if ("retired".equals(rs.getString(3))) return label + "（已停用）";
+            var sources = cc.ginpika.rukksh.ai.memory.MemoryEvidence.references(rs.getString(2));
+            return label + (sources.isEmpty() ? "（旧记录无来源）" : " · 来源 " + String.join("、",sources));
+        },turnId,session);
+    }
+
     public List<String> replyContexts(String turnId, String sessionId) {
         return jdbc.query(
                 "SELECT m.context FROM chat_turn t JOIN chat_message m ON m.id=t.reply_message_id "

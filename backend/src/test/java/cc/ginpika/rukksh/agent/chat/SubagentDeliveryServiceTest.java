@@ -198,4 +198,14 @@ class SubagentDeliveryServiceTest {
     private void batch() {
         delivery.onSubagentBatchDone(new SubagentBatchDoneEvent(SESSION, "batch", List.of(EXEC), true));
     }
+
+    @Test void legacyDelegationCannotPublishAfterRewindDuringSynthesis() {
+        when(scope.retracted(EXEC)).thenReturn(false, true);
+        doAnswer(call -> "过期总结").when(synthesizer).synthesize(eq(TARGET), anyList(), eq("pending"));
+        delivery.onSubagentBatchDone(new SubagentBatchDoneEvent(SESSION, "pending", List.of(EXEC)));
+        delivery.onSubagentReport(new SubagentReportEvent(SESSION, "任务", EXEC, "done", "迟到", null));
+        assertTrue(messages.listBySession(SESSION).isEmpty());
+        assertFalse(sessions.findById(SESSION).orElseThrow().unread());
+        verifyNoInteractions(events);
+    }
 }

@@ -70,10 +70,15 @@ public final class ToolOutput {
         }
     }
 
+    public static boolean isImageBlock(JsonNode node) {
+        String type = node.path("type").asText();
+        return "image_url".equals(type) || ("image".equals(type) && node.path("source").isObject());
+    }
+
     /** Data URLs are image tokens, not millions of characters of natural-language input. */
     public static long estimateTokens(JsonNode node) {
         if (node == null || node.isNull()) return 0;
-        if ("image_url".equals(node.path("type").asText())) return 4096;
+        if (isImageBlock(node)) return 4096;
         if (node.isTextual()) return cc.ginpika.rukksh.stats.TokenUsageService.estimateTokens(node.asText());
         long total = 0;
         for (JsonNode child : node) total += estimateTokens(child);

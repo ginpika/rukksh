@@ -346,7 +346,7 @@ public class SubagentService implements SubagentToolPort {
                     MemoryScopeCtx.run(memScope(agentId, null, execId),
                             () -> AgentScope.run(agentId, () -> runner.run(req, execId, control, DEFAULT_SUBAGENT_MAX_ROUNDS))));
         } catch (RuntimeException e) {
-            tasks.finish(execId, false);
+            store.failExec(execId, e.getMessage());
             throw e;
         }
     }
@@ -392,6 +392,13 @@ public class SubagentService implements SubagentToolPort {
         if (instruction.isEmpty()) {
             return "缺少 instruction：子代理看不到当前对话，请把要它查什么、产出什么写清楚。";
         }
+        // 来源只取服务端作用域。重跑沿用持久化的同一轮次，不能接受模型自行指定轮次。
+        ObjectNode payload = ((ObjectNode) args).deepCopy();
+        payload.remove("turn_key");
+        var origin = MemoryScopeCtx.get();
+        if (origin != null && origin.turnId() != null && Objects.equals(hubId, origin.sessionId())) {
+            payload.put("turn_key", "turn:" + origin.turnId());
+        }
         // 若调用方未通过 openRun 预先登记 runId（如群聊直接传入随机 UUID），由本服务自建自收批次，避免 pending/batchHub 泄漏
         boolean selfManagedBatch = (runId == null || !pending.containsKey(runId));
         String batchId = selfManagedBatch ? openRun(agentId, "chat") : runId;
@@ -407,7 +414,7 @@ public class SubagentService implements SubagentToolPort {
             try {
                 var req = MemoryScopeCtx.run(inherited, () -> request(batch, agentId,
                         title(args.path("name").asText(""), instruction), instruction,
-                        names(args.path("tools")), hubId, inherited.taskId(), hubId, args.toString()));
+                        names(args.path("tools")), hubId, inherited.taskId(), hubId, payload.toString()));
                 long execId = runner.openExec(req);
                 var outcome = executeBounded(execId, hubId, control ->
                         MemoryScopeCtx.run(memScope(agentId, hubId, execId),
@@ -424,7 +431,7 @@ public class SubagentService implements SubagentToolPort {
                 }
             }
         }
-        long execId = spawn(args, agentId, batchId, hubId, null);
+        long execId = spawn(payload, agentId, batchId, hubId, origin == null ? null : origin.taskId());
         return receipt(execId, title(args.path("name").asText(""), instruction));
     }
 
@@ -581,7 +588,7 @@ public class SubagentService implements SubagentToolPort {
      */
     public long rerunTask(String agentId, long taskId, String actorId) {
         TaskStore.TaskRow task = tasks.task(taskId).orElse(null);
-        if (task == null || !TaskStore.KIND_SUBAGENT.equals(task.kind()) || task.payload() == null) {
+        if (task == null || !TaskStore.KIND_SUBAGENT.equals(task.kind()) || task.payload() == null || tasks.retracted(taskId)) {
             return -1;
         }
         /* 幂等（STEP 4）：原任务还在跑就别重跑——重跑按钮点两下不该派两次同样的活。
@@ -665,7 +672,7 @@ public class SubagentService implements SubagentToolPort {
                                 () -> runner.run(req, execId, control, DEFAULT_SUBAGENT_MAX_ROUNDS)));
                     } catch (RuntimeException e) {
                         log.warn("子代理「{}」执行失败：{}", req.title(), e.getMessage());
-                        store.finishExec(execId, "failed", null, null, null, e.getMessage());
+                        store.failExec(execId, e.getMessage());
                         return new AgentRunner.Outcome(execId, "failed", null, e.getMessage());
                     }
                 });
@@ -735,6 +742,7 @@ public class SubagentService implements SubagentToolPort {
         int shown = 0;
         var current = MemoryScopeCtx.get();
         for (Long id : ordered) {
+            if (tasks.retracted(id)) continue;
             if (scope.scoped(id) && (current == null || !Objects.equals(hubId, current.sessionId())
                     || !scope.visible(id, hubId, current.agentOrBuiltin(), current.projectId()))) {
                 continue;

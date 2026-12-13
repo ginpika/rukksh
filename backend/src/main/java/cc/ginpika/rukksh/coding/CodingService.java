@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.coding;
 
+import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.shared.error.DomainException;
 
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
@@ -114,24 +115,37 @@ public class CodingService {
         return assistantTool(owner,args,requestKey,null);
     }
     public String assistantTool(String owner,JsonNode args,String requestKey,String sessionId){
+        return assistantResult(owner,args,requestKey,sessionId).content();
+    }
+
+    public ToolResult assistantResult(String owner,JsonNode args,String requestKey,String sessionId) {
+        String name = cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME;
         try {
             var command=cc.ginpika.rukksh.coding.integration.CodingTaskCommand.parse(args);
-            return executeAssistantTool(owner,command.args(),requestKey==null || requestKey.isBlank()?UUID.randomUUID().toString():requestKey,sessionId,command.aliased());
+            String result = executeAssistantTool(owner,command.args(),requestKey==null || requestKey.isBlank()?UUID.randomUUID().toString():requestKey,sessionId,command.aliased());
+            return new ToolResult(name,args.toString(),result,false,ToolResult.Status.DONE);
         } catch(IllegalArgumentException error) {
-            return json.createObjectNode().put("code","INVALID_ARGUMENT").put("error",error.getMessage()).toString();
+            String detail = json.createObjectNode().put("code","INVALID_ARGUMENT").put("error",error.getMessage()).toString();
+            return new ToolResult(name,args.toString(),detail,false,ToolResult.Status.DENIED);
+        } catch (CancellationException error) {
+            throw error;
+        } catch (Exception error) {
+            return new ToolResult(name,args.toString(),"编程任务操作失败："+error.getMessage(),false,
+                    Set.of("start","message","resume","cancel").contains(args.path("action").asText())
+                            ? ToolResult.Status.UNCERTAIN : ToolResult.Status.FAILED);
         }
     }
-    private String executeAssistantTool(String owner,JsonNode args,String requestKey,String sessionId,boolean aliased){
-        if(owner==null || owner.isBlank()){return "当前执行缺少已认证用户身份，请从编程工作台发起任务。";}
+    private String executeAssistantTool(String owner,JsonNode args,String requestKey,String sessionId,boolean aliased) throws Exception {
+        if(owner==null || owner.isBlank()){throw new IllegalArgumentException("当前执行缺少已认证用户身份，请从编程工作台发起任务。");}
         try{
             var scope=projectWorkspaces.scope(sessionId);
             String repository=scope!=null && scope.constrained() ? scope.repositoryId() : null;
             if(scope!=null && scope.constrained()) {
-                if(repository==null) return "项目未绑定工作目录，未执行。请在项目详情页绑定工作目录；不能自行选择其他现有项目。";
+                if(repository==null) throw new IllegalArgumentException("项目未绑定工作目录，未执行。请在项目详情页绑定工作目录；不能自行选择其他现有项目。");
                 String action=args.path("action").asText();
-                if("start".equals(action) && !repository.equals(args.path("repositoryId").asText())) return "只能在当前项目绑定的目录内创建编程任务，未执行。";
+                if("start".equals(action) && !repository.equals(args.path("repositoryId").asText())) throw new IllegalArgumentException("只能在当前项目绑定的目录内创建编程任务，未执行。");
                 if(!Set.of("start","list").contains(action) && !repository.equals(require(owner,args.path("runId").asText()).repositoryId()))
-                    return "该编程任务不属于当前项目绑定的目录，未执行。";
+                    throw new IllegalArgumentException("该编程任务不属于当前项目绑定的目录，未执行。");
             }
             return switch(args.path("action").asText()){
                 case "list" -> {enabled();yield json.writeValueAsString(Map.of("agent",agent.profile(),
@@ -147,8 +161,8 @@ public class CodingService {
                 case "operations" -> json.writeValueAsString(operations(owner,args.path("runId").asText()));
                 case "start" -> {
                     String mode=args.path("mode").asText("PLAN");
-                    if(!Set.of("PLAN","EDIT","EXECUTE").contains(mode))yield "mode 只能是 PLAN/EDIT/EXECUTE。";
-                    if("EXECUTE".equals(mode))yield "对话工具仅支持 PLAN/EDIT；如需命令执行（EXECUTE）请在 AI IDE 工作台发起。";
+                    if(!Set.of("PLAN","EDIT","EXECUTE").contains(mode))throw new IllegalArgumentException("mode 只能是 PLAN/EDIT/EXECUTE。");
+                    if("EXECUTE".equals(mode))throw new IllegalArgumentException("对话工具仅支持 PLAN/EDIT；如需命令执行（EXECUTE）请在 AI IDE 工作台发起。");
                     var request=new StartRun(args.path("repositoryId").asText(),args.path("prompt").asText(),null,Mode.valueOf(mode),Runner.DOCKER,null);
                     var run=submit(owner,request,requestKey);
                     store.linkConversation(owner,run.id(),sessionId,AgentScope.get());
@@ -157,13 +171,13 @@ public class CodingService {
                 case "message", "resume" -> {
                     synchronized(lockFor(args.path("runId").asText())) {
                     Run run=require(owner,args.path("runId").asText());
-                    if(run.mode()==Mode.EXECUTE){yield "命令执行任务的补充与继续请由用户在编程工作台操作。";}
+                    if(run.mode()==Mode.EXECUTE){throw new IllegalArgumentException("命令执行任务的补充与继续请由用户在编程工作台操作。");}
                     Mode nextMode=args.hasNonNull("mode")?Mode.valueOf(args.path("mode").asText()):null;
-                    if(nextMode==Mode.EXECUTE)yield "EXECUTE 模式请在编程工作台操作。";
+                    if(nextMode==Mode.EXECUTE)throw new IllegalArgumentException("EXECUTE 模式请在编程工作台操作。");
                     String input=args.path("input").asText();
                     var previous=store.receipt(run.id(),requestKey);
                     if(previous!=null) {
-                        if(!input.isBlank() && !input.equals(previous.acceptedInput()) || nextMode!=null && !nextMode.name().equals(previous.requestedMode()))yield "相同请求标识对应不同指令或模式，未执行。";
+                        if(!input.isBlank() && !input.equals(previous.acceptedInput()) || nextMode!=null && !nextMode.name().equals(previous.requestedMode()))throw new IllegalArgumentException("相同请求标识对应不同指令或模式，未执行。");
                         yield json.writeValueAsString(Map.of("run",run,"receipt",previous,"replayed",true));
                     }
                     if("resume".equals(args.path("action").asText()) && !active.containsKey(run.id()) && (nextMode==null || nextMode==run.mode())) {
@@ -177,14 +191,13 @@ public class CodingService {
                     }
                 }
                 case "cancel" -> json.writeValueAsString(cancel(owner,args.path("runId").asText()));
-                default -> "未知编程动作";
+                default -> throw new IllegalArgumentException("未知编程动作");
             };
         }catch(CodingWorkspace.ApplicationConflict error){
             Run run=require(owner,args.path("runId").asText());
-            return json.createObjectNode().put("code","APPLICATION_CONFLICT").put("reason",error.getMessage())
-                    .put("runId",run.id()).put("artifactHash",run.artifactHash()==null?"":run.artifactHash()).toString();
-        }catch(CancellationException error){throw error;}
-        catch(Exception error){return "编程任务操作失败："+error.getMessage();}
+            throw new IllegalArgumentException(json.createObjectNode().put("code","APPLICATION_CONFLICT").put("reason",error.getMessage())
+                    .put("runId",run.id()).put("artifactHash",run.artifactHash()==null?"":run.artifactHash()).toString());
+        }
     }
     /** Model-facing reads wait on the existing execution, rather than spending model turns polling it. */
     private Run awaitResult(String owner,String id) {

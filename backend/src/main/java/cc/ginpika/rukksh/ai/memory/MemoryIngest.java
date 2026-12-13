@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
 /** Persistent, source-linked extraction queue. Conversation latency is isolated from model work. */
 @Component
 public class MemoryIngest {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cc.ginpika.rukksh.ai.core.MemoryAccess access;
     private static final Logger log=LoggerFactory.getLogger(MemoryIngest.class);
     /** 助手长回复（代码粘贴/日志分析）送提炼前限长，避免一轮对话扇出多个冗余 12K 提炼窗口。 */
     private static final int ASSISTANT_INGEST_CLIP = 4_000;
@@ -43,6 +45,7 @@ public class MemoryIngest {
         if(!props.isEnabled() || session==null || user==null || user.isBlank()) return;
         MemoryExec scope=ScopeGuard.resolve(exec);
         if(!ScopeGuard.allowWrite(props,scope,"MemoryIngest.tap")) return;
+        if(access!=null && !access.allowed(scope)) return;
         boolean explicit=MemoryExtractor.isExplicit(user);
         String strippedUser = user.strip();
         String normalizedFiller = strippedUser.toLowerCase(java.util.Locale.ROOT).replaceAll("[。！？!?.，,~～\\s]+", "");
@@ -65,6 +68,7 @@ public class MemoryIngest {
     public void tapExec(MemoryExec explicit,String title,String output) {
         MemoryExec exec=ScopeGuard.resolve(explicit);
         if(!props.isEnabled() || exec==null || output==null || output.isBlank()) return;
+        if(access!=null && !access.allowed(exec)) return;
         String text="【"+(title==null?"执行结论":title)+"】\n"+output;
         String refs=exec.taskId()==null?null:MemoryEvidence.ref("task",exec.taskId(),text);
         refs=MemoryTime.anchor(refs,props.getTimeZone());

@@ -6,6 +6,7 @@ import cc.ginpika.rukksh.coding.dto.CodingDtos;
 import cc.ginpika.rukksh.coding.workspace.WorkspaceProjects;
 import cc.ginpika.rukksh.shared.error.DomainException;
 import com.fasterxml.jackson.databind.JsonNode;
+import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -99,17 +100,23 @@ public class ProjectWorkspaceService {
     }
 
     public String terminalForProject(JsonNode call, String projectId, Set<String> allowed, TerminalService terminal) {
+        return projectResult(call, projectId, allowed, terminal).content();
+    }
+
+    public ToolResult projectResult(JsonNode call, String projectId, Set<String> allowed, TerminalService terminal) {
+        String name = call.path("function").path("name").asText();
+        String args = call.path("function").path("arguments").asText();
         try {
             Location p = forProject(projectId);
             if (p == null) {
-                return terminal.run(call, TerminalService.SOURCE_CHAT, allowed).content();
+                return terminal.run(call, TerminalService.SOURCE_CHAT, allowed);
             }
             if (!p.enabled()) {
-                return "项目绑定已失效或工作空间未启用，未执行；请重新核对项目工作空间绑定。";
+                return new ToolResult(name, args, "项目绑定已失效或工作空间未启用，未执行；请重新核对项目工作空间绑定。", false, ToolResult.Status.DENIED);
             }
-            return terminal.runScoped(call, TerminalService.SOURCE_CHAT, allowed, p.workspaceId(), p.root()).content();
+            return terminal.runScoped(call, TerminalService.SOURCE_CHAT, allowed, p.workspaceId(), p.root());
         } catch (DomainException error) {
-            return "项目工作目录不可用，未执行：" + error.getMessage();
+            return new ToolResult(name, args, "项目工作目录不可用，未执行：" + error.getMessage(), false, ToolResult.Status.DENIED);
         }
     }
 }

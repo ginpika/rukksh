@@ -14,12 +14,12 @@
     "test:graph:browser": "node tests/graph-browser-check.mjs",
     "bench:graph": "node tests/graph-layout-benchmark.mjs",
     "test:chat": "node --test tests/settled-chat.test.cjs tests/user-question.test.cjs",
+    "test:conversation:browser": "node tests/conversation-browser-check.mjs",
     "test:chat:questions:browser": "node tests/user-question-browser-check.mjs",
     "test:chat:browser": "node tests/chat-markdown-browser-check.mjs",
     "test:agents:browser": "node tests/agent-capabilities-browser-check.mjs",
     "test:web": "node --test tests/readable-url.test.mjs tests/browser-wheel.test.mjs",
-    "test:economy": "node --test tests/economy.test.mjs tests/navigation.test.mjs tests/browser-wheel.test.mjs",
-    "test:economy:browser": "node tests/economy-browser-check.mjs",
+    "test:navigation": "node --test tests/navigation.test.mjs",
     "test:coding": "node --test tests/coding-page.test.mjs",
     "test:workspace:browser": "node tests/workspace-shell-browser-check.mjs",
     "test:workspace:docker:browser": "node tests/workspace-docker-browser-check.mjs",
@@ -34,6 +34,8 @@
     "test:workflow:browser": "node tests/workflow-browser-check.mjs",
     "test:collaboration": "node --test tests/collaboration.test.mjs",
     "test:collaboration:browser": "node tests/collaboration-browser-check.mjs",
+    "test:dashboard": "node --test tests/dashboard-tabs.test.mjs",
+    "test:dashboard:browser": "node tests/dashboard-window-browser-check.mjs",
     "test:home:browser": "node tests/home-navigation-browser-check.mjs"
   },
   "dependencies": {

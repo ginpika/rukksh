@@ -7,9 +7,53 @@ export type BrowserView = {
   totalChars: number; offset: number; elements: WebElement[]; blocked: boolean; screenshot: string | null
 }
 export type BrowserCommand = {
-  browserId?: string; action: 'open' | 'read' | 'click' | 'fill' | 'press' | 'scroll' | 'back' | 'close' | 'type' | 'drag' | 'double_click'
+  browserId?: string
+  action: 'open' | 'read' | 'click' | 'fill' | 'press' | 'scroll' | 'back' | 'forward' | 'reload' | 'close' | 'type' | 'drag' | 'double_click'
   url?: string; ref?: string; text?: string; offset?: number
   x?: number; y?: number; deltaX?: number; deltaY?: number
+}
+export type LiveBrowserView = {
+  browserId: string
+  chatSessionId: string | null
+  ownerKind: 'user' | 'agent'
+  agentId: string | null
+  shared: boolean
+  url: string
+  title: string
+  elements: WebElement[]
+  blocked: boolean
+  screenshot: string | null
+  lastAction: string | null
+  lastDetail: string | null
+  lastActor: 'user' | 'agent' | 'system' | null
+  lastX: number | null
+  lastY: number | null
+  updatedAt: number
+}
+export type BrowserEvent = {
+  seq: number
+  kind: 'opened' | 'action' | 'sharing' | 'closed'
+  browserId: string
+  chatSessionId: string | null
+  ownerKind: 'user' | 'agent'
+  actor: 'user' | 'agent' | 'system'
+  agentId: string | null
+  action: string
+  detail: string
+  x: number | null
+  y: number | null
+  url: string
+  title: string
+  shared: boolean
+  blocked: boolean
+  screenshot: string | null
+  at: number
+}
+export type OpenBrowserRequest = {
+  browserId?: string | null
+  url: string
+  chatSessionId?: string | null
+  shared?: boolean
 }
 export type Paragraph = { id: string; text: string }
 export type MediaOptions = { images: boolean; audio: boolean; video: boolean }
@@ -37,6 +81,63 @@ export type SnapshotImageCatalog = {
 
 export const browserCommand = (command: BrowserCommand) => requestJson<BrowserView | null>('/api/web/browser', { method: 'POST', body: JSON.stringify(command) })
 export const browserViews = (chatSessionId?: string) => requestJson<BrowserView[]>(`/api/web/browser${chatSessionId ? `?chatSessionId=${encodeURIComponent(chatSessionId)}` : ''}`)
+export const liveBrowserViews = () => requestJson<LiveBrowserView[]>('/api/web/browser/live')
+export const openLiveBrowser = (request: OpenBrowserRequest) => requestJson<LiveBrowserView>('/api/web/browser/open', { method: 'POST', body: JSON.stringify(request) })
+export const interactLiveBrowser = (id: string, command: BrowserCommand) => requestJson<LiveBrowserView | null>(`/api/web/browser/${encodeURIComponent(id)}/interact`, { method: 'POST', body: JSON.stringify(command) })
+export const updateBrowserSharing = (id: string, shared: boolean, chatSessionId?: string | null) => requestJson<LiveBrowserView>(`/api/web/browser/${encodeURIComponent(id)}/sharing`, { method: 'PATCH', body: JSON.stringify({ shared, chatSessionId: chatSessionId ?? null }) })
+
+/** Subscribe to real-time Playwright co-browsing SSE stream using apiFetch (works in web & Tauri shell). */
+export async function streamBrowserEvents(
+  handlers: { onEvent: (event: BrowserEvent) => void },
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+  const res = await apiFetch('/api/web/browser/stream', {
+    credentials: 'same-origin',
+    headers: { Accept: 'text/event-stream' },
+    signal,
+  })
+  if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ''))
+  if (!res.body) throw new ApiError(res.status, '浏览器实时流无响应内容')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  const dispatch = (block: string) => {
+    const data: string[] = []
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+    }
+    if (data.length === 0) return
+    try {
+      const parsed = JSON.parse(data.join('\n')) as BrowserEvent
+      if (parsed && typeof parsed.browserId === 'string') handlers.onEvent(parsed)
+    } catch {
+      /* Ignore malformed SSE chunk */
+    }
+  }
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let match: RegExpExecArray | null
+      while ((match = /\r?\n\r?\n/.exec(buffer)) !== null) {
+        const block = buffer.slice(0, match.index)
+        buffer = buffer.slice(match.index + match[0].length)
+        dispatch(block)
+      }
+    }
+    if (buffer.trim()) dispatch(buffer)
+  } catch (err) {
+    await reader.cancel().catch(() => {})
+    throw err
+  } finally {
+    reader.releaseLock()
+  }
+}
 export const captureBrowser = (id: string, media: MediaOptions = DEFAULT_MEDIA) => requestJson<Capture>(`/api/web/browser/${encodeURIComponent(id)}/capture`, { method: 'POST', body: JSON.stringify(media) })
 export const distillCapture = (captureId: string, instruction: string) => requestJson<SnapshotDraft>('/api/web/distill', { method: 'POST', body: JSON.stringify({ captureId, instruction }) })
 export const saveSnapshot = (draft: SnapshotDraft) => requestJson<WebSnapshot>('/api/web/snapshots', { method: 'POST', body: JSON.stringify(draft) })

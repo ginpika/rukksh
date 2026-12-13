@@ -2,8 +2,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { ArrowDown, Check, ChevronDown, Copy, History, MessageSquare, PanelLeftOpen, Paperclip, PenLine, Plus, Search, X } from 'lucide-react'
-import { ApiError, createSession, getSettings, listMaPeers, listSessions, sessionMessages, sessionPreviews, updateSessionConfig, type MaPeer, type ReasoningEffort, type SessionItem, type SessionMessage, type SettingsView } from '../../api/client'
+import { ApiError, branchSession, rewindSession, getChatAttachment, requestJson, createSession, getSettings, listMaPeers, listProjects, listSessions, sessionMessages, sessionPreviews, updateSessionConfig, type MaPeer, type Project, type ReasoningEffort, type SessionItem, type SessionMessage, type SettingsView } from '../../api/client'
+import type { GroupView } from '../../api/groups'
 import { CORE_AGENT_ID, isCodingAgent, sortAgentPeers } from '../../api/agentRuntime'
+import { routeFromHash } from '../../shell/routes'
 import { AppIcon } from '../../components/AppIcon'
 import AgentMessageReceipt from '../../components/AgentMessageReceipt'
 import ChatMarkdown from '../../components/ChatMarkdown'
@@ -17,17 +19,43 @@ import { AGENT_MESSAGE_SENT, backfillSettledReply, isBackgroundReply, mergeAgent
 import { questionTurn } from '../../components/userQuestion'
 import { attachLive, clearLive, getLive, setActiveChatSession, startChat, steerActiveChat, stopChat, useLiveChat, type ChatMsg, type LiveChat } from '../../components/chatLive'
 import { BRAND } from '../../branding'
+import SessionPanel from './SessionPanel'
 import AgentSidebar, { type AgentPreview } from './AgentSidebar'
 import ChatAttachmentPreviews, { AttachmentLabel } from './ChatAttachmentPreviews'
 import ComposerActivity from './ComposerActivity'
 import ComposerEmojiPicker from './ComposerEmojiPicker'
 import ComposerModelPicker from './ComposerModelPicker'
 import HomeSearch from './HomeSearch'
+import HomeCreateDialog from './HomeCreateDialog'
+import GroupChatPane from './GroupChatPane'
+import GroupConfigModal from './GroupConfigModal'
+import { useGroupChats } from './useGroupChats'
 import { useDictation } from './useDictation'
 import { useWelcomeSlogan } from './useWelcomeSlogan'
 import './agent.css'
 
 const LAST_SESSION_KEY = 'rukksh.agent.lastSession'
+const LAST_GROUP_KEY = 'rukksh.agent.lastGroup'
+
+function readHomeTargetFromHash(): { groupId: string | null; groupProject: string | null } {
+  const query = window.location.hash.split('?', 2)[1] ?? ''
+  const params = new URLSearchParams(query)
+  return {
+    groupId: params.get('group') || null,
+    groupProject: params.get('groupProject') || null,
+  }
+}
+
+function clearHomeHashQuery() {
+  if (routeFromHash(window.location.hash) !== '/' || !window.location.hash.includes('?')) return
+  const params = new URLSearchParams(window.location.hash.split('?', 2)[1] ?? '')
+  if (!params.has('group') && !params.has('groupProject')) return
+  try {
+    window.history.replaceState(window.history.state, '', '#/')
+  } catch {
+    /* ignore restricted History API */
+  }
+}
 type ComposerDrafts = Record<string, string>
 type AttachmentDrafts = Record<string, File[]>
 const NO_FILES: File[] = []
@@ -85,22 +113,46 @@ function canExpandBubble(event: ReactMouseEvent<HTMLElement>): boolean {
 
 /** 全屏阅读层在历史栈里那一格的标记：手机返回手势先消费这一格，不会直接退出页面。 */
 const READER_HISTORY_KEY = 'rukkshAgentReader'
-export default function AgentHome({ connErr, userSlot }: {
+export default function AgentHome({ connErr, occluded = false, userSlot }: {
   connErr?: string | null
+  occluded?: boolean
   userSlot?: (settings: SettingsView | null | undefined) => ReactNode
 }) {
   const { slogan, randomize: randomizeSlogan } = useWelcomeSlogan()
   const [sessions, setSessions] = useState<SessionItem[]>([])
   const [peers, setPeers] = useState<MaPeer[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
   const [peersLoading, setPeersLoading] = useState(true)
   const [peersError, setPeersError] = useState(false)
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const [selectedAgentId, setSelectedAgentId] = useRememberedState<string | null>('agent:home-selection', null)
+  const initialHashTarget = useMemo(() => readHomeTargetFromHash(), [])
+  const [activeMode, setActiveMode] = useState<'agent' | 'group'>(() => {
+    if (initialHashTarget.groupId || initialHashTarget.groupProject) return 'group'
+    if (!window.localStorage.getItem(LAST_SESSION_KEY) && window.localStorage.getItem(LAST_GROUP_KEY)) return 'group'
+    return 'agent'
+  })
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(() => {
+    if (initialHashTarget.groupId) return initialHashTarget.groupId
+    if (initialHashTarget.groupProject) return null
+    if (!window.localStorage.getItem(LAST_SESSION_KEY)) return window.localStorage.getItem(LAST_GROUP_KEY)
+    return null
+  })
+  const [projectGroupTarget, setProjectGroupTarget] = useState<string | null>(() => initialHashTarget.groupProject)
+  const explicitGroupFromUrl = useRef(Boolean(initialHashTarget.groupId || initialHashTarget.groupProject))
+  const [createPickerOpen, setCreatePickerOpen] = useState(false)
+  const [groupModal, setGroupModal] = useState<null | { mode: 'create'; defaultProject: string } | { mode: 'edit'; group: GroupView }>(null)
   const [settings, setSettings] = useState<SettingsView | null>(null)
   const [settingsLoading, setSettingsLoading] = useState(true)
   const [settingsError, setSettingsError] = useState(false)
   const [modelId, setModelId] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort | undefined>(undefined)
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [newOptions, setNewOptions] = useRememberedState<Record<string, { temporary: boolean; project: string }>>('agent:new-options', {})
+  const optionsKey = newDraftKey(selectedAgentId)
+  const { temporary = false, project = '' } = newOptions[optionsKey] ?? {}
+  const initialProject = temporary ? '' : project
+  const [evidence, setEvidence] = useState<{ session: string; message: number; sections: string[] } | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [msgs, setMsgs] = useState<ViewMsg[]>([])
   const [loading, setLoading] = useState(false)
@@ -137,6 +189,12 @@ export default function AgentHome({ connErr, userSlot }: {
   const [sessionsError, setSessionsError] = useState(false)
   const [messageError, setMessageError] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
+  const groupChats = useGroupChats({
+    selectedGroupId,
+    projectTarget: projectGroupTarget,
+    enabled: activeMode === 'group',
+    onNotify: setToast,
+  })
   const [copied, setCopied] = useState<number | null>(null)
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 760px)').matches)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -214,6 +272,54 @@ export default function AgentHome({ connErr, userSlot }: {
       .catch(() => setPeersError(true)).finally(() => setPeersLoading(false))
   }, [])
   useEffect(reloadPeers, [reloadPeers])
+  useEffect(() => {
+    void listProjects().then(setProjects).catch(() => { /* Projects remain optional in chat views. */ })
+  }, [])
+
+  // Quietly refresh peers, projects and models after returning from the Dashboard window.
+  const wasOccludedRef = useRef(occluded)
+  useEffect(() => {
+    const wasOccluded = wasOccludedRef.current
+    wasOccludedRef.current = occluded
+    if (!wasOccluded || occluded) return
+    let active = true
+    void listMaPeers().then(list => {
+      if (active) { setPeers(sortAgentPeers(list)); setPeersError(false) }
+    }).catch(() => { /* Keep existing peers when offline. */ })
+    void listProjects().then(list => {
+      if (active) setProjects(list)
+    }).catch(() => { /* Keep existing projects when offline. */ })
+    void getSettings().then(value => {
+      if (active) { setSettings(value); setSettingsError(false) }
+    }).catch(() => { /* Keep existing settings when offline. */ })
+    return () => { active = false }
+  }, [occluded])
+
+  useEffect(() => {
+    const syncFromHash = () => {
+      if (routeFromHash(window.location.hash) !== '/') return
+      const { groupId, groupProject } = readHomeTargetFromHash()
+      if (!groupId && !groupProject) return
+      explicitGroupFromUrl.current = true
+      setActiveMode('group')
+      setSelectedGroupId(groupId)
+      setProjectGroupTarget(groupProject)
+      setHistoryOpen(false)
+      setPanelOpen(false)
+    }
+    window.addEventListener('hashchange', syncFromHash)
+    return () => window.removeEventListener('hashchange', syncFromHash)
+  }, [])
+
+  useEffect(() => {
+    if (activeMode !== 'group' || projectGroupTarget || explicitGroupFromUrl.current) return
+    if (groupChats.metaState !== 'ready' || !selectedGroupId) return
+    if (!groupChats.groups.some(g => g.id === selectedGroupId)) {
+      window.localStorage.removeItem(LAST_GROUP_KEY)
+      setSelectedGroupId(null)
+      setActiveMode('agent')
+    }
+  }, [activeMode, projectGroupTarget, groupChats.metaState, groupChats.groups, selectedGroupId])
 
   const reloadSessions = useCallback(() => {
     const version = ++sessionsVersion.current
@@ -300,6 +406,13 @@ export default function AgentHome({ connErr, userSlot }: {
     if (creatingRef.current) return
     closeReader()
     rememberPreferences()
+    explicitGroupFromUrl.current = false
+    setActiveMode('agent')
+    setProjectGroupTarget(null)
+    window.localStorage.removeItem(LAST_GROUP_KEY)
+    clearHomeHashQuery()
+    setEvidence(null)
+    setPanelOpen(false)
     const snapshot = getLive(id)
     const settled = snapshot && !snapshot.running ? snapshot : null
     if (settled) clearLive(id)
@@ -347,6 +460,8 @@ export default function AgentHome({ connErr, userSlot }: {
   }, [sessions, sessionId, selectIdentity])
 
   useEffect(() => {
+    const { groupId, groupProject } = readHomeTargetFromHash()
+    if (groupId || groupProject) return
     const last = window.localStorage.getItem(LAST_SESSION_KEY)
     if (last) openSession(last)
   }, [openSession])
@@ -359,30 +474,42 @@ export default function AgentHome({ connErr, userSlot }: {
     if (creatingRef.current) return
     closeReader()
     const active = currentRef.current ? sessionsRef.current.find(session => session.id === currentRef.current) : null
-    if (currentRef.current && !active) { setToast('正在读取 Agent 信息，请稍后再试'); return }
+    if (currentRef.current && !active && !messageError) { setToast('正在读取 Agent 信息，请稍后再试'); return }
     rememberPreferences()
+    setPanelOpen(false)
+    setEvidence(null)
     if (active) selectIdentity(agentOf(active))
     currentRef.current = null; historyVersion.current++
     composerPreferences.current.set(`new:${selectedAgentRef.current ?? CORE_AGENT_ID}`, preferenceRef.current)
     randomizeSlogan()
-    setDrafts(current => writeComposerDraft(current, newDraftKey(selectedAgentRef.current), ''))
+    // Restore a draft with its original memory scope. An empty new chat starts with defaults.
+    const nextKey = newDraftKey(selectedAgentRef.current)
+    if (!drafts[nextKey] && !attachmentDrafts[nextKey]?.length) {
+      setNewOptions(prev => ({ ...prev, [nextKey]: { temporary: false, project: '' } }))
+    }
     setSessionId(null); setMsgs([]); setLoading(false); setMessageError(false)
     setHistoryOpen(false); setQuery('')
     followBottom.current = true; setAwayFromBottom(false)
     window.localStorage.removeItem(LAST_SESSION_KEY)
     setDrawerOpen(false)
     requestAnimationFrame(() => taRef.current?.focus())
-  }, [closeReader, selectIdentity, rememberPreferences, randomizeSlogan, setDrafts])
+  }, [closeReader, selectIdentity, rememberPreferences, randomizeSlogan, messageError, drafts, attachmentDrafts, setNewOptions])
 
   const selectAgent = useCallback((id: string | null) => {
     if (creatingRef.current) return
     closeReader()
     const peer = peers.find(item => item.id === id)
     if (peer && isCodingAgent(peer)) { window.location.hash = '#/coding'; return }
+    explicitGroupFromUrl.current = false
+    setActiveMode('agent')
+    setProjectGroupTarget(null)
+    window.localStorage.removeItem(LAST_GROUP_KEY)
+    clearHomeHashQuery()
     const recent = [...sessionsRef.current].filter(session => agentOf(session) === id)
       .sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0))[0]
     if (recent) { openSession(recent.id); return }
     rememberPreferences()
+    setPanelOpen(false)
     currentRef.current = null; historyVersion.current++
     selectIdentity(id); setSessionId(null); setMsgs([]); setLoading(false); setMessageError(false)
     restorePreferences(`new:${id ?? CORE_AGENT_ID}`)
@@ -391,6 +518,41 @@ export default function AgentHome({ connErr, userSlot }: {
     window.localStorage.removeItem(LAST_SESSION_KEY)
     closeNarrowSidebar()
   }, [closeReader, closeNarrowSidebar, peers, openSession, selectIdentity, rememberPreferences, restorePreferences, randomizeSlogan])
+
+  const selectGroup = useCallback((id: string) => {
+    if (creatingRef.current) return
+    closeReader()
+    rememberPreferences()
+    explicitGroupFromUrl.current = false
+    setPanelOpen(false)
+    setHistoryOpen(false)
+    setActiveMode('group')
+    setSelectedGroupId(id)
+    setProjectGroupTarget(null)
+    window.localStorage.setItem(LAST_GROUP_KEY, id)
+    window.localStorage.removeItem(LAST_SESSION_KEY)
+    clearHomeHashQuery()
+    closeNarrowSidebar()
+  }, [closeReader, closeNarrowSidebar, rememberPreferences])
+
+  const handleDeleteGroup = useCallback(async (group: GroupView): Promise<boolean> => {
+    const deleted = await groupChats.deleteExistingGroup(group)
+    if (!deleted) return false
+    if (window.localStorage.getItem(LAST_GROUP_KEY) === group.id) {
+      window.localStorage.removeItem(LAST_GROUP_KEY)
+    }
+    if (activeMode === 'group' && (groupChats.activeGroupId === group.id || selectedGroupId === group.id)) {
+      const next = groupChats.groups.find(g => g.id !== group.id)
+      if (next) {
+        selectGroup(next.id)
+      } else {
+        setSelectedGroupId(null)
+        setProjectGroupTarget(null)
+        setActiveMode('agent')
+      }
+    }
+    return true
+  }, [groupChats, activeMode, selectedGroupId, selectGroup])
 
   useEffect(() => {
     if (!historyOpen) return
@@ -440,9 +602,9 @@ export default function AgentHome({ connErr, userSlot }: {
   }, [toast])
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
   useEffect(() => {
-    setActiveChatSession(sessionId)
+    setActiveChatSession(activeMode === 'agent' ? sessionId : null)
     return () => setActiveChatSession(null)
-  }, [sessionId])
+  }, [activeMode, sessionId])
 
   // On phones the history is an actual drawer, including keyboard focus and Escape handling.
   useEffect(() => {
@@ -468,7 +630,7 @@ export default function AgentHome({ connErr, userSlot }: {
 
   const inheritedAgent = peers.find(peer => peer.id === (selectedAgentId ?? CORE_AGENT_ID))
   const inheritedModelId = inheritedAgent ? inheritedAgent.modelId || settings?.defaultModelId : undefined
-  const effectiveModel = settings?.models.find(model => model.id === (modelId || inheritedModelId))
+  const effectiveModel = settings?.models?.find(model => model.id === (modelId || inheritedModelId))
   const supportedEffort = reasoningEffort && effectiveModel?.reasoningEfforts?.includes(reasoningEffort) ? reasoningEffort : undefined
   useEffect(() => {
     if (settings && (modelId || inheritedModelId) && reasoningEffort && !effectiveModel?.reasoningEfforts?.includes(reasoningEffort)) setReasoningEffort(undefined)
@@ -491,14 +653,15 @@ export default function AgentHome({ connErr, userSlot }: {
         return
       }
       if (!id) {
-        const created = await createSession()
+        const created = await createSession(initialProject || null, temporary)
         if (agentId || modelId) {
           await updateSessionConfig(created.id, { agentId, modelId: modelId || null, promptId: null, showCot: null, showRounds: null })
         }
+        setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: false, project: '' } }))
         id = created.id
         currentRef.current = id; setSessionId(id)
         window.localStorage.setItem(LAST_SESSION_KEY, id)
-        const session: SessionItem = { id, title: null, agentId, modelId: modelId || null, promptId: null, projectId: null, showCot: null, showRounds: null, unread: false, generating: false, updatedAt: new Date().toISOString() }
+        const session: SessionItem = { id, memoryOff: temporary, title: null, agentId, modelId: modelId || null, promptId: null, projectId: initialProject || null, showCot: null, showRounds: null, unread: false, generating: false, updatedAt: new Date().toISOString() }
         sessionsRef.current = [session, ...sessionsRef.current]
         setSessions(sessionsRef.current)
       } else if ((sessionsRef.current.find(session => session.id === id)?.modelId ?? '') !== modelId) {
@@ -520,15 +683,23 @@ export default function AgentHome({ connErr, userSlot }: {
         setAttachmentDrafts(current =>
           writeAttachmentDraft(writeAttachmentDraft(current, draftKey, NO_FILES), destination, pendingFiles))
       }
+      let accepted = false
       startChat({
         sessionId: id, text: value || '请查看附件。', modelId: modelId || undefined,
-        reasoningEffort: supportedEffort, onSettled: reloadSessions,
+        reasoningEffort: supportedEffort, onSettled: settledId => {
+          if (!accepted && !withAttachments && getLive(settledId)?.error) {
+            setDrafts(prev => prev[destination] ? prev : writeComposerDraft(prev, destination, raw))
+          }
+          reloadSessions()
+        },
         files: withAttachments ? pendingFiles : undefined,
-        onAccepted: withAttachments ? () => {
+        onAccepted: () => {
+          accepted = true
+          if (!withAttachments) return
           setAttachmentDrafts(current => writeAttachmentDraft(current, destination,
             (current[destination] ?? NO_FILES).filter(file => !pendingFiles.includes(file))))
           setDrafts(current => (current[destination] ?? '') === raw ? writeComposerDraft(current, destination, '') : current)
-        } : undefined,
+        },
       })
       reloadSessions()
     } catch (error) {
@@ -540,7 +711,7 @@ export default function AgentHome({ connErr, userSlot }: {
         setToast('暂时无法发送，请稍后重试')
       }
     } finally { creatingRef.current = false; setCreating(false) }
-  }, [loading, messageError, reloadSessions, modelId, supportedEffort, draftKey, setDrafts, setText])
+  }, [temporary, initialProject, optionsKey, setNewOptions, loading, messageError, reloadSessions, modelId, supportedEffort, draftKey, setDrafts, setText])
 
   const addFiles = (selection: FileList | null) => {
     if (!selection?.length || busy || creatingRef.current) return
@@ -583,6 +754,46 @@ export default function AgentHome({ connErr, userSlot }: {
       .sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0))
     return ['今天', '昨天', '更早'].map(label => ({ label, items: list.filter(s => dayBucket(s.updatedAt) === label) })).filter(group => group.items.length)
   }, [query, sessions, selectedAgentId])
+  const messageAction = async (action: 'rewind' | 'branch' | 'sources', message: ChatMsg, index: number) => {
+    if (!sessionId || !message.id || creatingRef.current || busy || loading) return
+    const reply = message.id
+    if (action === 'sources' && evidence?.message === reply) { setEvidence(null); return }
+    if (action === 'rewind') {
+      if (text || files.length) { setToast('请先保存或清空当前草稿，避免覆盖'); return }
+      if (!window.confirm(`移除这条及后续共 ${view.length - index} 条消息？本条提问及附件会放回输入框，已执行的外部操作不会撤销。`)) return
+    }
+    creatingRef.current = true
+    setCreating(true)
+    let open: string | undefined
+    try {
+      if (action === 'branch') {
+        open = (await branchSession(sessionId, reply)).id
+      } else if (action === 'sources') {
+        const sections = await requestJson<string[]>('/api/memory/observation/answers/' + encodeURIComponent(sessionId) + '/' + reply)
+        setEvidence({ session: sessionId, message: reply, sections })
+      } else {
+        const restored = await Promise.all((message.attachments ?? []).map(async (item, i) => {
+          const data = await getChatAttachment(sessionId, reply, i, new AbortController().signal)
+          return new File([data], item.name, { type: data.type.split(';')[0] })
+        }))
+        const error = chatAttachmentSelectionError(restored)
+        if (error) { setToast(error); return }
+        await rewindSession(sessionId, { messageId: reply, keep: index, lastMessageId: view.at(-1)?.id ?? undefined })
+        clearLive(sessionId)
+        setText(message.content)
+        setAttachmentDrafts(current => writeAttachmentDraft(current, draftKey, restored))
+        open = sessionId
+      }
+    } catch (error) {
+      setToast(error instanceof ApiError && error.status === 403 ? '查看记忆依据需要管理员权限'
+        : action === 'sources' ? '此回复没有可用的请求记录' : '操作未完成，请刷新对话并核对记录')
+    } finally {
+      creatingRef.current = false
+      setCreating(false)
+      if (open) { reloadSessions(); openSession(open) }
+    }
+  }
+
   const title = sessions.find(s => s.id === sessionId)
   const mainAgent = peers.find(peer => peer.id === CORE_AGENT_ID) ?? null
   const currentAgent = selectedAgentId ? peers.find(peer => peer.id === selectedAgentId) : mainAgent
@@ -635,31 +846,107 @@ export default function AgentHome({ connErr, userSlot }: {
     setReader({ message, index })
   }, [])
 
+  const modalModels = useMemo(
+    () => (settings?.models ?? []).map(model => ({ id: model.id, name: model.name })),
+    [settings],
+  )
+
   return (
-    <div className={`rukksh-surface sl-chat${sidebarOpen ? ' is-sidebar-open' : ''}${empty ? ' is-welcome' : ''}`}>
+    <div className={`rukksh-surface sl-chat${sidebarOpen ? ' is-sidebar-open' : ''}${activeMode === 'agent' && empty ? ' is-welcome' : ''}`}>
       {narrow && sidebarOpen && <button type="button" className="sl-chat__scrim" tabIndex={-1} aria-label="关闭会话列表" onClick={closeSidebar} />}
-      <aside className="sl-chat__side" id="rukksh-history" ref={sideRef} inert={!sidebarOpen || reader !== null} aria-label="Agent 导航" role={narrow && sidebarOpen ? 'dialog' : undefined} aria-modal={narrow && sidebarOpen ? true : undefined}>
-        <AgentSidebar mainAgent={mainAgent} agents={peers.filter(peer => peer.id !== CORE_AGENT_ID)}
-          selectedAgentId={selectedAgentId} previews={agentPreviews} loading={peersLoading} error={peersError}
-          disabled={creating} narrow={narrow} searchOpen={searchOpen} userSlot={userSlot?.(settings ?? (settingsLoading ? undefined : null))} onSelectAgent={selectAgent}
+      <aside className="sl-chat__side" id="rukksh-history" ref={sideRef} inert={!sidebarOpen || reader !== null} aria-label="会话导航" role={narrow && sidebarOpen ? 'dialog' : undefined} aria-modal={narrow && sidebarOpen ? true : undefined}>
+        <AgentSidebar
+          mainAgent={mainAgent}
+          agents={peers.filter(peer => peer.id !== CORE_AGENT_ID)}
+          groups={groupChats.groups}
+          projects={projects}
+          activeMode={activeMode}
+          selectedAgentId={selectedAgentId}
+          selectedGroupId={groupChats.activeGroupId ?? selectedGroupId}
+          previews={agentPreviews}
+          loading={peersLoading}
+          error={peersError}
+          groupsLoading={groupChats.metaState === 'loading'}
+          groupsError={groupChats.metaState === 'error'}
+          isGroupRunning={group => group.running || groupChats.isGroupStreaming(group.id)}
+          isGroupLocked={groupChats.isGroupLocked}
+          disabled={creating}
+          narrow={narrow}
+          searchOpen={searchOpen}
+          createOpen={createPickerOpen}
+          userSlot={userSlot?.(settings ?? (settingsLoading ? undefined : null))}
+          onSelectAgent={selectAgent}
+          onSelectGroup={selectGroup}
+          onDeleteGroup={group => { void handleDeleteGroup(group) }}
           onOpenSearch={() => { setHistoryOpen(false); setSearchOpen(true) }}
-          onReload={reloadPeers} onClose={closeSidebar} />
+          onOpenCreate={() => { setHistoryOpen(false); setCreatePickerOpen(true) }}
+          onReload={reloadPeers}
+          onReloadGroups={() => { void groupChats.loadMeta() }}
+          onClose={closeSidebar}
+        />
       </aside>
 
-      <main ref={mainRef} className="sl-chat__main" aria-label="对话" tabIndex={-1} inert={reader !== null || (narrow && sidebarOpen)}>
+      <main ref={mainRef} className="sl-chat__main" aria-label={activeMode === 'group' ? '群聊' : '对话'} tabIndex={-1} inert={reader !== null || (narrow && sidebarOpen)}>
+        {activeMode === 'group' ? (
+          <GroupChatPane
+            controller={groupChats}
+            activeGroupId={groupChats.activeGroupId ?? selectedGroupId}
+            projectTarget={projectGroupTarget}
+            peers={peers}
+            projects={projects}
+            narrow={narrow}
+            sidebarOpen={sidebarOpen}
+            menuRef={menuRef}
+            connErr={connErr}
+            onOpenSidebar={() => { setHistoryOpen(false); setDrawerOpen(true) }}
+            onOpenCreateGroup={(defaultProject = '') => setGroupModal({ mode: 'create', defaultProject })}
+            onOpenEditGroup={group => setGroupModal({ mode: 'edit', group })}
+          />
+        ) : (<>
         <header className="sl-chat__header" data-tauri-drag-region>
           {narrow && <button ref={menuRef} type="button" className={`sl-chat__icon sl-chat__menubtn${sidebarOpen ? ' is-hidden' : ''}`} title="展开 Agent 列表" aria-label="展开 Agent 列表" aria-expanded={sidebarOpen} aria-controls="rukksh-history" onClick={() => { setHistoryOpen(false); setDrawerOpen(true) }}><PanelLeftOpen size={19} /></button>}
-          <div className="sl-chat__heading sl-chat__agent-heading">
+          <button type="button" className="sl-chat__heading sl-chat__agent-heading" title="对话管理" aria-label="对话管理"
+            aria-haspopup="dialog" disabled={creating || loading || (!!sessionId && !title)}
+            onClick={() => { setHistoryOpen(false); setPanelOpen(true) }}>
             {avatarBadge}
-            <span className="sl-chat__agent-title"><strong>{agentName}</strong><small>{busy ? '处理中…' : title ? sessionTitle(title) : '新对话'}</small></span>
+            <span className="sl-chat__agent-title"><strong>{agentName}</strong><small>{busy ? '处理中…' : title ? sessionTitle(title) : initialProject ? '新对话 · 已选项目' : '新对话'}</small></span>
             {busy && <span className="sl-chat__running" aria-hidden="true" />}
-          </div>
+            <ChevronDown size={14} />
+          </button>
           <div className="sl-chat__headtools">
+            {!sessionId ? <label className="sl-memory-switch"><input type="checkbox" checked={temporary} disabled={creating}
+              onChange={e => {
+                const checked = e.target.checked
+                setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: checked, project: '' } }))
+              }} /> 临时</label> : title?.memoryOff && <span className="sl-memory-switch">临时</span>}
             <RukkshAppearanceButton />
             <button ref={historyButtonRef} type="button" className="sl-chat__icon" title="历史对话" aria-label="历史对话" aria-expanded={historyOpen} aria-controls="rukksh-agent-history" onClick={() => { setHistoryOpen(!historyOpen); setQuery('') }}><History size={18} /></button>
             <button type="button" className="sl-chat__icon" title="新对话" aria-label="新对话" disabled={creating} onClick={newChat}><PenLine size={18} /></button>
           </div>
         </header>
+        {panelOpen && <SessionPanel key={draftKey} session={title} projectId={sessionId ? title?.projectId ?? '' : initialProject}
+          temporary={sessionId ? !!title?.memoryOff : temporary} running={busy || !!title?.generating}
+          onClose={() => setPanelOpen(false)}
+          onProject={next => {
+            if (!sessionId) setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: false, project: next } }))
+            else if (currentRef.current === sessionId) {
+              sessionsRef.current = sessionsRef.current.map(s => s.id === sessionId ? { ...s, projectId: next || null } : s)
+              setSessions(sessionsRef.current)
+              reloadSessions()
+            }
+          }}
+          onOpen={id => { if (currentRef.current === sessionId) { reloadSessions(); openSession(id) } }}
+          onDeleted={() => {
+            if (!sessionId) return
+            clearLive(sessionId)
+            composerPreferences.current.delete(sessionId)
+            setDrafts(prev => writeComposerDraft(prev, draftKey, ''))
+            setAttachmentDrafts(prev => writeAttachmentDraft(prev, draftKey, NO_FILES))
+            if (currentRef.current === sessionId) newChat()
+            sessionsRef.current = sessionsRef.current.filter(s => s.id !== sessionId)
+            setSessions(sessionsRef.current)
+            reloadSessions()
+          }} />}
         {historyOpen && <div ref={historyRef} className="sl-chat__historypanel" id="rukksh-agent-history" role="dialog" aria-label={`${agentName} 的历史对话`}>
           <div className="sl-chat__historypanel-head"><span>与 {agentName} 的对话</span><button type="button" className="sl-chat__icon" aria-label="关闭历史对话" onClick={() => { setHistoryOpen(false); historyButtonRef.current?.focus() }}><X size={16} /></button></div>
           <label className="sl-chat__historypanel-search"><Search size={15} /><input autoFocus aria-label="搜索历史对话" placeholder="搜索对话…" value={query} onChange={event => setQuery(event.target.value)} /></label>
@@ -670,6 +957,7 @@ export default function AgentHome({ connErr, userSlot }: {
             {groups.map(group => <div className="sl-chat__group" key={group.label}><p>{group.label}</p>{group.items.map(session => <button type="button" key={session.id} disabled={creating} aria-current={session.id === sessionId ? 'page' : undefined} className={`sl-chat__session${session.id === sessionId ? ' is-active' : ''}`} onClick={() => openSession(session.id)}><MessageSquare size={15} /><span>{sessionTitle(session)}</span>{(session.generating || session.unread) && <i aria-label={session.generating ? '正在回复' : '未读消息'} />}</button>)}</div>)}
           </div>
         </div>}
+        {(sessionId ? title?.memoryOff : temporary) && <div className="sl-chat__banner" role="status">不使用个人记忆与经验，停用跨任务委派。聊天历史、附件与工具执行记录仍会保存。</div>}
         {connErr && <div className="sl-chat__banner" role="status">暂时连接不上服务，请检查后端是否已启动。</div>}
         <div className="sl-chat__body scrollbar-slim">
           {empty ? <div className="sl-chat__welcome">
@@ -707,6 +995,20 @@ export default function AgentHome({ connErr, userSlot }: {
                       </div>
                       {message.content && !message.streaming && <div className="sl-chat__message-actions"><button type="button" className="sl-chat__icon" aria-label={copied === index ? '已复制回复' : '复制回复'} title={copied === index ? '已复制' : '复制回复'} onClick={() => void copy(message.content, index)}>{copied === index ? <Check size={14} /> : <Copy size={14} />}</button></div>}
                     </>}
+                    {message.id && !message.streaming && !busy && !isBackgroundReply(message) && (
+                      <div className="sl-chat__message-actions sl-history-actions">
+                        {message.role === 'user'
+                          ? <button type="button" disabled={creating} onClick={() => void messageAction('rewind', message, index)}>回退重发</button>
+                          : <><button type="button" disabled={creating} onClick={() => void messageAction('branch', message, index)}>从这里分支</button>
+                            {!title?.memoryOff && <button type="button" disabled={creating} onClick={() => void messageAction('sources', message, index)}>回答依据</button>}</>}
+                      </div>)}
+                    {evidence?.session === sessionId && evidence?.message === message.id && evidence &&
+                      <aside className="sl-evidence"><strong>请求中提供的记忆与经验</strong>
+                        <p>经验来源按实际提交记录列出。请求摘录仅在留存时显示，无法确认模型是否采纳。</p>
+                        {evidence.sections.map((section, i) => <pre key={i}>{section}</pre>)}
+                        {!evidence.sections.length && <p>未找到已留存的标记段落。</p>}
+                        <a href={'#/multi-agent/' + encodeURIComponent(selectedAgentId || CORE_AGENT_ID)}>前往成员详情审阅经验</a>
+                      </aside>}
                   </article>
                 })}
               </div>}
@@ -731,8 +1033,10 @@ export default function AgentHome({ connErr, userSlot }: {
                 }} placeholder={composerPlaceholder} aria-label={`给 ${agentName} 发消息`} disabled={composerDisabled} />
               <div className="sl-chat__composerbar">
                 <div className="sl-chat__compose-left">
-                  <input ref={fileRef} type="file" accept={chatAttachmentAccept} multiple hidden
-                    onChange={event => { addFiles(event.currentTarget.files); event.currentTarget.value = '' }} />
+                  {!occluded && (
+                    <input ref={fileRef} type="file" accept={chatAttachmentAccept} multiple hidden
+                      onChange={event => { addFiles(event.currentTarget.files); event.currentTarget.value = '' }} />
+                  )}
                   <button type="button" className="sl-chat__attach" aria-label="添加附件"
                     title={`添加附件（${chatAttachmentFormats}）`} disabled={busy || creating || loading || messageError || files.length >= chatAttachmentMaxFiles}
                     onClick={() => fileRef.current?.click()}><Paperclip size={17} aria-hidden="true" /></button>
@@ -742,8 +1046,8 @@ export default function AgentHome({ connErr, userSlot }: {
                   </a>
                 </div>
                 <div className={`sl-chat__compose-right${dictation.supported ? '' : ' without-dictation'}`}>
-                <ComposerModelPicker models={settings?.models.map(model => ({ id: model.id, name: model.name, model: model.model, efforts: model.reasoningEfforts })) ?? []}
-                  value={modelId} inheritedModelId={inheritedModelId} inheritedLabel={settings?.models.find(model => model.id === inheritedModelId)?.model || '跟随 Agent'}
+                <ComposerModelPicker models={settings?.models?.map(model => ({ id: model.id, name: model.name, model: model.model, efforts: model.reasoningEfforts })) ?? []}
+                  value={modelId} inheritedModelId={inheritedModelId} inheritedLabel={settings?.models?.find(model => model.id === inheritedModelId)?.model || '跟随 Agent'}
                   effort={supportedEffort} onModelChange={value => { setModelId(value); setReasoningEffort(undefined) }} onEffortChange={setReasoningEffort}
                   disabled={busy || creating || loading} loading={settingsLoading} error={settingsError} onRetry={reloadSettings} />
                 {dictation.supported && <button type="button" className={`sl-chat__dictate${dictation.listening ? ' is-listening' : ''}`} title={dictation.listening ? '结束听写' : '语音输入'} aria-label={dictation.listening ? '结束听写' : '语音输入'} aria-pressed={dictation.listening} disabled={creating || loading || messageError} onClick={toggleDictation}><AppIcon name="microphone" /></button>}
@@ -769,10 +1073,44 @@ export default function AgentHome({ connErr, userSlot }: {
             </form>
           </div>
         </div>
+        </>)}
         {toast && <div className="sl-chat__toast" role="status">{toast}<button type="button" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14} /></button></div>}
       </main>
 
       {searchOpen && <HomeSearch onClose={() => setSearchOpen(false)} />}
+      {createPickerOpen && (
+        <HomeCreateDialog
+          disableGroup={peers.length === 0}
+          onCreateGroup={() => setGroupModal({ mode: 'create', defaultProject: '' })}
+          onClose={() => setCreatePickerOpen(false)}
+        />
+      )}
+      {groupModal && (
+        <GroupConfigModal
+          key={groupModal.mode === 'create' ? `new:${groupModal.defaultProject}` : groupModal.group.id}
+          title={groupModal.mode === 'create' ? '新建群聊' : '编辑群聊配置'}
+          initial={groupModal.mode === 'create' ? null : groupModal.group}
+          defaultProject={groupModal.mode === 'create' ? groupModal.defaultProject : ''}
+          peers={peers}
+          projects={projects}
+          models={modalModels}
+          deleteDisabled={groupModal.mode === 'edit' ? groupChats.isGroupLocked(groupModal.group) : false}
+          onDelete={groupModal.mode === 'edit' ? handleDeleteGroup : undefined}
+          onClose={() => setGroupModal(null)}
+          onSubmit={async payload => {
+            if (groupModal.mode === 'create') {
+              const created = await groupChats.createNewGroup(payload)
+              if (created) {
+                setGroupModal(null)
+                selectGroup(created.id)
+              }
+            } else {
+              const updated = await groupChats.updateExistingGroup(groupModal.group.id, payload)
+              if (updated) setGroupModal(null)
+            }
+          }}
+        />
+      )}
 
       {/* 手机端气泡的全屏阅读层：铺满视口、独立滚动，关闭后焦点回到被点开的那只气泡。
           挂到 body 上，避免被会话页的 overflow 与层叠上下文裁掉。 */}

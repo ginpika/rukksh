@@ -1,3 +1,4 @@
+import AutonomyPanel from './AutonomyPanel'
 import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
 import {
   ApiError,
@@ -21,6 +22,7 @@ import PeerAvatar from '../../components/PeerAvatar'
 import Toast from '../../components/Toast'
 import TtsPanel from '../../components/TtsPanel'
 import { resetWindowStates, useDraftState, useRememberedState } from '../../components/windowState'
+import { useDashboardTabTitle } from '../dashboard/dashboardContext'
 import AgentBackground, { SUB_TABS, type SubView } from '../AgentBackground'
 import PromptsPanel from '../PromptsPanel'
 import AgentTasks from '../coding/AgentTasks'
@@ -32,12 +34,13 @@ const NEW_ID = 'new'
 /** 角色标签的默认色：新建成员、或没挑过颜色时用它（中性灰，不抢眼） */
 const DEFAULT_ROLE_COLOR = '#6b7280'
 
-type MainTab = 'prompt' | 'tts' | 'runtime' | 'anchor' | 'coding'
+type MainTab = 'autonomy' | 'prompt' | 'tts' | 'runtime' | 'anchor' | 'coding'
 type RightTab = Exclude<MainTab, 'runtime'> | SubView
 type TabItem<T extends string> = { key: T; label: string; icon?: AppIconName }
 type PanelInfo = { icon: AppIconName; title: string; description: string }
 
 const PANELS: Record<RightTab, PanelInfo> = {
+  autonomy: { icon: 'system', title: '自主与经验', description: '选择自动运行范围，审阅和纠正经验。' },
   prompt: { icon: 'doc', title: '提示词与上下文', description: '管理提示词的生效版本，按模型接收的顺序编排上下文。' },
   tts: { icon: 'dictation', title: '语音配置', description: '选择用于朗读回复的语音档案。使用默认档案时，语音随系统设置更新。' },
   heartbeat: { icon: 'clock', title: '心跳', description: '设置后台唤醒的频率和提示词，或手动触发一次心跳。' },
@@ -52,6 +55,7 @@ const BASE_TABS: TabItem<MainTab>[] = [
   { key: 'prompt', label: '提示词', icon: PANELS.prompt.icon },
   { key: 'tts', label: '语音', icon: PANELS.tts.icon },
   { key: 'runtime', label: '后台运行', icon: 'system' },
+  { key: 'autonomy', label: '自主与经验', icon: PANELS.autonomy.icon },
   { key: 'anchor', label: '图谱锚点', icon: PANELS.anchor.icon },
 ]
 const CORE_TABS: TabItem<MainTab>[] = [...BASE_TABS, { key: 'coding', label: '编程任务', icon: PANELS.coding.icon }]
@@ -336,6 +340,7 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
   const coreAgent = peerId === CORE_AGENT_ID
 
   const [peer, setPeer] = useState<MaPeer | null>(null)
+  useDashboardTabTitle(isNew ? '新建成员' : peer?.name)
   const [loading, setLoading] = useState(true)
   const [models, setModels] = useState<ModelView[]>([])
   const [toast, setToast] = useState<{ msg: string; kind?: 'ok' | 'err' } | null>(null)
@@ -665,6 +670,7 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
 
                 {coreAgent && tab === 'coding' && <AgentTasks />}
                 {tab === 'tts' && <TtsPanel agentId={peer.id} embedded />}
+                {tab === 'autonomy' && <AutonomyPanel key={peer.id} agent={peer.id} />}
                 {tab === 'anchor' && <PeerAnchorPanel peerId={peer.id} peerName={peer.name} notify={notify} />}
                 {tab === 'prompt' && <PromptsPanel peerId={peer.id} embedded />}
               </div>

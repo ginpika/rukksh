@@ -74,4 +74,12 @@ class ChatTurnCompletionTest {
         completion.complete(execution, row, scope, 7L, 9L, "question", "answer");
         verifyNoInteractions(sessions, projects, memory, working, checkpoints, titles, events);
     }
+
+    @Test void failureEnqueuingMemoryCannotFailACommittedReply() {
+        when(execution.turnTracked()).thenReturn(true);
+        when(sessions.findById("s")).thenReturn(Optional.of(row));
+        doThrow(new IllegalStateException("queue unavailable")).when(memory).tap(any(), any(), any(), any(), any());
+        completion.complete(execution, row, scope, 7L, 9L, "question", "answer");
+        verify(events).publish(any());
+    }
 }

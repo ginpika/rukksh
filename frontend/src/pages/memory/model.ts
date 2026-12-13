@@ -58,3 +58,12 @@ export function evidence(value?: string | null): { ref: string; text: string | n
     return data.map(v => typeof v === 'object' && v != null ? { ref: String(v.ref ?? v.id ?? '来源记录'), text: typeof v.text === 'string' ? v.text : null } : { ref: String(v), text: null })
   } catch { return [{ ref: value, text: null }] }
 }
+
+/** Only offer transitions that can pass the publisher's final approval checks. */
+export function promotionTarget(item: MemoryItem) {
+  if (status(item) !== '有效') return null
+  if (item.layer === 'L2') return 'L4'
+  if (item.layer === 'L4' && item.owner === 'PROJECT' && item.evidenceLevel !== 'inferred'
+    && item.sourceRefs?.trim() && evidence(item.sourceRefs).length) return 'L1'
+  return null
+}

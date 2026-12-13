@@ -139,6 +139,42 @@ try {
       assert.equal(await composer.evaluate(el => el === document.activeElement), true)
     }
     await page.goto('http://home-navigation.test/#/')
+    // AgentHome replaced the search-first landing page. Keep the legacy checks for older dist builds.
+    const current = page.locator('main.sl-chat__main')
+    await current.or(searchInput).first().waitFor()
+    if (await current.isVisible()) {
+      const draft = current.locator('.sl-chat__composer textarea')
+      const button = name => current.getByRole('button', { name, exact: true })
+      const history = async () => {
+        await button('历史对话').click()
+        await current.getByRole('dialog').getByText(sessions[0].title,{ exact:true }).click()
+        await current.getByText('历史回复',{exact:true}).waitFor()
+      }
+      await history()
+      await draft.fill('保留会话草稿')
+      await button('新对话').click()
+      assert.equal(await draft.inputValue(),'')
+      await current.getByRole('checkbox',{name:'临时'}).check()
+      await current.getByText(/不使用个人记忆与经验/).waitFor()
+      rows.push({ id:3, role:'assistant', content:'后台投递的新消息' })
+      await history()
+      await current.getByText('后台投递的新消息',{exact:true}).waitFor()
+      assert.equal(await draft.inputValue(),'保留会话草稿')
+      assert.equal(await button('回退重发').count(),1)
+      assert.equal(await button('从这里分支').count(),2)
+      assert.equal(await button('回答依据').count(),2)
+      await page.setViewportSize({width:390,height:844})
+      await button('新对话').click()
+      await current.getByRole('checkbox',{name:'临时'}).waitFor()
+      assert.equal(await current.getByRole('checkbox',{name:'临时'}).isChecked(),false)
+      assert.ok(await current.evaluate(el=>el.scrollWidth <= el.clientWidth+1))
+      await history()
+      assert.equal(await draft.inputValue(),'保留会话草稿')
+      assert.deepEqual(errors,[])
+      await context.close()
+      console.log(engine,variant,'AgentHome navigation, draft, controls and narrow layout passed')
+      continue
+    }
     await searchInput.waitFor({ state: 'visible' })
     await page.evaluate(() => document.fonts.ready)
     initialInkRatios = await assertPaint(await screenshotHome('initial'))

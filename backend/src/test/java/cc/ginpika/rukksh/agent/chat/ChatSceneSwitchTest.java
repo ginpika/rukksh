@@ -86,7 +86,7 @@ class ChatSceneSwitchTest {
         var recorder = new ToolExecutionRecorder(new ToolExecutionStore(jdbc), mock(RuntimeEventBus.class));
         runner = new ChatTurnRunner(new AgentRuntime(client), recorder, settings, sessions, messages, om, tools,
                 mock(SubagentToolPort.class), mock(MemoryWriter.class), projects, new ChatTaskRunner(new TaskStore(jdbc)),
-                turns, mock(SessionTodoService.class), context, dispatcher, completion);
+                turns, mock(SessionTodoService.class), context, dispatcher, completion, live);
         manifests = new ChatContextManifests(sessions, turns);
         runner.setContextPilot(sources, manifests);
     }
@@ -197,5 +197,22 @@ class ChatSceneSwitchTest {
 
     private OpenAiChatClient.RawResult answer(String content) {
         return new OpenAiChatClient.RawResult(om.createObjectNode().put("content", content), "fixture", "stop");
+    }
+
+    @Test void failurePairingAnswerRollsBackReplyAndClosesTask() {
+        runner.setTransactionManager(new org.springframework.jdbc.datasource.DataSourceTransactionManager(data));
+        jdbc.execute("CREATE TRIGGER reject_pair BEFORE UPDATE OF reply_message_id ON chat_turn "
+                + "BEGIN SELECT RAISE(ABORT,'test pairing failure'); END");
+        when(client.chatRaw(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            assertTrue(live.isRunning(SESSION));
+            assertThrows(DomainException.class, () -> scenes.start(SESSION, "切换", null, null));
+            return answer("不应半提交");
+        });
+        assertThrows(org.springframework.dao.DataAccessException.class, () -> chat("测试结算"));
+        assertFalse(live.isRunning(SESSION));
+        assertEquals(List.of("user"), messages.listBySession(SESSION).stream()
+                .map(ChatMessageStore.MessageRow::role).toList());
+        assertEquals("failed", jdbc.queryForObject("SELECT status FROM task", String.class));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM task_artifact", Integer.class));
     }
 }

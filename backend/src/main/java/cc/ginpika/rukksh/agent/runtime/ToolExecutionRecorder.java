@@ -4,6 +4,7 @@ import cc.ginpika.rukksh.agent.runtime.event.RuntimeEvent;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventBus;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventType;
 import com.fasterxml.jackson.databind.JsonNode;
+import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import java.util.Map;
 import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
@@ -27,12 +28,21 @@ public class ToolExecutionRecorder {
     /** 结果摘要的字符上限（只留可读的一小段，全文不落库） */
     private static final int RESULT_MAX = 500;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.core.tool.ToolRegistry registry;
     private final ToolExecutionStore store;
     private final RuntimeEventBus events;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore evolution;
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
 
     public ToolExecutionRecorder(ToolExecutionStore store, RuntimeEventBus events) {
         this.store = store;
         this.events = events;
+    }
+
+    public void setEvolution(cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore evolution) {
+        this.evolution = evolution;
     }
 
     /**
@@ -46,30 +56,102 @@ public class ToolExecutionRecorder {
      */
     public String record(String sessionId, String taskId, String batchRunId, JsonNode call,
                          Supplier<String> action) {
+        return recordResult(sessionId,taskId,batchRunId,call,()->new ToolResult("", "", action.get(), false));
+    }
+
+    public String recordResult(String sessionId, String taskId, String batchRunId, JsonNode call,
+                               Supplier<ToolResult> action) {
         String name = call.path("function").path("name").asText("");
         String args = call.path("function").path("arguments").asText("");
-        String idemKey = idemKey(sessionId, batchRunId, name, args);
-        /* cancellable 保守记 false：是否支持安全取消由工具语义决定，M0 不逐工具声明 */
-        long id = store.start(sessionId, taskId, name, args, idemKey, false);
+        String callId = call.path("id").asText("");
+        var scope = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
+        String turn = scope == null || scope.turnId() == null ? taskId : scope.turnId();
+        boolean identifiable = !callId.isBlank() && turn != null;
+        String idemKey = identifiable ? "call:" + idemKey(sessionId,turn,"",callId)
+                : idemKey(sessionId,batchRunId,name,args);
+        long id;
+        try {
+            id = store.start(sessionId, taskId, name, args, idemKey, false);
+        } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+            var prior = store.byIdemKey(idemKey).orElseThrow(() -> duplicate);
+            return "操作已登记，禁止自动重投。请核对工具记录 #" + prior.id() + "，状态 " + prior.status();
+        }
         publish(sessionId, RuntimeEventType.TOOL_STARTED, name, idemKey, null);
         try {
-            String result = action.get();
-            store.finish(id, ToolExecutionStore.STATUS_DONE, summarize(result), null);
-            publish(sessionId, RuntimeEventType.TOOL_COMPLETED, name, idemKey, null);
+            ToolResult output = action.get();
+            String result = output.content();
+            ToolResult.Status status = output.status() == ToolResult.Status.LEGACY
+                    ? legacyStatus(result) : output.status();
+            if (status != ToolResult.Status.DONE) {
+                String softError = summarize(result);
+                store.finish(id, status.name().toLowerCase(java.util.Locale.ROOT), softError, softError);
+                publish(sessionId, RuntimeEventType.TOOL_FAILED, name, idemKey, softError);
+                if (status == ToolResult.Status.FAILED) recordCognitiveSignal(sessionId, taskId,
+                        cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore.SIG_TOOL_FAILURE,
+                        name, softError);
+            } else {
+                store.finish(id, ToolExecutionStore.STATUS_DONE, summarize(result), null);
+                publish(sessionId, RuntimeEventType.TOOL_COMPLETED, name, idemKey, null);
+                recordCognitiveSignal(sessionId, taskId,
+                        cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore.SIG_TOOL_RECOVERY,
+                        name, "工具已恢复");
+            }
             return result;
         } catch (RuntimeException e) {
-            store.finish(id, ToolExecutionStore.STATUS_FAILED, null, e.getMessage());
+            boolean mayHaveCommitted = cc.ginpika.rukksh.ai.computer.terminal.TerminalService.handles(name)
+                    || cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME.equals(name)
+                    || (registry != null && registry.isWriteTool(name));
+            String state = e instanceof java.util.concurrent.CancellationException && !mayHaveCommitted
+                    ? ToolExecutionStore.STATUS_CANCELLED : ToolExecutionStore.STATUS_UNCERTAIN;
+            store.finish(id, state, null, e.getMessage());
             publish(sessionId, RuntimeEventType.TOOL_FAILED, name, idemKey, e.getMessage());
+
             throw e;
         }
     }
 
-    /**
-     * 幂等键：同一会话、同一批次、同一工具、同一参数视为「同一次调用」。
-     *
-     * <p>它不在这里阻断重复（是否判重是业务决定），只是把「同一次调用的重复投递」标出来，
-     * 供「结果不确定时先查状态、再决定要不要重试」使用（见 {@link ToolExecutionStore#byIdemKey}）。
-     */
+    /** 识别工具以字符串/JSON 返回的软失败（而非未捕获异常），避免所有工具报错被误记为 STATUS_DONE。 */
+    static ToolResult.Status legacyStatus(String result) {
+        if (result == null || result.isBlank()) {
+            return ToolResult.Status.DONE;
+        }
+        String trimmed = result.stripLeading();
+        if (trimmed.startsWith("{")) {
+            try {
+                var value = JSON.readTree(trimmed);
+                String state = value.path("status").asText("").toLowerCase(java.util.Locale.ROOT);
+                if (value.path("status").asInt(0) >= 400 && value.has("error")) return ToolResult.Status.FAILED;
+                if ("denied".equals(state)) return ToolResult.Status.DENIED;
+                if ("cancelled".equals(state)) return ToolResult.Status.CANCELLED;
+                if ("uncertain".equals(state)) return ToolResult.Status.UNCERTAIN;
+                if (java.util.Set.of("failed","denied","unavailable","error","cancelled","uncertain").contains(state)
+                        || value.path("success").isBoolean() && !value.path("success").asBoolean()) return ToolResult.Status.FAILED;
+            } catch (java.io.IOException ignored) { /* legacy plain text */ }
+        }
+        if (trimmed.startsWith("编程任务操作失败") || trimmed.startsWith("项目工具参数无效")
+                || trimmed.startsWith("当前会话未启用记忆") || trimmed.startsWith("当前身份或自主策略")
+                || trimmed.startsWith("未知工具:") || trimmed.startsWith("未知记忆工具:")
+                || trimmed.startsWith("工具执行失败：") || trimmed.startsWith("参数校验失败")
+                || trimmed.startsWith("参数无效") || trimmed.startsWith("工具参数必须")
+                || trimmed.startsWith("无权改写该条目") || trimmed.startsWith("无权遗忘该条目")) {
+            return ToolResult.Status.FAILED;
+        }
+        return ToolResult.Status.DONE;
+    }
+
+    private void recordCognitiveSignal(String sessionId, String taskId, String type, String tool, String detail) {
+        if (evolution == null || detail == null || detail.isBlank()) {
+            return;
+        }
+        try {
+            var exec = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
+            if (exec != null) evolution.recordSignal(exec, type, tool, detail);
+        } catch (RuntimeException ignored) {
+            // best-effort telemetry, never disrupt tool execution
+        }
+    }
+
+    /** Identified calls use the provider call id within a turn. Legacy keys remain audit-only. */
     private static String idemKey(String sessionId, String batchRunId, String name, String args) {
         String rawArgs = args == null ? "" : args;
         String digest;
@@ -101,6 +183,10 @@ public class ToolExecutionRecorder {
         if (error != null) {
             payload.put("error", error);
         }
-        events.publish(RuntimeEvent.of(type, sessionId, "tool", null, null, null, payload));
+        try {
+            events.publish(RuntimeEvent.of(type, sessionId, "tool", null, null, null, payload));
+        } catch (RuntimeException errorPublishing) {
+            org.slf4j.LoggerFactory.getLogger(getClass()).warn("工具事件发布失败 {}",idemKey,errorPublishing);
+        }
     }
 }

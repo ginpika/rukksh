@@ -108,6 +108,32 @@ public class MemoryObservationController {
         }
         return new SnapshotDetail(summary,complete ? content : null,row.itemIds(),requests,note);
     }
+    @GetMapping("/answers/{sessionId}/{replyId}")
+    public List<String> answer(@PathVariable String sessionId, @PathVariable long replyId) {
+        var turn = turns.turns(sessionId).stream()
+                .filter(t -> Objects.equals(t.replyMessageId(),replyId)).findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,"找不到此轮请求"));
+        Set<String> sent = new LinkedHashSet<>(turns.deliveredLessons(turn.id(),sessionId));
+        for (var record : turns.replyContexts(Long.toString(turn.id()), sessionId)) {
+            var calls = parse(record);
+            if (calls == null) continue;
+            for (JsonNode call : calls) {
+                var body = parse(call.path("request").asText(null));
+                if (body == null) continue;
+                String memory = memorySection(body);
+                if (memory != null) sent.add(memory);
+                for (var message : body.path("messages")) {
+                    String text = message.path("content").asText("");
+                    if (text.startsWith("<context-reminder source=\"cognitive_evolution\"")
+                            || text.startsWith("<context-reminder source=\"" + MemoryLiveContext.DIRECTIVES + "\"")) {
+                        sent.add(text.substring(text.indexOf('>')+1).replace("</context-reminder>","").strip());
+                    }
+                }
+            }
+        }
+        return List.copyOf(sent);
+    }
+
     @GetMapping("/working")
     public List<MemoryViews.WorkingView> observedWork(@RequestParam(defaultValue="200") int limit) {
         return works.recentObserved(limit).stream().map(MemoryViews.WorkingView::of).toList();

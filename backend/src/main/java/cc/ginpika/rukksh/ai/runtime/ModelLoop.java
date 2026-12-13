@@ -25,6 +25,8 @@ public class ModelLoop {
     /** Optional projection of the working transcript at the model request boundary. */
     public interface RequestPreparation {
         PreparedRequest prepare(int round, ObjectNode workingBody);
+        default int maxToolOutputChars() { return 128_000; }
+        default String archiveOutput(com.fasterxml.jackson.databind.JsonNode message, String name, String text) { return null; }
     }
     /** Before each model attempt the caller can validate the scope and observe actual transport submissions. */
     public record PreparedRequest(ObjectNode body, IntFunction<OpenAiChatClient.SubmissionListener> beforeAttempt) {}
@@ -54,8 +56,9 @@ public class ModelLoop {
         default int maxRounds() { return 0; }
         /** Maximum automatic output continuations when finish_reason is length/max_tokens; <= 0 disables built-in continuation. */
         default int maxOutputContinuations() { return 0; }
-        /** Optional tool-output character guardrail (spills full output to disk with head/tail preview); <= 0 disables. */
+        /** Optional tool-output guardrail with surface-specific archiving and a bounded preview, <= 0 disables. */
         default int maxToolOutputChars() { return 0; }
+        default String archiveOutput(com.fasterxml.jackson.databind.JsonNode message, String name, String text) { return null; }
         /** Retries apply only to the current model request, before any tools are dispatched. */
         default int maxRequestRetries(){return 0;}
         default long retryDelayMillis(int retry){return 500L << Math.min(4,retry-1);}
@@ -199,10 +202,14 @@ public class ModelLoop {
             for (int i = 0; i < calls.size(); i++) {
                 var output = cc.ginpika.rukksh.ai.core.tool.ToolOutput.decode(results.get(i));
                 String toolName = calls.get(i).path("function").path("name").asText("tool");
-                String text = toolCap > 0 ? ToolOutputSpill.guard(output.text(), toolCap, toolName) : output.text();
+                String text = output.text();
                 ObjectNode result = messages.addObject().put("role", "tool")
-                        .put("tool_call_id", calls.get(i).path("id").asText(""))
-                        .put("content", text);
+                        .put("tool_call_id", calls.get(i).path("id").asText(""));
+                if (toolCap > 0 && text != null && text.length() > toolCap) {
+                    String ref = hooks.archiveOutput(result, toolName, text);
+                    text = ToolOutputSpill.preview(text, toolCap, ref);
+                }
+                result.put("content", text);
                 hooks.message(result);
                 if (!output.images().isEmpty()) observations.add(cc.ginpika.rukksh.ai.core.tool.ToolOutput.observation(
                         JSON, calls.get(i).path("id").asText(), output.images()));

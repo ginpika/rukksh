@@ -9,6 +9,7 @@ import BrowserWorkspace from '../components/BrowserWorkspace'
 import SnapshotReader from '../components/SnapshotReader'
 import SnapshotImageExport from '../components/SnapshotImageExport'
 import SnapshotRename from '../components/SnapshotRename'
+import { useDashboardTabTitle } from './dashboard/dashboardContext'
 import './knowledge.css'
 
 const stamp = (time: number) => new Date(time).toLocaleString()
@@ -23,6 +24,7 @@ export default function Snapshots({ id }: { id?: string }) {
   })
   const [items, setItems] = useState<WebSnapshot[]>([])
   const [selected, setSelected] = useState<WebSnapshot | null>(null)
+  useDashboardTabTitle(id ? selected?.title : null)
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)

@@ -38,8 +38,8 @@ public class ScratchpadStore {
             return;
         }
         jdbc.update("INSERT INTO subagent_scratch(session_id, author, exec_id, content, created_at) "
-                        + "VALUES(?,?,?,?,?)",
-                sessionId, author, execId, content.strip(), System.currentTimeMillis());
+                        + "SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM memory_retracted_source WHERE ref=?)",
+                sessionId, author, execId, content.strip(), System.currentTimeMillis(), "task:" + execId);
     }
 
     /**
@@ -53,7 +53,8 @@ public class ScratchpadStore {
         }
         List<Entry> rows = new ArrayList<>(jdbc.query(
                 "SELECT id, author, exec_id, content, created_at FROM subagent_scratch "
-                        + "WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+                        + "WHERE session_id = ? AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r "
+                        + "WHERE r.ref='task:' || subagent_scratch.exec_id) ORDER BY id DESC LIMIT ?",
                 ScratchpadStore::map, sessionId, limit));
         Collections.reverse(rows);
         return rows;

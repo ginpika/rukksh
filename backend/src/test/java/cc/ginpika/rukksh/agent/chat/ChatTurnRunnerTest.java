@@ -46,10 +46,11 @@ class ChatTurnRunnerTest {
     private final ChatTurnCompletion completion = mock(ChatTurnCompletion.class);
     private final HubRow row = new HubRow("s", "title", "ai", null, null, "agent", "project",
             true, false, 30, false, false, 1L, 1L);
+    private final MemoryWriter memory = mock(MemoryWriter.class);
     private final ChatTurnRunner runner = new ChatTurnRunner(runtime, mock(ToolExecutionRecorder.class),
             settings, sessions, messages, om, mock(ToolRegistry.class), mock(SubagentToolPort.class),
-            mock(MemoryWriter.class), mock(ProjectStore.class), tasks, turns, todos, context,
-            mock(ChatToolDispatcher.class), completion);
+            memory, mock(ProjectStore.class), tasks, turns, todos, context,
+            mock(ChatToolDispatcher.class), completion, new ChatLiveStore());
 
     ChatTurnRunnerTest() {
         when(settings.resolveChatModel(null)).thenReturn(new ModelTarget("http://model", "key", "model"));
@@ -208,5 +209,35 @@ class ChatTurnRunnerTest {
             other.get(3, java.util.concurrent.TimeUnit.SECONDS);
         }
         assertFalse(runner.requestStop("s"));
+    }
+
+    @Test void failureBeforeModelClosesTask() {
+        doThrow(new IllegalStateException("write failed")).when(turns)
+                .begin(eq("s"), any(), anyLong(), any(), any());
+        assertThrows(IllegalStateException.class, () -> runner.chat("s", "question", null, null));
+        verify(tasks).failed(7L);
+        verifyNoInteractions(runtime);
+    }
+
+    @Test void failureSavingAnswerClosesTask() {
+        when(runtime.run(any())).thenReturn(new AgentRuntime.Result("answer", "raw", AgentRuntime.End.ANSWERED, 0));
+        doThrow(new IllegalStateException("commit failed")).when(turns).complete(anyLong(), anyLong());
+        assertThrows(IllegalStateException.class, () -> runner.chat("s", "question", null, null));
+        verify(tasks).failed(7L);
+        verify(tasks, never()).done(anyLong(), any());
+    }
+
+    @Test void switchingOutOfRoleplayCannotPublishRealAnswerEvent() {
+        when(context.isRoleplay("s")).thenReturn(true, false);
+        when(context.activeSceneId("s")).thenReturn(2L);
+        var scene = mock(ChatScenes.SceneRow.class);
+        when(scene.rolePrompt()).thenReturn("虚构剧情");
+        when(context.scene("s", 2L)).thenReturn(scene);
+        when(runtime.run(any())).thenAnswer(inv -> {
+            assertTrue(MemoryScopeCtx.get().narrative());
+            return new AgentRuntime.Result("answer", "raw", AgentRuntime.End.ANSWERED, 0);
+        });
+        runner.chat("s", "question", null, null);
+        verify(memory).onChatMessage(argThat(scope -> scope.narrative()), anyLong(), eq("assistant"), any(), eq("answer"));
     }
 }

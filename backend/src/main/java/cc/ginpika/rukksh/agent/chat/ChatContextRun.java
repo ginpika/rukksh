@@ -115,11 +115,6 @@ final class ChatContextRun {
         return Set.copyOf(refs);
     }
 
-    /** Round 3：移除 R3 派生级联隐藏，不再往 chat_message_dependency 写级联撤回链（R1 Role-Play Scene 隔离不受影响）。 */
-    void persistDependencies(long replyId) {
-        // intentionally no-op after removing R3 cascade hiding
-    }
-
     private void remember(JsonNode call, List<String> refs) {
         String callId = call.path("id").asText();
         if (!refs.isEmpty() && !callId.isBlank()) {
@@ -148,6 +143,12 @@ final class ChatContextRun {
                         readbacks.add(call.path("id").asText());
                     }
                 }
+                if (message instanceof ObjectNode obj && obj.has("_anthropic_content")) {
+                    ObjectNode cleaned = obj.deepCopy();
+                    cleaned.remove("_anthropic_content");
+                    replay.add(cleaned);
+                    continue;
+                }
             } else if ("tool".equals(role) && readbacks.contains(message.path("tool_call_id").asText())
                     && message instanceof ObjectNode result) {
                 replay.add(result.deepCopy().put("content", "〔来源回读正文已省略，需要时请重新查询来源〕"));
@@ -156,6 +157,13 @@ final class ChatContextRun {
             replay.add(message);
         }
         return replay;
+    }
+
+    String archiveOutput(com.fasterxml.jackson.databind.JsonNode message, String name, String text) {
+        if (sources == null || !ChatContextSources.preservesToolResult(name)) return null;
+        requireCurrent();
+        return archived.computeIfAbsent(message, key -> sources.archiveToolResult(
+                session.id(), agentId, session.projectId(), taskId, name, text));
     }
 
     private String archive(JsonNode message, String name) {

@@ -1,36 +1,28 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeftToLine, Settings as SettingsIcon } from 'lucide-react'
 import { loginUrlOf, logout, me, type SsoUser } from './api/client'
 import { isDesktopShell, backToLauncher, openDesktopHome } from './api/desktop'
 import AgentHome from './pages/agent/AgentHome'
 import SidebarDeepSeekBalance from './pages/agent/SidebarDeepSeekBalance'
 import AgentConversation from './pages/agent/AgentConversation'
-import ContextDebug from './pages/ContextDebug'
-import Dashboard from './pages/Dashboard'
-import Knowledge from './pages/Knowledge'
-import Economy from './pages/Economy'
-import EconomyResearch from './pages/economy/EconomyResearch'
-import EconomyDatabase from './pages/economy/EconomyDatabase'
 import Search from './pages/Search'
-import Graph from './pages/Graph'
-import Articles from './pages/Articles'
-import ArticleDetailPage from './pages/ArticleDetail'
-import Import from './pages/Import'
-import Snapshots from './pages/Snapshots'
-import Analyze from './pages/Analyze'
-import MultiAgent from './pages/MultiAgent'
-import SystemPanel from './pages/SystemPanel'
-import MemoryPanel from './pages/MemoryPanel'
-import MemoryPage from './pages/MemoryPage'
-import AgentDetail from './pages/agent/AgentDetail'
-import GroupChat from './pages/GroupChat'
-import Workspace from './pages/Workspace'
-import Coding from './pages/Coding'
-import Settings from './pages/Settings'
-import Stats from './pages/Stats'
-import WorkHome from './pages/WorkHome'
-import Projects from './pages/Projects'
-import Todos from './pages/Todos'
+import DashboardWindow from './pages/dashboard/DashboardWindow'
+import {
+  browserTabHref,
+  createInitialDashboardTabs,
+  ensureBackgroundBrowserTab,
+  isDashboardRoute,
+  openOrActivateDashboardTab,
+  removeBrowserTabIfPresent,
+  type DashboardTabState,
+} from './pages/dashboard/dashboardTabs'
+import {
+  selectActiveAgentBrowser,
+  subscribeBrowserLifecycle,
+  useBrowserLiveStream,
+  useLiveBrowsers,
+} from './components/browserLive'
+import { replacePageHash } from './shell/pageHistory'
 import { ThemePanel } from './theme/registry'
 import { useThemeState } from './theme/store'
 import { PageSlot } from './theme/overrides'
@@ -41,20 +33,10 @@ import { activePathOf } from './shell/nav'
 import { isKnownRoute, routeFromHash } from './shell/routes'
 import { btnOutline } from './components/ui'
 import ChatNotifier from './components/ChatNotifier'
-import RukkshPage from './components/RukkshPage'
-import { PortalAppearanceContext } from './components/portalAppearance'
 
-function useHashRoute(): string {
-  const [route, setRoute] = useState(() => routeFromHash(window.location.hash))
-  useEffect(() => {
-    const onChange = () => {
-      setRoute(routeFromHash(window.location.hash))
-      window.scrollTo(0, 0)
-    }
-    window.addEventListener('hashchange', onChange)
-    return () => window.removeEventListener('hashchange', onChange)
-  }, [])
-  return route
+function readHashLocation() {
+  const hash = window.location.hash || '#/'
+  return { hash, route: routeFromHash(hash) }
 }
 
 /** hostid 角色 → 展示名（未知角色原样回显） */
@@ -263,15 +245,76 @@ function UserMenu({
 }
 
 function App() {
-  const route = useHashRoute()
-  /* /article/{url}：文档详情路由，url 为 slug（可含 URL 编码） */
-  const articleMatch = /^\/article\/(.+)$/.exec(route)
-  const snapshotMatch = /^\/snapshots\/([^/]+)$/.exec(route)
-  /* /multi-agent/{id}：智能体内部页，id 为成员 uuid（末段 new = 新建） */
-  const agentMatch = /^\/multi-agent\/(.+)$/.exec(route)
+  const [location, setLocation] = useState(readHashLocation)
+  const { hash, route } = location
+  const dashboardOpen = isDashboardRoute(route)
+  const [hasVisitedHome, setHasVisitedHome] = useState(() => route === '/')
+  const [dashboardTabs, setDashboardTabs] = useState<DashboardTabState>(() =>
+    createInitialDashboardTabs(window.location.hash),
+  )
+
+  useEffect(() => {
+    const onChange = () => {
+      const next = readHashLocation()
+      setLocation(next)
+      if (next.route === '/') setHasVisitedHome(true)
+      if (isDashboardRoute(next.route)) {
+        setDashboardTabs(current => openOrActivateDashboardTab(current, next.hash))
+      }
+      window.scrollTo(0, 0)
+    }
+    window.addEventListener('hashchange', onChange)
+    return () => window.removeEventListener('hashchange', onChange)
+  }, [])
+
+  const effectiveDashboardTabs = useMemo(
+    () => (dashboardOpen ? openOrActivateDashboardTab(dashboardTabs, hash) : dashboardTabs),
+    [dashboardOpen, dashboardTabs, hash],
+  )
+
+  const closeDashboardWindow = useCallback(() => {
+    setHasVisitedHome(true)
+    if (routeFromHash(window.location.hash) !== '/') {
+      window.location.hash = '#/'
+    }
+  }, [])
+
   const [user, setUser] = useState<SsoUser | null>(null)
   const [connErr, setConnErr] = useState<string | null>(null)
   const mainRef = useRef<HTMLElement>(null)
+
+  // Keep real-time Playwright co-browsing SSE active while signed in, syncing live tabs automatically.
+  useBrowserLiveStream(Boolean(user))
+  const liveBrowsers = useLiveBrowsers()
+
+  useEffect(() => subscribeBrowserLifecycle({
+    onOpened: session => {
+      const fallbackTitle = (() => {
+        try { return new URL(session.url).hostname.replace(/^www\./, '') } catch { return '网页' }
+      })()
+      setDashboardTabs(current => ensureBackgroundBrowserTab(
+        current,
+        session.browserId,
+        session.title || fallbackTitle,
+      ))
+    },
+    onClosed: browserId => {
+      let redirectHref: string | null = null
+      setDashboardTabs(current => {
+        const { state, nextHref } = removeBrowserTabIfPresent(current, browserId)
+        redirectHref = nextHref
+        return state
+      })
+      queueMicrotask(() => {
+        if (redirectHref && isDashboardRoute(routeFromHash(window.location.hash))) {
+          replacePageHash(redirectHref)
+        }
+      })
+    },
+  }), [])
+
+  const activeAgentBrowser = useMemo(() => selectActiveAgentBrowser(liveBrowsers), [liveBrowsers])
+  const bannerBrowser = activeAgentBrowser ?? liveBrowsers[0] ?? null
   /* 外壳内的弹层开合状态必须放在这里（App 在 shell 之上，不会因换主题而重挂） */
   const [themeOpen, setThemeOpen] = useState(false)
   const [userOpen, setUserOpen] = useState(false)
@@ -314,12 +357,6 @@ function App() {
       {route === '/search' && (
         <div data-page="search" className="h-full">
           <PageSlot route="search" props={{}} fallback={<Search />} />
-        </div>
-      )}
-      {/* 运行时观测台保留原视图，只从记忆页右上角进入。 */}
-      {route === '/memory/ops' && (
-        <div data-page="memory-ops">
-          <MemoryPanel />
         </div>
       )}
       {!isKnownRoute(route) && <p className="pt-24 text-base text-faint">404 —— 没有这个页面。</p>}
@@ -368,211 +405,55 @@ function App() {
       />
     ) : null
 
-  /* Dashboard 及其独立页面与对话首页共用无侧栏窗口。 */
+  /* 对话首页与叠在其上方的 Dashboard 内部多标签窗口共用无侧栏舞台。 */
   let standalone: ReactNode = null
-  switch (route) {
-    case '/':
-      standalone = <AgentHome connErr={connErr} userSlot={settings => renderUser({
-        placement: 'up', withName: false, variant: 'sidebar', balance: <SidebarDeepSeekBalance settings={settings} />,
-      })} />
-      break
-    case '/dashboard':
-      standalone = <Dashboard />
-      break
-    case '/coding':
-      standalone = <Coding />
-      break
-    case '/groups':
-    case '/collaboration':
-    case '/roundtable':
-    case '/workflow':
-      standalone = <PageSlot route="collaboration" props={{}} fallback={<GroupChat />} />
-      break
-    case '/economy':
-      standalone = (
-        <RukkshPage title="经济" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <Economy />
-        </RukkshPage>
-      )
-      break
-    case '/economy/research':
-    case '/economy/database': {
-      const research = route === '/economy/research'
-      standalone = (
-        <RukkshPage key={route} title={research ? '隔夜策略工作台' : '观测数据库'} backHref="#/economy" backLabel="返回经济">
-          <PortalAppearanceContext value="rukksh-surface">
-            {research ? <EconomyResearch /> : <EconomyDatabase />}
-          </PortalAppearanceContext>
-        </RukkshPage>
-      )
-      break
-    }
-    case '/todos':
-      standalone = (
-        <RukkshPage key={route} title="项目与待办" backHref="#/dashboard" backLabel="返回 Dashboard" className="work-surface">
-          <WorkHome />
-        </RukkshPage>
-      )
-      break
-    case '/todos/projects':
-      standalone = (
-        <RukkshPage key={route} title="项目" backHref="#/todos" backLabel="返回项目与待办" className="work-surface">
-          <div data-page="projects"><Projects /></div>
-        </RukkshPage>
-      )
-      break
-    case '/todos/tasks':
-      standalone = (
-        <RukkshPage key={route} title="待办" backHref="#/todos" backLabel="返回项目与待办" className="work-surface">
-          <div data-page="todos"><PageSlot route="todos" props={{}} fallback={<Todos />} /></div>
-        </RukkshPage>
-      )
-      break
-    case '/workspace':
-      standalone = (
-        <RukkshPage title="工作空间" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <div data-page="workspace">
-            <PageSlot route="workspace" props={{}} fallback={<Workspace />} />
-          </div>
-        </RukkshPage>
-      )
-      break
-    /* 记忆与 Dashboard / 知识库同一套独立窗口：极简页头 + 返回 Dashboard */
-    case '/memory':
-      standalone = (
-        <RukkshPage key={route} title="记忆" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <div data-page="memory"><PageSlot route="memory" props={{}} fallback={<MemoryPage />} /></div>
-        </RukkshPage>
-      )
-      break
-    case '/knowledge':
-      /* 与首页 / Dashboard 一致：不套外壳顶栏与页脚，只保留极简页头 */
-      standalone = (
-        <RukkshPage title="知识库" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <div data-page="knowledge"><Knowledge /></div>
-        </RukkshPage>
-      )
-      break
-    /* 知识库子页与起始页 / Dashboard 同一套独立窗口：极简页头 + 返回知识库 */
-    case '/articles':
-      standalone = (
-        <RukkshPage key={route} title="文档" backHref="#/knowledge" backLabel="返回知识库">
-          <div data-page="articles"><PageSlot route="articles" props={{}} fallback={<Articles />} /></div>
-        </RukkshPage>
-      )
-      break
-    case '/import':
-      standalone = (
-        <RukkshPage key={route} title="文档导入" backHref="#/knowledge" backLabel="返回知识库">
-          <div data-page="import"><PageSlot route="import" props={{}} fallback={<Import />} /></div>
-        </RukkshPage>
-      )
-      break
-    case '/analyze':
-      standalone = (
-        <RukkshPage key={route} title="文档分析" backHref="#/knowledge" backLabel="返回知识库">
-          <div data-page="analyze"><PageSlot route="analyze" props={{}} fallback={<Analyze />} /></div>
-        </RukkshPage>
-      )
-      break
-    case '/graph':
-      standalone = (
-        <RukkshPage key={route} title="知识图谱" backHref="#/knowledge" backLabel="返回知识库">
-          <div data-page="graph" className="h-full"><PageSlot route="graph" props={{}} fallback={<Graph />} /></div>
-        </RukkshPage>
-      )
-      break
-    case '/snapshots':
-      standalone = (
-        <RukkshPage key={route} title="网页快照" backHref="#/knowledge" backLabel="返回知识库">
-          <div data-page="snapshots"><Snapshots /></div>
-        </RukkshPage>
-      )
-      break
-    case '/agent-conversation':
-      standalone = <AgentConversation />
-      break
-    case '/multi-agent':
-      standalone = (
-        <RukkshPage key={route} title="智能体" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <div data-page="multi-agent">
-            <PageSlot route="multi-agent" props={{}} fallback={<MultiAgent />} />
-          </div>
-        </RukkshPage>
-      )
-      break
-    case '/system':
-      standalone = (
-        <RukkshPage key={route} title="系统" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <div data-page="system">
-            {/* 沿用原系统视图的页面覆盖键。 */}
-            <PageSlot route="subconscious" props={{}} fallback={<SystemPanel />} />
-          </div>
-        </RukkshPage>
-      )
-      break
-    case '/stats':
-      standalone = (
-        <RukkshPage key={route} title="用量与统计" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <div data-page="stats">
-            <PageSlot route="stats" props={{}} fallback={<Stats />} />
-          </div>
-        </RukkshPage>
-      )
-      break
-    case '/settings':
-      standalone = (
-        <RukkshPage key={route} title="系统设置" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <div data-page="settings">
-            <PageSlot route="settings" props={{}} fallback={<Settings />} />
-          </div>
-        </RukkshPage>
-      )
-      break
-    case '/debug':
-      standalone = (
-        <RukkshPage key={route} title="调试" backHref="#/dashboard" backLabel="返回 Dashboard">
-          <div data-page="debug">
-            <ContextDebug />
-          </div>
-        </RukkshPage>
-      )
-      break
-  }
-
-  /* 文档详情与快照详情跟随所属列表页：独立页面、极简页头 */
-  if (articleMatch && !standalone) {
-    const articleUrl = decodeURIComponent(articleMatch[1])
+  if (route === '/' || dashboardOpen) {
     standalone = (
-      <RukkshPage key={articleUrl} title="文档" backHref="#/articles" backLabel="返回文档列表">
-        <div data-page="article">
-          <PageSlot route="article" props={{ url: articleUrl }} fallback={<ArticleDetailPage url={articleUrl} />} />
-        </div>
-      </RukkshPage>
+      <div className="rukksh-app-host rukksh-surface">
+        {(hasVisitedHome || route === '/') && (
+          <div
+            className="rukksh-app-host__home"
+            aria-hidden={dashboardOpen || undefined}
+            inert={dashboardOpen || undefined}
+          >
+            <AgentHome
+              connErr={connErr}
+              occluded={dashboardOpen}
+              userSlot={settings => renderUser({
+                placement: 'up', withName: false, variant: 'sidebar', balance: <SidebarDeepSeekBalance settings={settings} />,
+              })}
+            />
+          </div>
+        )}
+        {!dashboardOpen && bannerBrowser && (
+          <a
+            href={browserTabHref(bannerBrowser.browserId)}
+            className="live-browser-pill"
+            aria-label={activeAgentBrowser ? '查看 AI 实时浏览器' : '打开 AI 随行网页'}
+          >
+            <span className={`live-browser-pill__dot${activeAgentBrowser ? '' : ' is-shared'}`} />
+            <span className="live-browser-pill__text">
+              {activeAgentBrowser
+                ? `AI 正在浏览：${activeAgentBrowser.lastDetail || activeAgentBrowser.title || '网页'}`
+                : `AI 随行网页 · ${bannerBrowser.title || '网页'}${liveBrowsers.length > 1 ? ` (${liveBrowsers.length})` : ''}`}
+            </span>
+            <span className="live-browser-pill__cta">
+              {activeAgentBrowser ? '实时查看' : '继续浏览'}
+            </span>
+          </a>
+        )}
+        {dashboardOpen && (
+          <DashboardWindow
+            route={route}
+            tabState={effectiveDashboardTabs}
+            setTabState={setDashboardTabs}
+            onClose={closeDashboardWindow}
+          />
+        )}
+      </div>
     )
-  }
-
-  if (snapshotMatch && !standalone) {
-    const snapshotId = snapshotMatch[1]
-    standalone = (
-      <RukkshPage key={snapshotId} title="网页快照" backHref="#/snapshots" backLabel="返回快照库">
-        <div data-page="snapshots"><Snapshots id={snapshotId} /></div>
-      </RukkshPage>
-    )
-  }
-
-  /* 智能体详情与成员名册一致：独立页面、极简页头，不再套外壳导航与页脚 */
-  if (agentMatch && !standalone) {
-    const peerId = decodeURIComponent(agentMatch[1])
-    standalone = (
-      <RukkshPage
-        title={peerId === 'new' ? '新建成员' : '智能体'}
-        backHref="#/multi-agent"
-        backLabel="返回成员列表"
-      >
-        <PageSlot route="agent" props={{ id: peerId }} fallback={<AgentDetail key={peerId} peerId={peerId} />} />
-      </RukkshPage>
-    )
+  } else if (route === '/agent-conversation') {
+    standalone = <AgentConversation />
   }
 
   if (standalone) {

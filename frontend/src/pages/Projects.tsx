@@ -247,7 +247,7 @@ function ProjectDetail({ project, summary, summaryState, workspace, workspaceSta
   onBindWorkspace: (project: Project) => void
 }) {
   const { id, info } = project
-  const groupChat = `#/groups?project=${encodeURIComponent(id)}`
+  const groupChat = `#/?groupProject=${encodeURIComponent(id)}`
   const coding = workspace?.enabled
     ? codingHref({ projectId: workspace.repositoryId, globalProjectId: id })
     : codingPickerHref

@@ -52,7 +52,7 @@ public class MemoryCatalogService {
                 + "CASE WHEN COALESCE(r.position,0)>" + Math.max(1, props.getEpisodeMax()) + " THEN 1 ELSE 0 END AS archive_next "
                 + "FROM graph_claim g LEFT JOIN ranked r ON r.id=g.id), catalog AS (SELECT *,"
                 + "CASE WHEN status='active' AND superseded_by IS NULL AND stop_at>" + now
-                + " AND (COALESCE(json_extract(temporal_json,'$.kind'),'')<>'state' OR COALESCE(json_extract(temporal_json,'$.start'),0)<=" + now + ") THEN 1 ELSE 0 END AS available FROM timed), scoped AS (SELECT * FROM catalog WHERE COALESCE(source_kind,'')<>'system_anchor'";
+                + " AND (COALESCE(json_extract(temporal_json,'$.kind'),'')<>'state' OR COALESCE(json_extract(temporal_json,'$.start'),0)<=" + now + ") THEN 1 ELSE 0 END AS available FROM timed), scoped AS (SELECT * FROM catalog WHERE COALESCE(owner,'')<>'KNOWLEDGE' AND COALESCE(source_kind,'') NOT IN ('system_anchor','project_document','graph_metadata')";
         var args = new ArrayList<Object>();
         if (q != null && !q.isBlank()) {
             cte += " AND instr(lower(COALESCE(title,'')||' '||body),lower(?))>0";

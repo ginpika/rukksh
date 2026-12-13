@@ -24,10 +24,10 @@ fn parse(args: &[String]) -> Result<Request, String> {
 fn execute(args: &[String]) -> Result<Value, String> {
     match parse(args)? {
         Request::List => {
-            serde_json::to_value(crate::economy_capture::list()?).map_err(|e| e.to_string())
+            serde_json::to_value(crate::window_capture::list()?).map_err(|e| e.to_string())
         }
         Request::Capture(id, pid) => {
-            let frame = crate::economy_capture::capture(id, pid)?;
+            let frame = crate::window_capture::capture(id, pid)?;
             serde_json::to_value(frame).map_err(|e| e.to_string())
         }
     }

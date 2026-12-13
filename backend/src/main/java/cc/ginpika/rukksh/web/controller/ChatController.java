@@ -344,7 +344,7 @@ public class ChatController {
      */
     @PostMapping("/api/sessions")
     public ChatDtos.NewSession createSession(@RequestBody(required = false) ChatDtos.ProjectBind req) {
-        return sessions.create(req == null ? null : req.projectId());
+        return sessions.create(req == null ? null : req.projectId(), req != null && Boolean.TRUE.equals(req.memoryOff()));
     }
 
     /** 绑定 / 解绑会话所属项目（记忆作用域切换：旧项目条目不删除、只是不再注入） */
@@ -440,7 +440,7 @@ public class ChatController {
     public ChatDtos.Rewind rewind(@PathVariable String id, @RequestBody ChatDtos.RewindRequest req) {
         return sessions.rewind(id,
                 req == null ? null : req.messageId(),
-                req == null ? null : req.keep());
+                req == null ? null : req.keep(), req == null ? null : req.lastMessageId());
     }
 
     /** 分支：以某条消息为界，创建一个副本会话——源会话到此为止的转录整段复制进新会话 */

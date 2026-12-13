@@ -10,23 +10,14 @@ function moduleUrl(relative, rewrite = source => source) {
 }
 
 const navUrl = moduleUrl('../src/shell/nav.ts')
-const { NAV, KNOWLEDGE_NAV, ECONOMY_NAV, activePathOf, pageNavOf, breadcrumbsOf } = await import(navUrl)
+const { NAV, KNOWLEDGE_NAV, activePathOf, pageNavOf, breadcrumbsOf } = await import(navUrl)
 const { routeFromHash, isKnownRoute } = await import(moduleUrl('../src/shell/routes.ts', source => source.replace("'./nav'", `'${navUrl}'`)))
 
-test('economy has a workbench and separate database with shared navigation ownership', () => {
-  assert.equal(NAV.find(i=>i.path==='/economy').group,'工作')
-  assert.deepEqual(ECONOMY_NAV.map(i=>i.path),['/economy/research','/economy/database'])
-  for(const route of ['/economy/market','/economy/stock']){
-    assert.equal(routeFromHash(`#${route}`),'/economy/research')
-    assert.equal(activePathOf(route),'/economy')
+test('economy and standalone group chat routes are removed from navigation', () => {
+  for (const removed of ['/economy', '/economy/research', '/economy/database', '/economy/market', '/economy/stock', '/groups', '/collaboration', '/roundtable', '/workflow']) {
+    assert.equal(NAV.some(item => item.path === removed), false, removed)
+    assert.equal(isKnownRoute(removed), false, removed)
   }
-  for(const item of ECONOMY_NAV) {
-    assert.equal(isKnownRoute(item.path),true)
-    assert.equal(activePathOf(item.path),'/economy')
-    assert.equal(pageNavOf(item.path).label,item.label)
-    assert.deepEqual(breadcrumbsOf(item.path),[{path:'/economy',label:'经济'},{path:item.path,label:item.label}])
-  }
-  assert.equal(isKnownRoute('/economy/unknown'),false)
 })
 
 test('knowledge pages keep direct links, individual titles and a single global destination', () => {
@@ -51,16 +42,12 @@ test('knowledge pages keep direct links, individual titles and a single global d
 })
 
 test('knowledge grouping preserves unrelated navigation and rejects unknown routes', () => {
-  for (const route of ['/', '/todos', '/multi-agent', '/memory', '/collaboration', '/coding', '/workspace', '/settings', '/stats']) {
+  for (const route of ['/', '/todos', '/multi-agent', '/memory', '/coding', '/workspace', '/settings', '/stats']) {
     assert.equal(activePathOf(route), route)
     assert.equal(NAV.some(item => item.path === route), true)
     assert.equal(isKnownRoute(route), true)
   }
   assert.equal(activePathOf('/multi-agent/new'), '/multi-agent')
-  for (const route of ['/roundtable', '/workflow']) {
-    assert.equal(activePathOf(route), '/collaboration')
-    assert.equal(isKnownRoute(route), true)
-  }
   for (const route of ['/search', '/subconscious']) assert.equal(isKnownRoute(route), true)
   for (const route of ['/about', '/knowledge/missing', '/articles-missing', '/snapshots/a/b']) assert.equal(isKnownRoute(route), false)
 })
@@ -111,5 +98,12 @@ test('each ancestor links to a real page and reconstructs the same hierarchy', (
   }
   for (const route of ['/about', '/missing', '/article/', '/snapshots/a/b', '/multi-agent/']) {
     assert.deepEqual(breadcrumbsOf(route), [{ path: route, label: '页面不存在' }])
+  }
+})
+
+test('malformed encoded deep links fall back to a missing page without breaking navigation', () => {
+  for (const prefix of ['#/multi-agent/', '#/article/']) {
+    assert.equal(isKnownRoute(routeFromHash(prefix + '%E5%82')), false)
+    assert.equal(isKnownRoute(routeFromHash(prefix + encodeURIComponent('测试'))), true)
   }
 })

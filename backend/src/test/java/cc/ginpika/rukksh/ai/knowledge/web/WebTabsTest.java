@@ -73,7 +73,14 @@ class WebTabsTest {
                 if (!executable.isBlank()) launch.setExecutablePath(Path.of(executable));
                 try (var chromium = pw.chromium().launch(launch); var context = chromium.newContext()) {
                     Page page = context.newPage();
-                    page.setContent(srcdoc);
+                    // Host the sandboxed preview on a real origin, as in the application.
+                    server.createContext("/preview", exchange -> {
+                        byte[] data = srcdoc.getBytes(StandardCharsets.UTF_8);
+                        exchange.getResponseHeaders().add("Content-Type","text/html;charset=UTF-8");
+                        exchange.sendResponseHeaders(200,data.length);
+                        try (var stream = exchange.getResponseBody()) { stream.write(data); }
+                    });
+                    page.navigate(base + "/preview");
                     Frame frame = page.frames().get(1);
                     verifySwitches(frame);
                     assertEquals(0, frame.locator("script").count());

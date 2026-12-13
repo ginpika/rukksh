@@ -6,5 +6,10 @@ package cc.ginpika.rukksh.ai.core.tool;
  *
  * <p>全项目共用：对话、执行引擎、子代理、潜意识四处都拿它把一次工具调用落地。
  */
-public record ToolResult(String name, String args, String content, boolean write) {
+public record ToolResult(String name, String args, String content, boolean write, Status status) {
+    public enum Status { DONE, FAILED, DENIED, CANCELLED, UNCERTAIN, LEGACY }
+
+    public ToolResult(String name, String args, String content, boolean write) {
+        this(name, args, content, write, Status.LEGACY);
+    }
 }

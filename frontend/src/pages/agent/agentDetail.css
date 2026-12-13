@@ -180,6 +180,10 @@
   margin-top: 1.25rem;
 }
 
+@container agent-detail (min-width: 48rem) {
+  .ad-layout { grid-template-columns: 15rem minmax(0, 1fr); gap: 1rem; }
+}
+
 @container agent-detail (min-width: 56rem) {
   .ad-layout { grid-template-columns: 16.5rem minmax(0, 1fr); gap: 1.25rem; }
 }
@@ -220,7 +224,7 @@
   padding: 1rem;
 }
 
-@container agent-detail (width < 56rem) {
+@container agent-detail (width < 48rem) {
   .ad-profile[data-open] .ad-profile__heading { display: none; }
   .ad-profile__toggle { display: flex; }
   .ad-profile[data-open='false'] .ad-profile__body { display: none; }
@@ -578,3 +582,21 @@
   .ad-hero__title h1 { font-size: 1.375rem; }
   .ad-input { font-size: 1rem; }
 }
+
+.ad-autonomy { display:grid; gap:1rem; min-width:0; padding:1rem; color:var(--sl-fg); overflow-wrap:anywhere; }
+.ad-autonomy legend, .ad-autonomy h3 { font-weight:650; }
+.ad-autonomy p, .ad-autonomy small { font-size:.84rem; line-height:1.65; color:var(--sl-muted); }
+.ad-autonomy article, .ad-autonomy-grid label { display:grid; gap:.5rem; padding:.85rem; border:1px solid var(--sl-line); border-radius:12px; }
+.ad-autonomy-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:.6rem; }
+.ad-autonomy-grid label:has(:checked) { border-color:var(--sl-accent); background:var(--sl-hover); }
+.ad-autonomy input[type=number] { width:100%; padding:.45rem; border-radius:6px; background:var(--sl-hover); }
+.ad-autonomy article div { display:flex; flex-wrap:wrap; gap:.4rem; }
+.ad-autonomy details label { display:block; padding:.4rem; }
+.ad-autonomy summary, .ad-autonomy label { cursor:pointer; }
+.ad-autonomy form { display: grid; gap: .75rem; min-width: 0; }
+.ad-autonomy .ad-autonomy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.ad-autonomy :is(article, details, .ad-autonomy-grid label) { min-width: 0; }
+.ad-autonomy .ad-autonomy-grid label { align-content: start; }
+.ad-autonomy input:invalid { border-color: var(--sl-danger); }
+.ad-autonomy pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
+.ad-autonomy [role=status]:empty { display: none; }

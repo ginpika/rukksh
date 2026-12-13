@@ -20,12 +20,16 @@ public final class GroupDtos {
     public record GroupView(String id, String title, String projectId, String modelId,
                             String routingMode, List<String> memberIds, List<MemberBrief> members,
                             int messageCount, boolean compacted, boolean running,
-                            long createdAt, Long updatedAt) {
+                            long createdAt, Long updatedAt, boolean memoryOff) {
     }
 
     /** 创建群聊请求 */
     public record CreateGroupRequest(String title, List<String> memberIds, String projectId,
-                                     String modelId, String routingMode) {
+                                     String modelId, String routingMode, boolean memoryOff) {
+        public CreateGroupRequest(String title, List<String> memberIds, String projectId,
+                                  String modelId, String routingMode) {
+            this(title,memberIds,projectId,modelId,routingMode,false);
+        }
     }
 
     /** 更新群聊配置请求（仅更新非 null 字段） */
@@ -44,7 +48,7 @@ public final class GroupDtos {
     }
 
     /** 回退请求 */
-    public record RewindRequest(Long messageId) {
+    public record RewindRequest(Long messageId, Long lastMessageId) {
     }
 
     /** 一轮群聊调度结果摘要 */

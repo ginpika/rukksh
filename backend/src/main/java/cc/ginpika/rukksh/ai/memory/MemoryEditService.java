@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.ai.memory;
 
 import cc.ginpika.rukksh.ai.core.MemoryExec;
+import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryRevocationStore;
@@ -160,7 +161,13 @@ public class MemoryEditService {
                 return false;
             }
             if (MemoryVocabulary.OWNER_USER.equals(owner)) {
-                return !exec.narrative();
+                // 个人模式下 Agent 仅可修正/遗忘非置顶的自动推断软偏好，严禁越权改写用户人工确认或置顶的正式画像
+                return !exec.narrative()
+                        && exec.identityOrInferred() == MemoryIdentity.REAL
+                        && !it.pinned()
+                        && !MemoryVocabulary.RETENTION_PINNED.equals(it.retention())
+                        && MemoryItemStore.SOURCE_AUTO.equals(it.source())
+                        && MemoryVocabulary.SRC_INFERRED.equals(it.sourceKind());
             }
             if (MemoryVocabulary.OWNER_PROJECT.equals(owner)) {
                 return eq(exec.projectId(), it.projectId());

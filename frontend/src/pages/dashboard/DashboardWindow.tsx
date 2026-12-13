@@ -1,0 +1,597 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { ChevronRight, Ellipsis, LayoutGrid, Plus, X } from 'lucide-react'
+import { interactLiveBrowser } from '../../api/webSnapshots'
+import { BRAND } from '../../branding'
+import { AppIcon } from '../../components/AppIcon'
+import { removeLiveBrowser, useLiveBrowsers } from '../../components/browserLive'
+import InternalWindow from '../../components/InternalWindow'
+import { RukkshAppearanceButton } from '../../components/RukkshAppearance'
+import { replacePageHash } from '../../shell/pageHistory'
+import { PageSlot } from '../../theme/overrides'
+import Dashboard from '../Dashboard'
+import Knowledge from '../Knowledge'
+import Graph from '../Graph'
+import Articles from '../Articles'
+import ArticleDetailPage from '../ArticleDetail'
+import Import from '../Import'
+import Snapshots from '../Snapshots'
+import Analyze from '../Analyze'
+import MultiAgent from '../MultiAgent'
+import SystemPanel from '../SystemPanel'
+import MemoryPanel from '../MemoryPanel'
+import MemoryPage from '../MemoryPage'
+import AgentDetail from '../agent/AgentDetail'
+import Workspace from '../Workspace'
+import Coding from '../Coding'
+import Settings from '../Settings'
+import Stats from '../Stats'
+import WorkHome from '../WorkHome'
+import Projects from '../Projects'
+import Todos from '../Todos'
+import ContextDebug from '../ContextDebug'
+import BrowserTabPane from './BrowserTabPane'
+import { DashboardWindowProvider } from './dashboardContext'
+import {
+  DASHBOARD_GROUPS,
+  DASHBOARD_HOME_ID,
+  DASHBOARD_TOOLS,
+  bindDraftBrowserTab,
+  breadcrumbsForDashboardRoute,
+  browserIdFromRoute,
+  browserTabHref,
+  closeAllDashboardTabs,
+  closeDashboardTab,
+  closeOtherDashboardTabs,
+  isDraftBrowserRoute,
+  renameDashboardTab,
+  type DashboardTab,
+  type DashboardTabState,
+} from './dashboardTabs'
+import './dashboardWindow.css'
+
+type Props = {
+  route: string
+  tabState: DashboardTabState
+  setTabState: React.Dispatch<React.SetStateAction<DashboardTabState>>
+  onClose: () => void
+}
+
+function isBleedRoute(route: string): boolean {
+  return route === '/coding' || route === '/graph' || route === '/browser' || route.startsWith('/browser/')
+}
+
+function isWorkRoute(route: string): boolean {
+  return route === '/todos' || route === '/todos/projects' || route === '/todos/tasks'
+}
+
+let draftBrowserSeq = 0
+
+function renderDashboardPage(
+  route: string,
+  onBoundBrowser: (draftBrowserId: string, realBrowserId: string, title: string) => void,
+): ReactNode {
+  switch (route) {
+    case DASHBOARD_HOME_ID:
+      return <Dashboard />
+    case '/coding':
+      return <Coding />
+    case '/todos':
+      return <WorkHome />
+    case '/todos/projects':
+      return <div data-page="projects"><Projects /></div>
+    case '/todos/tasks':
+      return <div data-page="todos"><PageSlot route="todos" props={{}} fallback={<Todos />} /></div>
+    case '/workspace':
+      return <div data-page="workspace"><PageSlot route="workspace" props={{}} fallback={<Workspace />} /></div>
+    case '/memory':
+      return <div data-page="memory"><PageSlot route="memory" props={{}} fallback={<MemoryPage />} /></div>
+    case '/memory/ops':
+      return <div data-page="memory-ops" className="dash-win__ops"><MemoryPanel /></div>
+    case '/knowledge':
+      return <div data-page="knowledge"><Knowledge /></div>
+    case '/articles':
+      return <div data-page="articles"><PageSlot route="articles" props={{}} fallback={<Articles />} /></div>
+    case '/import':
+      return <div data-page="import"><PageSlot route="import" props={{}} fallback={<Import />} /></div>
+    case '/analyze':
+      return <div data-page="analyze"><PageSlot route="analyze" props={{}} fallback={<Analyze />} /></div>
+    case '/graph':
+      return <div data-page="graph" className="h-full"><PageSlot route="graph" props={{}} fallback={<Graph />} /></div>
+    case '/snapshots':
+      return <div data-page="snapshots"><Snapshots /></div>
+    case '/multi-agent':
+      return <div data-page="multi-agent"><PageSlot route="multi-agent" props={{}} fallback={<MultiAgent />} /></div>
+    case '/system':
+      return <div data-page="system"><PageSlot route="subconscious" props={{}} fallback={<SystemPanel />} /></div>
+    case '/stats':
+      return <div data-page="stats"><PageSlot route="stats" props={{}} fallback={<Stats />} /></div>
+    case '/settings':
+      return <div data-page="settings"><PageSlot route="settings" props={{}} fallback={<Settings />} /></div>
+    case '/debug':
+      return <div data-page="debug"><ContextDebug /></div>
+  }
+
+  const articleMatch = /^\/article\/(.+)$/.exec(route)
+  if (articleMatch) {
+    const articleUrl = decodeURIComponent(articleMatch[1])
+    return (
+      <div data-page="article">
+        <PageSlot route="article" props={{ url: articleUrl }} fallback={<ArticleDetailPage url={articleUrl} />} />
+      </div>
+    )
+  }
+
+  const snapshotMatch = /^\/snapshots\/([^/]+)$/.exec(route)
+  if (snapshotMatch) {
+    return (
+      <div data-page="snapshots">
+        <Snapshots id={snapshotMatch[1]} />
+      </div>
+    )
+  }
+
+  const agentMatch = /^\/multi-agent\/(.+)$/.exec(route)
+  if (agentMatch) {
+    const peerId = decodeURIComponent(agentMatch[1])
+    return <PageSlot route="agent" props={{ id: peerId }} fallback={<AgentDetail key={peerId} peerId={peerId} />} />
+  }
+
+  const browserId = browserIdFromRoute(route)
+  if (browserId) {
+    return <BrowserTabPane key={browserId} browserId={browserId} onBoundBrowser={onBoundBrowser} />
+  }
+
+  return null
+}
+
+function QuickTabMenu({
+  anchorRef,
+  openRoutes,
+  activeId,
+  dynamicCount,
+  onNewBrowserTab,
+  onSelectTool,
+  onSelectHome,
+  onCloseOther,
+  onCloseAll,
+  onClose,
+}: {
+  anchorRef: RefObject<HTMLButtonElement | null>
+  openRoutes: ReadonlySet<string>
+  activeId: string
+  dynamicCount: number
+  onNewBrowserTab: () => void
+  onSelectTool: (path: string, href: string) => void
+  onSelectHome: () => void
+  onCloseOther: () => void
+  onCloseAll: () => void
+  onClose: () => void
+}) {
+  const menuRef = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
+
+  useLayoutEffect(() => {
+    const place = () => {
+      const anchor = anchorRef.current
+      if (!anchor) return
+      const rect = anchor.getBoundingClientRect()
+      const width = Math.min(280, window.innerWidth - 16)
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+      const top = Math.min(rect.bottom + 6, window.innerHeight - 160)
+      const maxHeight = Math.max(180, window.innerHeight - top - 12)
+      setPos({ left, top, maxHeight })
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [anchorRef])
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node
+      if (menuRef.current?.contains(target) || anchorRef.current?.contains(target)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+      anchorRef.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [anchorRef, onClose])
+
+  if (!pos) return null
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="rukksh-surface dash-quickmenu scrollbar-slim"
+      role="menu"
+      aria-label="打开标签页"
+      style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
+    >
+      <div className="dash-quickmenu__head">
+        <span>打开页面标签</span>
+        <button
+          type="button"
+          className="dash-quickmenu__home"
+          role="menuitem"
+          onClick={() => {
+            onSelectHome()
+            onClose()
+          }}
+        >
+          Dashboard 总览
+        </button>
+      </div>
+      <div className="dash-quickmenu__group">
+        <button
+          type="button"
+          role="menuitem"
+          className="dash-quickmenu__item is-open"
+          onClick={() => {
+            onNewBrowserTab()
+            onClose()
+          }}
+        >
+          <AppIcon name="globe" size={15} />
+          <span>新建 AI 随行网页</span>
+        </button>
+      </div>
+      {DASHBOARD_GROUPS.map(group => {
+        const items = DASHBOARD_TOOLS.filter(tool => tool.group === group.id)
+        return (
+          <div key={group.id} className="dash-quickmenu__group">
+            <p className="dash-quickmenu__label">{group.title}</p>
+            {items.map(tool => {
+              const isOpen = openRoutes.has(tool.path)
+              return (
+                <button
+                  key={tool.path}
+                  type="button"
+                  role="menuitem"
+                  className={`dash-quickmenu__item${isOpen ? ' is-open' : ''}`}
+                  onClick={() => {
+                    onSelectTool(tool.path, tool.href)
+                    onClose()
+                  }}
+                >
+                  <AppIcon name={tool.icon} size={15} />
+                  <span>{tool.label}</span>
+                  {isOpen && <i className="dash-quickmenu__dot" aria-label="已打开" />}
+                </button>
+              )
+            })}
+          </div>
+        )
+      })}
+      {dynamicCount > 0 && (
+        <div className="dash-quickmenu__footer">
+          {dynamicCount > 1 && activeId !== DASHBOARD_HOME_ID && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onCloseOther()
+                onClose()
+              }}
+            >
+              关闭其他标签
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="is-danger"
+            onClick={() => {
+              onCloseAll()
+              onClose()
+            }}
+          >
+            关闭全部标签 ({dynamicCount})
+          </button>
+        </div>
+      )}
+    </div>,
+    document.body,
+  )
+}
+
+export default function DashboardWindow({ route, tabState, setTabState, onClose }: Props) {
+  const [maximized, setMaximized] = useState(false)
+  const [quickOpen, setQuickOpen] = useState(false)
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
+  const stripRef = useRef<HTMLDivElement>(null)
+  const paneRef = useRef<HTMLDivElement>(null)
+  const scrollByTabRef = useRef(new Map<string, number>())
+  const liveBrowsers = useLiveBrowsers()
+  const liveById = useMemo(
+    () => new Map(liveBrowsers.map(item => [item.browserId, item])),
+    [liveBrowsers],
+  )
+
+  const tabStateRef = useRef(tabState)
+  useLayoutEffect(() => { tabStateRef.current = tabState }, [tabState])
+
+  const { tabs, activeId } = tabState
+  const activeTab = useMemo(
+    () => tabs.find(tab => tab.id === activeId) ?? tabs.find(tab => tab.route === route) ?? tabs[0],
+    [tabs, activeId, route],
+  )
+  const homeTab = tabs.find(tab => tab.pinned) ?? tabs[0]
+  const dynamicTabs = useMemo(() => tabs.filter(tab => !tab.pinned), [tabs])
+  const openRoutes = useMemo(() => new Set(dynamicTabs.map(tab => tab.route)), [dynamicTabs])
+
+  useEffect(() => {
+    const previousTitle = document.title
+    document.title = `${activeTab.title} · ${BRAND.name}`
+    return () => { document.title = previousTitle }
+  }, [activeTab.title])
+
+  // Keep the active tab scrolled into view inside the horizontal tab strip.
+  useEffect(() => {
+    const activeEl = stripRef.current?.querySelector<HTMLElement>('[data-active-tab="true"]')
+    activeEl?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  }, [activeTab.id, dynamicTabs.length])
+
+  // Restore saved scroll offset when switching between tabs.
+  useLayoutEffect(() => {
+    const pane = paneRef.current
+    if (!pane) return
+    pane.scrollTop = scrollByTabRef.current.get(activeTab.id) ?? 0
+  }, [activeTab.id])
+
+  const openHref = useCallback((href: string) => {
+    const targetHref = href.startsWith('#') ? href : `#${href}`
+    replacePageHash(targetHref)
+  }, [])
+
+  const openToolHref = useCallback((path: string, fallbackHref: string) => {
+    const existing = tabStateRef.current.tabs.find(tab => tab.route === path)
+    replacePageHash(existing ? existing.href : fallbackHref)
+  }, [])
+
+  const activateTab = useCallback((tab: DashboardTab) => {
+    setQuickOpen(false)
+    if (window.location.hash !== tab.href) {
+      replacePageHash(tab.href)
+    } else {
+      setTabState(current => current.activeId === tab.id ? current : { ...current, activeId: tab.id })
+    }
+  }, [setTabState])
+
+  const openNewBrowserTab = useCallback(() => {
+    setQuickOpen(false)
+    draftBrowserSeq += 1
+    replacePageHash(browserTabHref(`new-${draftBrowserSeq}`))
+  }, [])
+
+  const handleBoundBrowser = useCallback((draftBrowserId: string, realBrowserId: string, title: string) => {
+    setTabState(current => bindDraftBrowserTab(current, draftBrowserId, realBrowserId, title).state)
+    replacePageHash(browserTabHref(realBrowserId))
+  }, [setTabState])
+
+  const closePlaywrightTabIfReal = useCallback((tabRoute: string) => {
+    if (isDraftBrowserRoute(tabRoute)) return
+    const bid = browserIdFromRoute(tabRoute)
+    if (!bid) return
+    removeLiveBrowser(bid)
+    void interactLiveBrowser(bid, { action: 'close' }).catch(() => {})
+  }, [])
+
+  const handleCloseTab = useCallback((tabId: string) => {
+    scrollByTabRef.current.delete(tabId)
+    const closing = tabStateRef.current.tabs.find(tab => tab.id === tabId)
+    if (closing) closePlaywrightTabIfReal(closing.route)
+    const { state: next, nextHref } = closeDashboardTab(tabStateRef.current, tabId)
+    tabStateRef.current = next
+    setTabState(next)
+    if (nextHref) replacePageHash(nextHref)
+  }, [closePlaywrightTabIfReal, setTabState])
+
+  const handleCloseOther = useCallback(() => {
+    for (const tab of tabStateRef.current.tabs) {
+      if (!tab.pinned && tab.id !== activeTab.id) closePlaywrightTabIfReal(tab.route)
+    }
+    const { state: next, nextHref } = closeOtherDashboardTabs(tabStateRef.current, activeTab.id)
+    tabStateRef.current = next
+    setTabState(next)
+    if (nextHref) replacePageHash(nextHref)
+  }, [activeTab.id, closePlaywrightTabIfReal, setTabState])
+
+  const handleCloseAll = useCallback(() => {
+    for (const tab of tabStateRef.current.tabs) {
+      if (!tab.pinned) closePlaywrightTabIfReal(tab.route)
+    }
+    scrollByTabRef.current.clear()
+    const { state: next, nextHref } = closeAllDashboardTabs(tabStateRef.current)
+    tabStateRef.current = next
+    setTabState(next)
+    if (nextHref) replacePageHash(nextHref)
+  }, [closePlaywrightTabIfReal, setTabState])
+
+  const setTabTitle = useCallback((tabId: string, title: string) => {
+    setTabState(current => renameDashboardTab(current, tabId, title))
+  }, [setTabState])
+
+  const contextValue = useMemo(() => ({
+    inWindow: true,
+    tabs,
+    activeTabId: activeTab.id,
+    setTabTitle,
+    openHref,
+    closeTab: handleCloseTab,
+    closeAllTabs: handleCloseAll,
+    closeWindow: onClose,
+  }), [tabs, activeTab.id, setTabTitle, openHref, handleCloseTab, handleCloseAll, onClose])
+
+  const breadcrumbs = useMemo(
+    () => breadcrumbsForDashboardRoute(route, activeTab.title),
+    [route, activeTab.title],
+  )
+  const bleed = isBleedRoute(route)
+  const workSurface = isWorkRoute(route)
+
+  const tabBar = (
+    <div className="dash-tabs" role="region" aria-label="Dashboard 标签页">
+      <button
+        type="button"
+        className={`dash-tab dash-tab--pinned${activeTab.id === homeTab.id ? ' is-active' : ''}`}
+        aria-current={activeTab.id === homeTab.id ? 'page' : undefined}
+        title="Dashboard 总览"
+        onClick={() => activateTab(homeTab)}
+      >
+        <LayoutGrid size={15} aria-hidden="true" />
+        <span className="dash-tab__title">Dashboard</span>
+      </button>
+
+      {dynamicTabs.length > 0 && <span className="dash-tabs__sep" aria-hidden="true" />}
+
+      <div
+        ref={stripRef}
+        className="dash-tabs__strip"
+        onWheel={event => {
+          const el = stripRef.current
+          if (!el || el.scrollWidth <= el.clientWidth) return
+          if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+            el.scrollLeft += event.deltaY
+            event.preventDefault()
+          }
+        }}
+      >
+        {dynamicTabs.map(tab => {
+          const isActive = tab.id === activeTab.id
+          const bid = browserIdFromRoute(tab.route)
+          const liveSession = bid && !isDraftBrowserRoute(tab.route) ? liveById.get(bid) : undefined
+          const tabLabel = liveSession?.title?.trim() || tab.title
+          const isAgentLive = Boolean(liveSession && (liveSession.ownerKind === 'agent' || liveSession.lastActor === 'agent'))
+          const isSharedLive = Boolean(liveSession && liveSession.ownerKind === 'user' && liveSession.shared)
+          return (
+            <div
+              key={tab.id}
+              data-active-tab={isActive ? 'true' : undefined}
+              className={`dash-tab${isActive ? ' is-active' : ''}${isAgentLive ? ' is-ai-live' : ''}`}
+            >
+              <button
+                type="button"
+                className="dash-tab__select"
+                aria-current={isActive ? 'page' : undefined}
+                title={liveSession?.url ? `${tabLabel} (${liveSession.url})` : tabLabel}
+                onClick={() => activateTab(tab)}
+                onAuxClick={event => {
+                  if (event.button === 1) {
+                    event.preventDefault()
+                    handleCloseTab(tab.id)
+                  }
+                }}
+              >
+                <AppIcon name={tab.icon} size={14} />
+                <span className="dash-tab__title">{tabLabel}</span>
+                {isAgentLive && <i className="dash-tab__live" aria-hidden="true" title="AI 实时操作中" />}
+                {!isAgentLive && isSharedLive && <i className="dash-tab__live is-shared" aria-hidden="true" title="AI 随行共享中" />}
+              </button>
+              <button
+                type="button"
+                className="dash-tab__close"
+                aria-label={`关闭 ${tabLabel} 标签页`}
+                title={`关闭 ${tabLabel}`}
+                onClick={event => {
+                  event.stopPropagation()
+                  handleCloseTab(tab.id)
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )
+        })}
+      </div>
+
+      <button
+        type="button"
+        className="dash-tabs__add"
+        aria-label="打开新网页标签"
+        title="打开新网页标签（AI 随行浏览器）"
+        onClick={openNewBrowserTab}
+      >
+        <Plus size={15} aria-hidden="true" />
+      </button>
+
+      <button
+        ref={menuButtonRef}
+        type="button"
+        className={`dash-tabs__add dash-tabs__more${quickOpen ? ' is-open' : ''}`}
+        aria-label="更多标签页操作"
+        aria-haspopup="menu"
+        aria-expanded={quickOpen}
+        title="快捷打开模块或管理标签"
+        onClick={() => setQuickOpen(open => !open)}
+      >
+        <Ellipsis size={15} aria-hidden="true" />
+      </button>
+
+      {quickOpen && (
+        <QuickTabMenu
+          anchorRef={menuButtonRef}
+          openRoutes={openRoutes}
+          activeId={activeTab.id}
+          dynamicCount={dynamicTabs.length}
+          onNewBrowserTab={openNewBrowserTab}
+          onSelectTool={openToolHref}
+          onSelectHome={() => activateTab(homeTab)}
+          onCloseOther={handleCloseOther}
+          onCloseAll={handleCloseAll}
+          onClose={() => setQuickOpen(false)}
+        />
+      )}
+    </div>
+  )
+
+  return (
+    <DashboardWindowProvider value={contextValue}>
+      <InternalWindow
+        label="Dashboard"
+        chrome={tabBar}
+        actions={<RukkshAppearanceButton />}
+        maximized={maximized}
+        onToggleMaximize={() => setMaximized(value => !value)}
+        closeLabel="关闭 Dashboard 窗口"
+        onClose={onClose}
+        className={`dash-win${workSurface ? ' work-surface' : ''}`}
+      >
+        {breadcrumbs.length > 0 && (
+          <nav className="dash-win__crumbbar" aria-label="页面路径">
+            {breadcrumbs.map((crumb, index) => (
+              <span key={`${crumb.label}-${index}`} className="dash-win__crumb">
+                {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
+                {crumb.href ? (
+                  <a href={crumb.href}>{crumb.label}</a>
+                ) : (
+                  <span aria-current="page">{crumb.label}</span>
+                )}
+              </span>
+            ))}
+          </nav>
+        )}
+
+        <div
+          ref={paneRef}
+          className={`dash-win__pane sl-page__main scrollbar-slim${bleed ? ' is-bleed' : ''}`}
+          onScroll={event => {
+            scrollByTabRef.current.set(activeTab.id, event.currentTarget.scrollTop)
+          }}
+        >
+          {renderDashboardPage(route, handleBoundBrowser)}
+        </div>
+      </InternalWindow>
+    </DashboardWindowProvider>
+  )
+}

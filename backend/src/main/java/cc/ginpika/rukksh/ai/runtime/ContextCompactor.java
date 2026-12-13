@@ -22,8 +22,9 @@ import org.springframework.stereotype.Component;
 public class ContextCompactor {
 
     private static final Logger log = LoggerFactory.getLogger(ContextCompactor.class);
-    private static final int MAX_INPUT_CHARS = 36_000;
-    private static final int ENTRY_CLIP_CHARS = 1_200;
+    private static final int MIN_INPUT_CHARS = 36_000;
+    private static final int MAX_INPUT_CHARS = 120_000;
+    private static final int ENTRY_CLIP_CHARS = 1_600;
 
     private static final String COMPACT_SYSTEM = """
             你正在为长对话 / 编程 Agent 做「结构化上下文压缩（Context Compaction）」。
@@ -54,7 +55,8 @@ public class ContextCompactor {
     public String compact(ModelTarget target, List<JsonNode> oldMessages,
                           String previousSummary, int maxSummaryTokens) {
         int budget = Math.max(400, maxSummaryTokens);
-        String transcript = renderTranscript(oldMessages, previousSummary);
+        int inputLimit = Math.min(MAX_INPUT_CHARS, Math.max(MIN_INPUT_CHARS, budget * 24));
+        String transcript = renderTranscript(oldMessages, previousSummary, inputLimit);
         if (transcript.isBlank()) {
             return "";
         }
@@ -147,7 +149,7 @@ public class ContextCompactor {
                 + "\n</context-compaction>";
     }
 
-    private static String renderTranscript(List<JsonNode> messages, String previousSummary) {
+    private static String renderTranscript(List<JsonNode> messages, String previousSummary, int maxInputChars) {
         StringBuilder sb = new StringBuilder();
         if (previousSummary != null && !previousSummary.isBlank()) {
             sb.append("## 已有前序摘要\n").append(clip(previousSummary.strip(), 4_000)).append("\n\n");
@@ -184,7 +186,7 @@ public class ContextCompactor {
                 entry.append("TOOL_RESULT: ").append(clip(textOf(item), 800));
             }
             if (entry.isEmpty()) continue;
-            if (chars + entry.length() > MAX_INPUT_CHARS && !entries.isEmpty()) {
+            if (chars + entry.length() > maxInputChars && !entries.isEmpty()) {
                 entries.addFirst("[更早的历史轮次已省略]");
                 break;
             }

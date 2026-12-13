@@ -63,6 +63,12 @@ public class ChatLiveStore {
         }
     }
 
+    // 同步请求以及 SSE 首条 meta 之前也属于在途生成。只有 SSE 订阅依赖 Run。
+    private final Set<String> inflight = ConcurrentHashMap.newKeySet();
+
+    boolean reserve(String sessionId) { return inflight.add(sessionId); }
+    void release(String sessionId) { inflight.remove(sessionId); }
+
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
 
     /** 一次生成开始（user 消息已落库）：登记该会话的在途状态 */
@@ -209,7 +215,7 @@ public class ChatLiveStore {
     /** 该会话此刻是否有在途生成 */
     public boolean isRunning(String sessionId) {
         Run run = runs.get(sessionId);
-        return run != null && run.running;
+        return inflight.contains(sessionId) || (run != null && run.running);
     }
 
     /** 该会话的在途快照；没有在途生成时返回 running=false 的空快照（前端据此照常走历史加载） */

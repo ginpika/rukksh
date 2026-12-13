@@ -228,7 +228,7 @@ public class AgentMessageService {
         long id = args.path("id").longValue();
         TaskStore.TaskRow task = tasks.task(id).orElse(null);
         if (task == null || !KIND.equals(task.origin()) || !hubId.equals(task.sessionId())
-                || !sentBy(task, senderId)) {
+                || !sentBy(task, senderId) || tasks.retracted(id)) {
             return error("本会话找不到你发出的这条工作消息。");
         }
         var execution = execs.exec(id).orElse(null);

@@ -28,6 +28,8 @@ public class HeartbeatContextBuilder {
     }
 
     private final ContextBuilder context;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.agent.member.AgentPromptService agentPrompts;
 
     public HeartbeatContextBuilder(ContextBuilder context) {
         this.context = context;
@@ -58,13 +60,19 @@ public class HeartbeatContextBuilder {
     private Built built(String role, String content, String input, String agentId) {
         String body0 = content == null ? "" : content;
         boolean userRole = "user".equalsIgnoreCase(role);
+        String systemBase = "";
+        if (!userRole) {
+            String persona = personaPrefix(agentId);
+            systemBase = persona.isBlank() ? body0
+                    : (body0.isBlank() ? persona : persona + "\n\n---\n\n" + body0);
+        }
         /* 相关性查询 = 本轮交代（有的话），否则用正文开头：记忆注入据此召回（memory-v6 §8.5）。
            没有查询时快照只注入「恒定注入集」（全局规则 / 画像 / pinned） */
         String query = input != null && !input.isBlank() ? input
                 : body0.substring(0, Math.min(body0.length(), 400));
-        ObjectNode body = context.build(new ContextRequest(null, userRole ? "" : body0, null,
+        ObjectNode body = context.build(new ContextRequest(null, systemBase, null,
                 agentId, null, null, false, query, 0, null,
-                ContextRequest.Surface.HEARTBEAT, null));
+                ContextRequest.Surface.HEARTBEAT, cc.ginpika.rukksh.ai.core.MemoryIdentity.REAL));
         ArrayNode messages = (ArrayNode) body.get("messages");
         if (userRole && !body0.isBlank()) {
             messages.addObject().put("role", "user").put("content", body0);
@@ -72,18 +80,28 @@ public class HeartbeatContextBuilder {
         if (input != null && !input.isBlank()) {
             messages.addObject().put("role", "user").put("content", input);
         }
-        /* Anthropic Messages 协议要求至少有一条非 system 对话消息；同时让心跳主会话拥有明确的触发点 */
-        boolean hasConversationMessage = false;
-        for (var node : messages) {
-            if (!"system".equals(node.path("role").asText())) {
-                hasConversationMessage = true;
-                break;
-            }
-        }
-        if (!hasConversationMessage) {
+        /* Anthropic Messages 协议要求至少有一条非 system 对话消息；记忆 <context-reminder> 是背景资料，
+           不能替代心跳主会话的显式触发指令，否则开启默认记忆注入时触发词会被误吞。 */
+        boolean hasTaskMessage = (userRole && !body0.isBlank()) || (input != null && !input.isBlank());
+        if (!hasTaskMessage) {
             messages.addObject().put("role", "user")
                     .put("content", "开始本轮心跳巡检：请根据当前职责与状态判断是否需要采取行动。");
         }
         return new Built(messages, messages.toString());
+    }
+
+    /** 注入该 Agent 自身的核心人格基底，让后台心跳以「自己」而非匿名冷调度器的身份思考与复盘。 */
+    private String personaPrefix(String agentId) {
+        if (agentPrompts == null || agentId == null || agentId.isBlank()) {
+            return "";
+        }
+        try {
+            String sys = cc.ginpika.rukksh.agent.member.AgentDirectory.isBuiltin(agentId)
+                    ? agentPrompts.builtinSystem(null)
+                    : agentPrompts.system(agentId);
+            return sys == null ? "" : sys.strip();
+        } catch (RuntimeException ignored) {
+            return "";
+        }
     }
 }

@@ -1,5 +1,9 @@
 package cc.ginpika.rukksh.agent.group;
 
+import cc.ginpika.rukksh.agent.context.ContextFragment;
+import cc.ginpika.rukksh.agent.context.ContextFragment.Layer;
+import cc.ginpika.rukksh.agent.context.ContextFragment.Trust;
+import cc.ginpika.rukksh.agent.context.ContextPlan;
 import cc.ginpika.rukksh.agent.group.GroupSessionStore.CompactionStage;
 import cc.ginpika.rukksh.agent.group.GroupSessionStore.GroupMessageRow;
 import cc.ginpika.rukksh.agent.group.GroupSessionStore.GroupRow;
@@ -19,11 +23,12 @@ import cc.ginpika.rukksh.ai.core.tool.chat.RequestUserInputTool;
 import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
 import cc.ginpika.rukksh.ai.memory.MemorySnapshot;
 import cc.ginpika.rukksh.ai.memory.MemorySnapshotBuilder;
-import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
-import cc.ginpika.rukksh.ai.memory.store.MemoryWorkStore;
+import cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator;
+import cc.ginpika.rukksh.ai.runtime.ModelLoop;
 import cc.ginpika.rukksh.ai.runtime.ContextCompactor;
 import cc.ginpika.rukksh.config.ContextProps;
 import cc.ginpika.rukksh.config.MemoryProps;
+import cc.ginpika.rukksh.config.ModelApiFormat;
 import cc.ginpika.rukksh.config.ModelTarget;
 import cc.ginpika.rukksh.project.ProjectStore;
 import cc.ginpika.rukksh.project.ProjectWorkspaceService;
@@ -36,7 +41,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,13 +65,22 @@ public class GroupContextAssembler {
     private static final Set<String> EXCLUDED_TOOLS = Set.of(RequestUserInputTool.NAME, ManageSceneTool.NAME);
     private static final int KEEP_RECENT_ON_COMPACT = 6;
 
-    public record AssembledTurn(ObjectNode body, MemoryExec exec, Predicate<AiTool> toolFilter,
-                                int estimatedTokens) {
+    public record AssembledTurn(ContextPlan plan, MemoryExec exec, Predicate<AiTool> toolFilter,
+                                int estimatedTokens) implements ModelLoop.RequestPreparation {
+        public ObjectNode body() { return plan.body(); }
+
+        @Override public ModelLoop.PreparedRequest prepare(int round, ObjectNode body) {
+            return new ModelLoop.PreparedRequest(plan.fit(body).body(), null);
+        }
+
+        @Override public int maxToolOutputChars() { return 32_000; }
     }
 
     private final ObjectMapper om;
     private final AgentPromptService peerPrompts;
     private final ToolRegistry tools;
+    @Autowired(required = false)
+    private cc.ginpika.rukksh.agent.context.EvolutionContextProvider evolution;
     private final ProjectStore projects;
     private final MemorySnapshotBuilder memorySnapshots;
     private final ContextCompactor compactor;
@@ -114,6 +127,7 @@ public class GroupContextAssembler {
 
         boolean hasUser = userId != null && !userId.isBlank();
         Predicate<AiTool> allow = tool -> !EXCLUDED_TOOLS.contains(tool.name())
+                && (!group.memoryOff() || !cc.ginpika.rukksh.agent.chat.ChatToolPolicy.requiresMemory(tool))
                 && (hasUser || tool.domain() != ToolDomain.WORK);
 
         String systemPrompt = buildStaticSystem(speaker, members, allow);
@@ -124,64 +138,47 @@ public class GroupContextAssembler {
         ArrayNode messages = body.putArray("messages");
         messages.addObject().put("role", "system").put("content", systemPrompt);
 
-        // 1. Epoch 压缩交接块（若存在）
-        long cutoffId = stage == null ? 0L : stage.cutoffMessageId();
-        List<ChatTurn> timeline = new ArrayList<>();
+        // 先按原始行划分必选输入和可裁历史，再由 ContextPlan 在出站副本中合并同角色消息。
+        // 首次发言的成员可能一直没说过话，此时不能把整段 user 历史都当成当前提问。
+        long cutoff = stage == null ? 0L : stage.cutoffMessageId();
+        long trigger = history.reversed().stream().filter(row -> "user".equals(row.role()))
+                .mapToLong(GroupMessageRow::id).findFirst().orElse(0L);
+        List<ContextFragment> fragments = new ArrayList<>();
+        fragments.add(ContextFragment.system(Layer.INSTRUCTION, "group_system", Trust.INSTRUCTION, systemPrompt));
         if (stage != null && stage.summary() != null && !stage.summary().isBlank()) {
-            timeline.add(new ChatTurn("user",
-                    ContextCompactor.formatHandoff(stage.summary(), stage.compactedCount())));
+            var handoff = messages.addObject().put("role", "user")
+                    .put("content", ContextCompactor.formatHandoff(stage.summary(), stage.compactedCount()));
+            fragments.add(new ContextFragment(Layer.WORK, "group_compaction", Trust.DATA, List.of(), List.of(handoff)));
         }
-
-        // 2. 共享只追加时间线（按当前发言者视角映射，合并连续 user 保持角色交替）
         for (GroupMessageRow row : history) {
-            if (row.id() <= cutoffId) {
-                continue;
-            }
-            if ("event".equals(row.role()) || row.content() == null || row.content().isBlank()) {
-                continue;
-            }
-            boolean isSelf = ("peer".equals(row.role()) || "assistant".equals(row.role()))
+            boolean current = row.id() == trigger && "user".equals(row.role());
+            if ((!current && row.id() <= cutoff) || "event".equals(row.role())
+                    || row.content() == null || row.content().isBlank()) continue;
+            boolean self = ("peer".equals(row.role()) || "assistant".equals(row.role()))
                     && speaker.id().equals(row.peerId());
-            if (isSelf) {
-                appendTurn(timeline, "assistant", row.content());
-            } else if ("user".equals(row.role())) {
-                appendTurn(timeline, "user", "[用户] " + row.content());
-            } else {
-                String name = (row.peerName() != null && !row.peerName().isBlank()) ? row.peerName() : "成员";
-                appendTurn(timeline, "user", "[" + name + "] " + row.content());
-            }
+            String who = "user".equals(row.role()) ? "用户"
+                    : row.peerName() == null || row.peerName().isBlank() ? "成员" : row.peerName();
+            var message = messages.addObject().put("role", self ? "assistant" : "user")
+                    .put("content", self ? row.content() : "[" + who + "] " + row.content());
+            fragments.add(new ContextFragment(current ? Layer.TASK : Layer.WORK,
+                    current ? "group_input" : "group_history", Trust.TRANSCRIPT, List.of(), List.of(message)));
         }
-
-        for (ChatTurn turn : timeline) {
-            messages.addObject().put("role", turn.role()).put("content", turn.content());
+        if (messages.size() == 1 || !"user".equals(messages.get(messages.size() - 1).path("role").asText())) {
+            var request = messages.addObject().put("role", "user").put("content", "请继续回应上面的群聊讨论。");
+            fragments.add(new ContextFragment(Layer.TASK, "group_input", Trust.TRANSCRIPT, List.of(), List.of(request)));
         }
-
-        // 3. 尾部动态上下文提醒（记忆快照 + 绑定项目工作目录），绝不污染前置静态 system 与历史前缀
-        String reminder = buildDynamicReminder(group, exec, latestUserQuery);
-        if (!reminder.isBlank()) {
-            String block = "<context-reminder trust=\"data\">\n" + reminder + "\n</context-reminder>";
-            if (messages.size() > 1 && "user".equals(messages.get(messages.size() - 1).path("role").asText())) {
-                ObjectNode last = (ObjectNode) messages.get(messages.size() - 1);
-                last.put("content", last.path("content").asText("") + "\n\n" + block);
-            } else {
-                messages.addObject().put("role", "user").put("content", block);
-            }
-        } else if (messages.size() == 1 || "assistant".equals(messages.get(messages.size() - 1).path("role").asText())) {
-            messages.addObject().put("role", "user").put("content", "请继续回应上面的群聊讨论。");
+        if (toolSchemas != null && !toolSchemas.isEmpty()) body.set("tools", toolSchemas);
+        int reserve = contextProps.outputReserve(target);
+        if (contextWindow > 0 && target.apiFormat() != ModelApiFormat.ANTHROPIC_MESSAGES) {
+            reserve = Math.min(reserve, Math.max(256, contextWindow / 2));
         }
-
-        if (toolSchemas != null && !toolSchemas.isEmpty()) {
-            body.set("tools", toolSchemas);
-        }
-        String provider = target == null ? "" : TokenUsageService.providerOf(target.baseUrl());
-        String modelName = target == null ? "" : target.model();
-        if (contextWindow > 0) {
-            cc.ginpika.rukksh.ai.runtime.ContextWindowManager.compactInPlace(
-                    om, body, contextWindow, (int) contextProps.getReserveOutputTokens(), compactor, target);
-        }
-        long est = cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.estimateRequest(provider, modelName, body);
-        int estimatedTokens = (int) Math.min(Integer.MAX_VALUE, est);
-        return new AssembledTurn(body, exec, allow, estimatedTokens);
+        long estimate = CalibratedTokenEstimator.estimateRequest(TokenUsageService.providerOf(target.baseUrl()),
+                target.model(), body);
+        addReminders(fragments, group, exec, latestUserQuery);
+        var scope = new ContextPlan.Scope(group.id(), speaker.id(), group.projectId());
+        var plan = ContextPlan.group(body, fragments, scope, contextWindow > 0 ? contextWindow : Integer.MAX_VALUE,
+                reserve, target);
+        return new AssembledTurn(plan, exec, allow, (int) Math.min(Integer.MAX_VALUE, estimate));
     }
 
     /**
@@ -284,58 +281,35 @@ public class GroupContextAssembler {
         return filtered;
     }
 
-    private String buildDynamicReminder(GroupRow group, MemoryExec exec, String query) {
-        StringBuilder sb = new StringBuilder();
-        if (!group.memoryOff() && contextProps.isInjectMemory() && memoryProps.isEnabled()
-                && memorySnapshots != null) {
+    private void addReminders(List<ContextFragment> fragments, GroupRow group, MemoryExec exec, String query) {
+        if (!group.memoryOff() && evolution != null) {
+            fragments.addAll(evolution.fragments(new cc.ginpika.rukksh.agent.context.ContextRequest(
+                    null,"",group.id(),exec.agentId(),group.projectId(),null,false,query,0,null,
+                    cc.ginpika.rukksh.agent.context.ContextRequest.Surface.CHAT,exec.identityOrInferred(),false)));
+        }
+        if (!group.memoryOff() && contextProps.isInjectMemory() && memoryProps.isEnabled() && memorySnapshots != null) {
             try {
                 MemorySnapshot snap = memorySnapshots.build(exec, query == null ? "" : query, exec.turnId());
                 if (snap != null && (!snap.items().isEmpty() || !snap.work().isEmpty())) {
-                    int maxChars = Math.max(120, memoryProps.getBodyMaxChars());
-                    String itemsText = snap.items().stream()
-                            .map(it -> MemoryItemRecall.oneLine(it, maxChars))
-                            .collect(Collectors.joining("\n"));
-                    String workText = snap.work().stream()
-                            .map(w -> "- [" + w.kind() + "] " + w.title()
-                                    + (w.body() == null || w.body().isBlank() ? "" : "：" + w.body()))
-                            .collect(Collectors.joining("\n"));
-                    sb.append(MemoryLiveContext.START).append('\n');
-                    if (exec.narrative()) {
-                        sb.append("（创作/虚构项目上下文：以下用户画像仅作参考，勿将剧情设定写入真实画像）\n");
-                    }
-                    if (!itemsText.isBlank()) {
-                        sb.append(itemsText).append('\n');
-                    }
-                    if (!workText.isBlank()) {
-                        sb.append(workText).append('\n');
-                    }
-                    sb.append(MemoryLiveContext.END);
+                    // 群聊仅延续已有的条目和工作集范围，不向其他成员引入私人会话续接摘录。
+                    var selected = new MemorySnapshot(snap.turnId(), exec, snap.watermark(), snap.items(),
+                            snap.work(), snap.builtAt(), snap.ttlMs());
+                    var slot = MemoryLiveContext.chatReminder(MemoryLiveContext.GROUP, selected,
+                            Math.max(120, memoryProps.getBodyMaxChars()));
+                    MemoryLiveContext.attach(slot, selected);
+                    fragments.add(new ContextFragment(Layer.EVIDENCE, MemoryLiveContext.GROUP, Trust.DATA,
+                            List.of(), List.of(slot)));
                 }
             } catch (RuntimeException e) {
                 log.warn("群聊记忆快照构建失败（降级跳过）：{}", e.getMessage());
             }
         }
         if (workspaceService != null && group.projectId() != null && !group.projectId().isBlank()) {
-            String wsCtx = workspaceService.contextForProject(group.projectId());
-            if (wsCtx != null && !wsCtx.isBlank()) {
-                if (!sb.isEmpty()) {
-                    sb.append('\n');
-                }
-                sb.append(wsCtx.strip());
+            String workspace = workspaceService.contextForProject(group.projectId());
+            if (workspace != null && !workspace.isBlank()) {
+                fragments.add(ContextFragment.reminder(Layer.EVIDENCE, "group_workspace", Trust.DATA, workspace.strip()));
             }
         }
-        return sb.toString().strip();
     }
 
-    private static void appendTurn(List<ChatTurn> timeline, String role, String content) {
-        if (!timeline.isEmpty() && timeline.getLast().role().equals(role)) {
-            ChatTurn last = timeline.removeLast();
-            timeline.add(new ChatTurn(role, last.content() + "\n\n" + content));
-        } else {
-            timeline.add(new ChatTurn(role, content));
-        }
-    }
-
-    private record ChatTurn(String role, String content) {
-    }
 }

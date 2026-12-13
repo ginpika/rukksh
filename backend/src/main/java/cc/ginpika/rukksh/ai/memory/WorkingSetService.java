@@ -149,17 +149,17 @@ public class WorkingSetService {
             if (items != null) { items.archiveTask(exec, completedBefore); }
             return 0;
         }
-        StringBuilder sb = new StringBuilder();
-        for (MemoryWorkStore.WorkRow w : open) {
-            sb.append("- [").append(w.kind()).append("] ")
-                    .append(w.title() == null ? "" : w.title() + "：")
-                    .append(w.body() == null ? "" : w.body().replaceAll("\\s+", " ")).append('\n');
-        }
         List<MemoryWorkStore.WorkRow> claimed = open.stream()
                 .filter(w -> works.transition(w.id(), "open", "distilling") == 1).toList();
         if (claimed.isEmpty()) { return 0; }
+        StringBuilder sb = new StringBuilder();
         String refs = "[]";
-        for (var w : claimed) { refs = MemoryEvidence.merge(refs, MemoryEvidence.ref("memory_work", w.id(), w.body())); }
+        for (MemoryWorkStore.WorkRow w : claimed) {
+            sb.append("- [").append(w.kind()).append("] ")
+                    .append(w.title() == null ? "" : w.title() + "：")
+                    .append(w.body() == null ? "" : w.body().replaceAll("\\s+", " ")).append('\n');
+            refs = MemoryEvidence.merge(refs, MemoryEvidence.ref("memory_work", w.id(), w.body(), w.createdAt()));
+        }
         // 必须确认提炼成功才关闭；失败或模型未配置时恢复 open，保留重试机会。
         try {
             ingest.distill(exec, sb.toString(), refs).whenComplete((ok, error) -> {

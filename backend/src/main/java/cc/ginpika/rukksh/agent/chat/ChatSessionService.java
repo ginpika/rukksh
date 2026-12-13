@@ -71,6 +71,8 @@ public class ChatSessionService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setSubagents(SubagentToolPort subagents) { this.subagents = subagents; }
 
+
+
     public ChatSessionService(HubSessionStore sessions, ChatMessageStore messages,
                               ChatLiveStore live, SessionTodoService todo, ObjectMapper om,
                               TurnStore turns, MemoryIngest memoryIngest,
@@ -110,9 +112,15 @@ public class ChatSessionService {
      * 有项目的会话，提炼出的记忆落 {@code PROJECT×L1}；无项目则落 {@code AGENT×L2}。
      */
     public ChatDtos.NewSession create(String projectId) {
+        return create(projectId, false);
+    }
+
+    @Transactional
+    public ChatDtos.NewSession create(String projectId, boolean memoryOff) {
         if (blankToNull(projectId)!=null) { projectWorkflows.validateProject(projectId); }
         String hubId = UUID.randomUUID().toString();
         sessions.insert(hubId, null, blankToNull(projectId));
+        if (memoryOff) sessions.setMemoryOff(hubId, true);
         return new ChatDtos.NewSession(hubId, blankToNull(projectId));
     }
 
@@ -149,6 +157,9 @@ public class ChatSessionService {
         String modelId = req == null ? null : req.modelId();
         String promptId = req == null ? null : req.promptId();
         String agentId = req == null ? null : req.agentId();
+        if (agentId != null && !ownerOf(agentId).equals(ownerOf(row.agentId())) && live.isRunning(hubId)) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, "请先停止当前回复再切换成员");
+        }
         Boolean showCot = req == null ? null : req.showCot();
         Boolean contextTrace = req == null ? null : req.contextTrace();
         Integer maxRounds = 0; // Ignore historical client limits; keep the wire/storage shape compatible.
@@ -168,8 +179,14 @@ public class ChatSessionService {
     /** 删除会话：连同其消息正本与待办清单一并清除（不存在的会话返回 404） */
     @Transactional
     public ChatDtos.SessionDeleted delete(String hubId) {
-        sessions.findById(hubId)
+        var session = sessions.findById(hubId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
+        if ("group".equals(session.mode()) || "multi-agent".equals(session.mode())) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, "请使用群聊专用的删除入口");
+        }
+        if (live.isRunning(hubId)) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, "请先停止当前回复再删除会话");
+        }
         if (subagents != null) subagents.cancelSession(hubId);
         turns.deleteBySession(hubId);
         int removed = messages.deleteBySession(hubId);
@@ -213,14 +230,26 @@ public class ChatSessionService {
      */
     @Transactional
     public ChatDtos.Rewind rewind(String hubId, Long messageId, Integer keep) {
+        return rewind(hubId, messageId, keep, null);
+    }
+
+    @Transactional
+    public ChatDtos.Rewind rewind(String hubId, Long messageId, Integer keep, Long expectedLast) {
         var session = sessions.findById(hubId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
-        if ("multi-agent".equals(session.mode())) throw new DomainException(DomainException.ErrorKind.CONFLICT,
-                "多 Agent 会话请使用协作页的回退入口");
+        if ("multi-agent".equals(session.mode()) || "group".equals(session.mode())) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT,
+                    "多 Agent 群聊会话请使用群聊专用的回退入口");
+        }
         if (live.isRunning(hubId)) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "请先停止当前回复再回退");
         }
         List<MessageRow> rows = messages.listBySession(hubId);
+        if (expectedLast != null && !expectedLast.equals(rows.stream()
+                .filter(m -> "user".equals(m.role()) || "assistant".equals(m.role()))
+                .map(MessageRow::id).max(Long::compare).orElse(null))) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT,"消息已变化，请刷新会话后再回退");
+        }
         MessageRow target;
         if (messageId != null) {
             target = rows.stream().filter(m -> messageId.equals(m.id())).findFirst().orElse(null);
@@ -242,10 +271,11 @@ public class ChatSessionService {
         List<Long> turnTasks = discardedTurns.stream()
                 .map(TurnStore.TurnRow::taskId)
                 .filter(Objects::nonNull).distinct().toList();
-        List<Long> taskIds = tasks.idsWithDelegates(hubId, turnTasks);
+        List<String> sourceTurns = discardedTurns.stream().map(t -> Long.toString(t.id())).toList();
+        List<Long> taskIds = tasks.idsWithDelegates(hubId, turnTasks, sourceTurns);
         Set<Long> directTaskIds = new HashSet<>(turnTasks);
         List<String> turnIds = Stream.concat(
-                discardedTurns.stream().map(t -> Long.toString(t.id())),
+                sourceTurns.stream(),
                 taskIds.stream().filter(id -> !directTaskIds.contains(id)).map(id -> "task:" + id)).toList();
         memoryRetractions.retractChat(hubId, discarded, taskIds, turnIds,
                 target.createdAt() == null ? 0 : target.createdAt());
@@ -276,6 +306,9 @@ public class ChatSessionService {
     public ChatDtos.NewSession branch(String hubId, Long messageId) {
         HubRow src = sessions.findById(hubId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
+        if ("multi-agent".equals(src.mode()) || "group".equals(src.mode())) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT,"群聊不支持复制为个人分支");
+        }
         if (messageId == null) {
             throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "缺少分支位置 messageId");
         }
@@ -289,6 +322,7 @@ public class ChatSessionService {
         String base = (src.title() == null || src.title().isBlank()) ? "未命名会话" : src.title();
         /* 分支继承项目绑定：同一工作域内的分叉不该掉出项目（记忆归属随之一致） */
         sessions.insert(newId, base + " · 分支", src.projectId());
+        sessions.setMemoryOff(newId, sessions.memoryOff(hubId));
         messages.copyUpTo(hubId, newId, messageId);
         /* 继承会话级配置：模型 / 提示词 / Agent / CoT / 上下文留痕 / 轮次计数 */
         sessions.updateConfig(newId, src.modelId(), src.promptId(), src.agentId(), src.showCot(),
@@ -299,7 +333,7 @@ public class ChatSessionService {
     private static ChatDtos.SessionItem toItem(HubRow row, boolean generating) {
         return new ChatDtos.SessionItem(row.id(), row.title(), row.modelId(), row.promptId(), row.agentId(),
                 row.projectId(), row.showCot(), row.contextTrace(), 0, row.showRounds(),
-                row.unread(), generating, iso(row.updatedAt() != null ? row.updatedAt() : row.createdAt()));
+                row.unread(), generating, iso(row.updatedAt() != null ? row.updatedAt() : row.createdAt()), row.memoryOff());
     }
 
     /** 空串 / 空白 → null（项目绑定：空 = 无项目） */

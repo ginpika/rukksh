@@ -43,6 +43,24 @@ class MemoryObservationControllerTest {
         }
         public void close() { ds.destroy(); MemoryLiveContext.clear(); }
     }
+    @Test void perAnswerProvenanceWorksWithoutStoringRawPrompts() throws Exception {
+        try (var f=new Fixture()) {
+            f.jdbc.update("INSERT INTO hub_session(id,created_at) VALUES('s',0)");
+            f.jdbc.update("INSERT INTO chat_message(id,session_id,role,content,created_at) VALUES(9,'s','user','问题',0),(10,'s','assistant','答复',1)");
+            f.jdbc.update("INSERT INTO chat_turn(id,session_id,trigger_source,trigger_message_id,reply_message_id,created_at,updated_at) VALUES(7,'s','USER_INPUT',9,10,0,0)");
+            var evolution=new cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore(f.jdbc);
+            long lesson=evolution.recordLesson(MemoryExec.system("builtin"),"playbook","部署","确认版本",null,
+                    MemoryEvidence.ref("task",19,null));
+            assertTrue(evolution.review("builtin",lesson,"approve",""));
+            var turns=new TurnStore(f.jdbc);
+            turns.recordDelivery(7,"s",lesson);
+            turns.recordDelivery(7,"s",lesson);
+            assertEquals(List.of("经验 #"+lesson+" · 来源 task:19"),f.controller.answer("s",10));
+            assertThrows(ResponseStatusException.class,()->f.controller.answer("other",10));
+            evolution.retractBySources(List.of("task:19"));
+            assertEquals(List.of("经验 #"+lesson+"（已停用）"),f.controller.answer("s",10));
+        }
+    }
     @Test void visibilityMatchesRuntimeIncludingExplicitSharingAndIsReadOnly() throws Exception {
         try(var f=new Fixture()) {
             long global=f.item("USER","L1",null,null,null);

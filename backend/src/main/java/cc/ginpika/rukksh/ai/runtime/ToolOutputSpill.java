@@ -48,16 +48,39 @@ public final class ToolOutputSpill {
         if (headChars + tailChars >= text.length()) {
             return ContextWindowManager.clipToolOutput(text, maxChars);
         }
-        String head = text.substring(0, headChars);
-        String tail = text.substring(text.length() - tailChars);
-        int omitted = text.length() - headChars - tailChars;
+        int headEnd = headChars;
+        if (headEnd > 0 && headEnd < text.length() && Character.isHighSurrogate(text.charAt(headEnd - 1))) {
+            headEnd--;
+        }
+        int tailStart = text.length() - tailChars;
+        if (tailStart > 0 && tailStart < text.length() && Character.isLowSurrogate(text.charAt(tailStart))) {
+            tailStart++;
+        }
+        String head = text.substring(0, headEnd);
+        String tail = text.substring(tailStart);
+        int omitted = Math.max(0, tailStart - headEnd);
+        // 仅回传相对逻辑句柄而非宿主机绝对路径，避免向无宿主文件权限的上下文泄露本机路径
         String location = spilled == null
                 ? "（落盘失败，已仅保留首尾片段）"
-                : "完整输出已落盘至：" + spilled.toAbsolutePath() + "（如需核对细节可按范围读取）";
+                : "完整输出已落盘至：spill/" + spilled.getFileName() + "（如需核对细节可缩小范围或按关键词检索）";
         return head
                 + "\n\n... [工具输出过长，共 " + text.length() + " 字符，已省略中间 " + omitted
                 + " 字符；" + location + "] ...\n\n"
                 + tail;
+    }
+
+    public static String preview(String text, int cap, String ref) {
+        if (text == null || cap <= 0 || text.length() <= cap) return text;
+        String note = ref == null ? "无可回读原文，请缩小查询范围。"
+                : "完整原文请用 read_context_source 读取 " + ref;
+        String suffix = "\n[" + note + "]";
+        if (cap <= suffix.length()) return suffix.substring(0, cap);
+        int remaining = cap - suffix.length() - 1;
+        int head = remaining * 2 / 3;
+        int tail = text.length() - (remaining - head);
+        if (head > 0 && Character.isHighSurrogate(text.charAt(head-1))) head--;
+        if (tail < text.length() && Character.isLowSurrogate(text.charAt(tail))) tail++;
+        return text.substring(0,head) + suffix + "\n" + text.substring(tail);
     }
 
     private static Path spill(String text, String toolName, Path dir) {

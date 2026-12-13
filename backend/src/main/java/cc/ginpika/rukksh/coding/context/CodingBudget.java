@@ -38,6 +38,7 @@ public final class CodingBudget {
 
     private static long estimate(JsonNode node) {
         if(node==null || node.isNull() || node.isMissingNode()){return 0;}
+        if(cc.ginpika.rukksh.ai.core.tool.ToolOutput.isImageBlock(node)){return cc.ginpika.rukksh.ai.core.tool.ToolOutput.estimateTokens(node);}
         if(node.isTextual()){return TokenUsageService.estimateTokens(node.asText());}
         long result=0;for(JsonNode child:node){result+=estimate(child);}return result;
     }

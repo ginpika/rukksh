@@ -73,8 +73,9 @@ public class GroupChatController {
     }
 
     @GetMapping("/{id}/messages")
-    public List<GroupDtos.GroupMessageView> messages(@PathVariable String id) {
-        return groups.listMessages(id);
+    public List<GroupDtos.GroupMessageView> messages(@PathVariable String id,
+            @RequestParam(required=false) Long before, @RequestParam(defaultValue="60") int limit) {
+        return groups.page(id,before,limit);
     }
 
     @GetMapping("/{id}/messages/{messageId}/context")
@@ -86,10 +87,11 @@ public class GroupChatController {
     @PostMapping("/{id}/rewind")
     public Map<String, Object> rewind(@PathVariable String id,
                                       @RequestBody GroupDtos.RewindRequest req) {
-        if (req == null || req.messageId() == null || req.messageId() <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供有效的 messageId");
+        if (req == null || req.messageId() == null || req.messageId() <= 0
+                || req.lastMessageId() == null || req.lastMessageId() < req.messageId()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供有效的消息和末条消息编号");
         }
-        int removed = groups.rewind(id, req.messageId());
+        int removed = groups.rewind(id, req.messageId(), req.lastMessageId());
         return Map.of("sessionId", id, "removed", removed);
     }
 

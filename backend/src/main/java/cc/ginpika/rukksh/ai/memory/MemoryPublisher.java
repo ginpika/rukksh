@@ -165,7 +165,7 @@ public class MemoryPublisher {
         List<InboxEntry> out = new ArrayList<>(rows.size());
         for (MemoryHandoffStore.HandoffRow h : rows) {
             MemoryItemStore.ItemRow it = items.findById(h.itemId()).orElse(null);
-            if (it == null || !"active".equals(it.status()) || it.supersededBy() != null
+            if (it == null || !handoffVisible(e,it) || !"active".equals(it.status()) || it.supersededBy() != null
                     || (it.validUntil() != null && it.validUntil() <= System.currentTimeMillis())
                     || (it.expiresSoft() != null && it.expiresSoft() <= System.currentTimeMillis())
                     || shares.byItem(h.itemId()).stream().noneMatch(s -> "published".equals(s.status())
@@ -177,6 +177,12 @@ public class MemoryPublisher {
         }
         return out.stream().distinct().sorted(java.util.Comparator.comparingLong(InboxEntry::createdAt).reversed())
                 .limit(cap).toList();
+    }
+
+    private static boolean handoffVisible(MemoryExec scope, MemoryItemStore.ItemRow item) {
+        return scope.human() || (!scope.narrative()
+                && (item.projectId() == null || item.projectId().equals(scope.projectId()))
+                && !"FICTION".equals(String.valueOf(item.identity())));
     }
 
     @Transactional
@@ -191,7 +197,7 @@ public class MemoryPublisher {
             case "user" -> true;
             default -> false;
         };
-        boolean authorized = target && it != null && "active".equals(it.status())
+        boolean authorized = target && it != null && handoffVisible(e,it) && "active".equals(it.status())
                 && shares.byItem(h.itemId()).stream().anyMatch(s -> "published".equals(s.status())
                     && h.toKind().equals(s.toKind()) && java.util.Objects.equals(h.toRef(), s.toRef()));
         if (!authorized) { throw new IllegalArgumentException("交接已撤销、失效或不属于当前接收方"); }

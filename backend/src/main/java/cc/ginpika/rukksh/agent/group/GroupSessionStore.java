@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
+import cc.ginpika.rukksh.shared.error.DomainException;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,7 +30,7 @@ public class GroupSessionStore implements SessionMemberLookup {
 
     public record GroupRow(String id, String title, String mode, String projectId, String modelId,
                            String routingMode, List<String> memberIds, String contextStage,
-                           boolean memoryOff, long createdAt, Long updatedAt) {
+                           boolean memoryOff, long revision, long createdAt, Long updatedAt) {
     }
 
     public record GroupMessageRow(long id, String sessionId, String role, String peerId, String peerName,
@@ -42,7 +43,7 @@ public class GroupSessionStore implements SessionMemberLookup {
 
     private static final String SESSION_COLS =
             "id, title, mode, project_id, model_id, prompt_id, routing_mode, member_ids, context_stage, "
-                    + "memory_off, created_at, updated_at";
+                    + "memory_off, COALESCE(context_scope_revision,0) AS revision, created_at, updated_at";
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper om;
@@ -54,6 +55,11 @@ public class GroupSessionStore implements SessionMemberLookup {
 
     public GroupRow create(String title, List<String> memberIds, String projectId,
                            String modelId, String routingMode) {
+        return create(title,memberIds,projectId,modelId,routingMode,false);
+    }
+
+    public GroupRow create(String title, List<String> memberIds, String projectId,
+                           String modelId, String routingMode, boolean memoryOff) {
         String id = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
         String routing = normalizeRouting(routingMode);
@@ -63,8 +69,8 @@ public class GroupSessionStore implements SessionMemberLookup {
         String cleanModel = modelId == null || modelId.isBlank() ? null : modelId.strip();
         jdbc.update(
                 "INSERT INTO hub_session(id, title, mode, model_id, routing_mode, project_id, member_ids, "
-                        + "created_at, updated_at) VALUES(?,?,?, ?,?,?,?, ?,?)",
-                id, cleanTitle, MODE, cleanModel, routing, cleanProject, membersJson, now, now);
+                        + "created_at, updated_at, memory_off) VALUES(?,?,?, ?,?,?,?, ?,?,?)",
+                id, cleanTitle, MODE, cleanModel, routing, cleanProject, membersJson, now, now, memoryOff ? 1 : 0);
         return findById(id).orElseThrow();
     }
 
@@ -110,7 +116,7 @@ public class GroupSessionStore implements SessionMemberLookup {
         }
         if (projectId != null) {
             String clean = projectId.isBlank() ? null : projectId.strip();
-            jdbc.update("UPDATE hub_session SET project_id = ?, context_stage = NULL, updated_at = ? WHERE id = ?",
+            jdbc.update("UPDATE hub_session SET project_id = ?, context_stage = NULL, context_scope_revision=COALESCE(context_scope_revision,0)+1, updated_at = ? WHERE id = ?",
                     clean, now, id);
         }
         if (modelId != null) {
@@ -145,6 +151,7 @@ public class GroupSessionStore implements SessionMemberLookup {
         if (!isGroup) {
             return false;
         }
+        jdbc.update("DELETE FROM group_turn WHERE session_id = ?", id);
         jdbc.update("DELETE FROM chat_turn WHERE session_id = ?", id);
         jdbc.update("DELETE FROM chat_message WHERE session_id = ?", id);
         LegacySessionCleanup.deleteForSession(jdbc, id);
@@ -184,9 +191,18 @@ public class GroupSessionStore implements SessionMemberLookup {
     public List<GroupMessageRow> listMessages(String sessionId) {
         return jdbc.query(
                 "SELECT id, session_id, role, peer_id, peer_name, content, reasoning, trace, "
-                        + "tool_rounds, kind, context, created_at "
+                        + "NULL AS tool_rounds, kind, NULL AS context, created_at "
                         + "FROM chat_message WHERE session_id = ? ORDER BY id",
                 GroupSessionStore::mapMessage, sessionId);
+    }
+
+    public List<GroupMessageRow> page(String session, Long before, int limit) {
+        return jdbc.query("""
+                SELECT id, session_id, role, peer_id, peer_name, content, reasoning, trace,
+                       NULL tool_rounds, kind, NULL context, created_at
+                FROM chat_message WHERE session_id=? AND id<? ORDER BY id DESC LIMIT ?
+                """, GroupSessionStore::mapMessage, session, before == null ? Long.MAX_VALUE : before,
+                Math.clamp(limit,1,100)).reversed();
     }
 
     public int countMessages(String sessionId) {
@@ -203,16 +219,45 @@ public class GroupSessionStore implements SessionMemberLookup {
         return rows.isEmpty() || rows.getFirst() == null ? Optional.empty() : Optional.of(rows.getFirst());
     }
 
+    public List<GroupMessageRow> timeline(String id, long after) {
+        return jdbc.query("""
+                SELECT id, session_id, role, peer_id, peer_name, content, NULL reasoning, NULL trace,
+                       NULL tool_rounds, kind, NULL context, created_at
+                FROM chat_message WHERE session_id=? AND id>? AND role<>'event' ORDER BY id
+                """, GroupSessionStore::mapMessage, id, after);
+    }
+
+    public void linkTurn(String id, long trigger, String turnId) {
+        jdbc.update("INSERT INTO group_turn VALUES(?,?,?)", turnId, id, trigger);
+    }
+
+    public record Discard(List<Long> messages, List<String> turns, long fromTime) {}
+
+    /** Take the SQLite write lock before validating the exact target and observed tail. */
     @Transactional
-    public int deleteFrom(String sessionId, long fromMessageId) {
-        int removed = jdbc.update(
-                "DELETE FROM chat_message WHERE session_id = ? AND id >= ?", sessionId, fromMessageId);
-        CompactionStage stage = readStage(findById(sessionId).map(GroupRow::contextStage).orElse(null));
-        if (stage != null && stage.cutoffMessageId() >= fromMessageId) {
-            clearCompactionStage(sessionId);
+    public int rewind(String id, long from, Long expectedLast, java.util.function.Consumer<Discard> retract) {
+        int changed = jdbc.update("""
+                UPDATE hub_session SET context_scope_revision=COALESCE(context_scope_revision,0)+1,
+                    context_stage=NULL, updated_at=?
+                WHERE id=? AND mode IN ('group','multi-agent')
+                  AND EXISTS (SELECT 1 FROM chat_message WHERE session_id=? AND id=? AND role='user')
+                  AND (? IS NULL OR ?=(SELECT max(id) FROM chat_message WHERE session_id=?))
+                """, System.currentTimeMillis(), id, id, from, expectedLast, expectedLast, id);
+        if (changed != 1) throw new DomainException(DomainException.ErrorKind.CONFLICT, "群聊记录已变化，请刷新后再回退");
+        var ids = jdbc.queryForList("SELECT id FROM chat_message WHERE session_id=? AND id>=?", Long.class, id, from);
+        var turns = jdbc.queryForList("SELECT turn_id FROM group_turn WHERE session_id=? AND trigger_id>=?", String.class, id, from);
+        // Earlier versions stored only the group:<session>:<trigger>:... replay key.
+        for (String key : jdbc.queryForList("SELECT turn_id FROM memory_snapshot WHERE session_id=?", String.class, id)) {
+            String prefix = "group:" + id + ":";
+            if (key.startsWith(prefix)) {
+                String trigger = key.substring(prefix.length()).split(":", 2)[0];
+                if (trigger.matches("[0-9]{1,18}") && Long.parseLong(trigger) >= from) turns.add(key);
+            }
         }
-        touch(sessionId);
-        return removed;
+        long time = jdbc.queryForObject("SELECT created_at FROM chat_message WHERE id=?", Long.class, from);
+        retract.accept(new Discard(ids, turns.stream().distinct().toList(), time));
+        jdbc.update("DELETE FROM group_turn WHERE session_id=? AND trigger_id>=?", id, from);
+        return jdbc.update("DELETE FROM chat_message WHERE session_id=? AND id>=?", id, from);
     }
 
     public CompactionStage readStage(String json) {
@@ -228,13 +273,16 @@ public class GroupSessionStore implements SessionMemberLookup {
         }
     }
 
-    public void saveCompactionStage(String sessionId, CompactionStage stage) {
+    public boolean saveCompactionStage(GroupRow expected, CompactionStage stage) {
         try {
-            String json = om.writeValueAsString(stage);
-            jdbc.update("UPDATE hub_session SET context_stage = ?, updated_at = ? WHERE id = ?",
-                    json, System.currentTimeMillis(), sessionId);
-        } catch (Exception ignored) {
-            // 压缩元数据序列化失败不影响历史正本
+            return jdbc.update("""
+                    UPDATE hub_session SET context_stage=?, updated_at=?
+                    WHERE id=? AND COALESCE(context_scope_revision,0)=?
+                      AND project_id IS ? AND context_stage IS ?
+                    """, om.writeValueAsString(stage), System.currentTimeMillis(), expected.id(),
+                    expected.revision(), expected.projectId(), expected.contextStage()) == 1;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("群聊摘要序列化失败", e);
         }
     }
 
@@ -297,7 +345,7 @@ public class GroupSessionStore implements SessionMemberLookup {
                 normalizeRouting(routing),
                 readMembers(rs.getString("member_ids")),
                 rs.getString("context_stage"),
-                rs.getInt("memory_off") != 0,
+                rs.getInt("memory_off") != 0, rs.getLong("revision"),
                 rs.getLong("created_at"),
                 (Long) rs.getObject("updated_at"));
     }

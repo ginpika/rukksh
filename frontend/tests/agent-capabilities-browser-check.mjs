@@ -22,6 +22,8 @@ const recalls = [
 ].map(row => ({ ...row, agentId: 'builtin', createdAt: Date.UTC(2026, 10, 19, 2, 0), resultChars: row.result.length }))
 const creates = [], saves = [], errors = []
 let terminalRequests = 0
+let policy = { mode: 'review', dailyLimit: 12, dailyTokens: 100000, dailyCost: 5 }
+const decisions = []
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
@@ -44,6 +46,13 @@ try {
     if (url.pathname === '/api/auth/me') return json({ id: 'fixture', username: 'fixture', nickname: '验收用户', role: 'user' })
     if (url.pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: '' })
     if (url.pathname === '/api/sessions') return json([{ id: 'fixture-session', title: '聊天入口验收', generating: false }])
+    if (url.pathname === '/api/memory/autonomy/builtin') {
+      if (req.method() === 'PUT') return json(policy = req.postDataJSON())
+      if (req.method() === 'POST') { decisions.push(req.postDataJSON()); return json({ updated: true }) }
+      return json({ policy, lessons: [{ id: 1, status: decisions.length ? 'validated' : 'hypothesis',
+        principle: '先验证输入文件', source_refs: '[{"ref":"task:9"}]', helped: 2, harmed: 0 }],
+        beats: [], excluded: [], available: true, uncertain: [] })
+    }
     if (url.pathname === '/api/settings') return json({ models: [], embedding: { mode: 'llm' }, rerank: { mode: 'off' } })
     if (url.pathname === '/api/terminal') {
       terminalRequests++
@@ -87,7 +96,7 @@ try {
     await page.getByRole('heading', { name: peers.find(p => p.id === (id === 'builtin-coding' ? 'builtin' : id)).name, exact: true }).waitFor()
   }
   const mainTabs = page.getByRole('tablist', { name: '配置分类' })
-  const memberTabs = ['提示词', '语音', '后台运行', '图谱锚点']
+  const memberTabs = ['提示词', '语音', '后台运行', '自主与经验', '图谱锚点']
   await open('builtin')
   assert.deepEqual(await mainTabs.getByRole('tab').allTextContents(), [...memberTabs, '编程任务'])
   await page.getByRole('heading', { name: '提示词与上下文' }).waitFor()
@@ -96,6 +105,30 @@ try {
   await page.getByRole('button', { name: '关闭通知' }).click()
   assert.equal(Object.hasOwn(saves.at(-1).body, 'tools'), false)
   assert.equal(Object.hasOwn(saves.at(-1).body, 'terminals'), false)
+  await mainTabs.getByRole('tab', { name: '自主与经验' }).click()
+  await page.getByRole('radio', { name: /^主动/ }).check()
+  await page.getByRole('button', { name: '保存策略' }).click()
+  await page.getByText('已更新', { exact: true }).waitFor()
+  assert.equal(policy.mode, 'active')
+  await page.getByText('来源 task:9', { exact: true }).waitFor()
+  const daily = page.getByRole('spinbutton', { name: '每天最多唤醒' })
+  await daily.fill('1441')
+  await page.getByRole('button', { name: '保存策略' }).click()
+  assert.equal(await daily.evaluate(el => el.validity.rangeOverflow), true)
+  await daily.fill('7')
+  await page.getByRole('button', { name: '确认经验' }).click()
+  await page.getByRole('button', { name: '设为核心原则' }).waitFor()
+  assert.deepEqual(decisions, [{ action: 'approve', id: 1, note: '' }])
+  assert.equal(await daily.inputValue(), '7')
+  assert.equal(policy.dailyLimit, 12)
+  await page.getByRole('button', { name:'纠正', exact:true }).click()
+  const editor = page.getByRole('textbox',{name:/修改并确认经验/})
+  await editor.fill('先核对本次输入文件')
+  await page.getByRole('button',{name:'确认纠正'}).click()
+  await editor.waitFor({state:'hidden'})
+  assert.deepEqual(decisions.at(-1),{action:'correct',id:1,note:'先核对本次输入文件'})
+  await page.getByRole('button',{name:'放弃修改'}).click()
+  assert.equal(await daily.inputValue(),'12')
   const runtime = mainTabs.getByRole('tab', { name: '后台运行' })
   await runtime.click()
   const runtimeTabs = page.getByRole('tablist', { name: '后台运行' })

@@ -21,7 +21,6 @@ const ENTRY_ICONS: Record<IconName, AppIconName> = {
   table: 'table',
   code: 'code',
   todo: 'todo',
-  economy: 'economy',
 }
 
 const browseEntries = KNOWLEDGE_NAV.filter((item) => item.group === '内容')

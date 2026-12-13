@@ -74,7 +74,7 @@ public final class ChatDtos {
 
     /** POST /api/sessions/{id}/rewind body：messageId=回退到该条提问之前（优先）；
      *  keep=仅保留前 N 条消息（发送失败时前端还没拿到落库 id，按序号兜底） */
-    public record RewindRequest(Long messageId, Integer keep) {
+    public record RewindRequest(Long messageId, Integer keep, Long lastMessageId) {
     }
 
     /** 回退结果：removed=被删除的消息行数（含该条提问与其后的回答） */
@@ -92,7 +92,7 @@ public final class ChatDtos {
      *  generating=该会话此刻有在途生成（前端据此发现「刚答完」并弹通知，见 ChatLiveStore） */
     public record SessionItem(String id, String title, String modelId, String promptId, String agentId,
                               String projectId, Boolean showCot, Boolean contextTrace, Integer maxRounds,
-                              Boolean showRounds, Boolean unread, boolean generating, String updatedAt) {
+                              Boolean showRounds, Boolean unread, boolean generating, String updatedAt, boolean memoryOff) {
     }
 
     /** 会话配置（「…」菜单在该会话的选择）：modelId/promptId=null 回退设置页默认项；
@@ -137,7 +137,7 @@ public final class ChatDtos {
     }
 
     /** POST /api/sessions / PUT /api/sessions/{id}/project 请求体（projectId 为空 = 无项目） */
-    public record ProjectBind(String projectId) {
+    public record ProjectBind(String projectId, Boolean memoryOff) {
     }
 
     /** DELETE /api/sessions/{id} 返回：removed=一并删除的消息行数 */

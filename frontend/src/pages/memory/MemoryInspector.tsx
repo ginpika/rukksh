@@ -1,9 +1,9 @@
 import { usePageKit } from '../../kit'
 import { useEffect, useRef, useState } from 'react'
-import { memoryRevisions, pinMemoryItem, purgeMemory, revokeMemoryShare, shareMemoryItem, updateMemoryItem, type MemoryItem, type MemoryRevision, type MemoryShare } from '../../api/client'
+import { memoryPromotions, promoteMemoryItem, previewPurge, type PurgePreview, memoryRevisions, pinMemoryItem, purgeMemory, revokeMemoryShare, shareMemoryItem, updateMemoryItem, type MemoryItem, type MemoryRevision, type MemoryShare } from '../../api/client'
 import { MemoryButton, MemoryField, MemorySelect } from './MemoryControls'
 import type { MemoryAccess } from '../../api/memoryObservation'
-import { domainNames, errorText, identityNames, occurrence, ownerNames, scopeKind, scopeNames, status, time } from './model'
+import { promotionTarget, domainNames, errorText, identityNames, occurrence, ownerNames, scopeKind, scopeNames, status, time } from './model'
 import MemorySources from './MemorySources'
 /* 查询开始重置读取状态；旧审计不能作为新条目的查询结果。 */
 /* oxlint-disable react/set-state-in-effect */
@@ -20,7 +20,10 @@ export default function MemoryInspector({ item, shares, sharesAvailable, access,
   const [auditError, setAuditError] = useState('')
   const [auditLoading, setAuditLoading] = useState(true)
   const [auditTick, setAuditTick] = useState(0)
-  const [action, setAction] = useState<'edit' | 'share' | 'forget' | null>(null)
+  const [action, setAction] = useState<'edit' | 'share' | 'forget' | 'promote' | null>(null)
+  const [preview, setPreview] = useState<PurgePreview | null>(null)
+  const [requested, setRequested] = useState(false)
+  const nextLayer = promotionTarget(item)
   const [title, setTitle] = useState(item.title ?? '')
   const [body, setBody] = useState(item.body)
   const [editVersion, setEditVersion] = useState(item.version)
@@ -67,7 +70,11 @@ export default function MemoryInspector({ item, shares, sharesAvailable, access,
   async function run(fn: () => Promise<unknown>, text: string) {
     setBusy(true); setError(''); setMessage('')
     try {
-      await fn(); changed()
+      const result = await fn()
+      if (result && typeof result === 'object' && 'changed' in result && result.changed === 0) {
+        throw new Error('记录未发生变化，请刷新后核对。')
+      }
+      changed()
       if (mounted.current) { setAction(null); setRevokeId(null); setMessage(text); setAuditTick(v => v + 1) }
     } catch (e) { if (mounted.current) setError(errorText(e)) }
     finally { if (mounted.current) setBusy(false) }
@@ -77,25 +84,82 @@ export default function MemoryInspector({ item, shares, sharesAvailable, access,
     owner: item.owner, domain: item.domain, layer: item.layer, agentId: item.agentId, projectId: item.projectId,
     sessionId: item.sessionId, taskId: item.taskId, retention: item.retention, identity: item.identity, validUntil: item.validUntil,
   }), '已保存新版本。')
+  const begin = (kind: NonNullable<typeof action>) => {
+    setAction(kind)
+    setError('')
+    setMessage('')
+    setNote('')
+    setRevokeId(null)
+    setTarget('')
+    setKind('agent')
+    setPreview(null)
+    if (kind === 'edit') {
+      setTitle(item.title ?? '')
+      setBody(item.body)
+      setEditVersion(item.version)
+    }
+    if (kind === 'forget') {
+      setBusy(true)
+      void previewPurge({ itemIds: [item.id] }).then(result => {
+        if (result.matched !== 1 || result.items[0]?.id !== item.id || result.items[0].version !== item.version) {
+          throw new Error('条目已变化，请刷新后重新核对。')
+        }
+        setPreview(result)
+      }).catch(e => setError(errorText(e))).finally(() => setBusy(false))
+    }
+  }
+  const submit = () => {
+    if (busy) return
+    if (action === 'edit') return void save()
+    if (action === 'share') {
+      if (kind !== 'user' && !target) return setError('请选择具体授权目标')
+      return void run(() => shareMemoryItem(item.id, { toKind: kind, toRef: kind === 'user' ? null : target, note: note || null }),
+        '发布成功，记忆层级不变。')
+    }
+    if (action === 'promote' && nextLayer) {
+      return void run(async () => {
+        const pending = await memoryPromotions()
+        if (!pending.some(p => p.itemId === item.id && p.toLayer === nextLayer && p.fromLayer === item.layer)) {
+          await promoteMemoryItem(item.id, { toLayer: nextLayer, note: note.trim() || undefined })
+        }
+        setRequested(true)
+      }, '已列为提升候选。请在治理工作台的「交接与提升」中审批。')
+    }
+    if (action === 'forget' && preview?.items[0]?.version === item.version && preview) {
+      void run(() => purgeMemory({ itemIds: [item.id], reason: note || '用户从记忆详情遗忘' }), '已遗忘并撤回该条目的共享授权。')
+    }
+  }
   return <aside ref={panel} tabIndex={-1} role="dialog" aria-modal="true" className="mem-inspector" aria-label="记忆详情">
     <header className="mem-inspector-header">
     <div className="mem-row"><span className="mem-eyebrow">条目 #{item.id} · v{item.version ?? 0}</span><MemoryButton variant="quiet" onClick={close}>关闭详情</MemoryButton></div>
     <h3 title={item.title ?? undefined}>{item.title || '未命名记忆'}</h3>
     <div className="mem-tags"><kit.Badge>{item.layer ?? '未分类'}</kit.Badge><kit.Badge>{status(item)}</kit.Badge><kit.Badge tone={item.identity === 'FICTION' ? 'warn' : 'default'}>{identityNames[item.identity ?? ''] ?? item.identity ?? '身份未标记'}</kit.Badge>{item.pinned && <kit.Badge tone="accent">已固定</kit.Badge>}</div>
-    <div className="mem-actions"><MemoryButton disabled={busy} onClick={() => void run(() => pinMemoryItem(item.id, !item.pinned), item.pinned ? '已取消固定。' : '已固定。')}>{item.pinned ? '取消固定' : '固定'}</MemoryButton><MemoryButton disabled={busy} onClick={() => { setTitle(item.title ?? ''); setBody(item.body); setEditVersion(item.version); setAction('edit'); setError(''); setRevokeId(null) }}>编辑</MemoryButton><MemoryButton disabled={busy || status(item) !== '有效'} onClick={() => { setAction('share'); setTarget(''); setNote(''); setError(''); setRevokeId(null) }}>定向发布</MemoryButton><MemoryButton variant="danger" disabled={busy} onClick={() => { setAction('forget'); setNote(''); setError(''); setRevokeId(null) }}>遗忘</MemoryButton></div>
+    <div className="mem-actions">
+      <MemoryButton disabled={busy} onClick={() => void run(() => pinMemoryItem(item.id, !item.pinned), item.pinned ? '已取消固定。' : '已固定。')}>{item.pinned ? '取消固定' : '固定'}</MemoryButton>
+      <MemoryButton disabled={busy} onClick={() => begin('edit')}>编辑</MemoryButton>
+      <MemoryButton disabled={busy || status(item) !== '有效'} onClick={() => begin('share')}>定向发布</MemoryButton>
+      {nextLayer && <MemoryButton disabled={busy || requested} onClick={() => begin('promote')}>{requested ? '已申请提升' : '申请提升'}</MemoryButton>}
+      <MemoryButton variant="danger" disabled={busy || item.status === 'revoked'} onClick={() => begin('forget')}>遗忘</MemoryButton>
+    </div>
     </header>
-    {action && <form ref={actionForm} className="mem-action-form" onSubmit={e => { e.preventDefault(); if (action === 'share' && kind !== 'user' && !target) { setError('请选择具体授权目标'); return } if (action === 'edit') void save(); else if (action === 'share') void run(() => shareMemoryItem(item.id, { toKind: kind, toRef: kind === 'user' ? null : target, note: note || null }), '发布成功；层级不变，可读范围通过授权扩展。'); else void run(() => purgeMemory({ itemIds: [item.id], reason: note || '用户从记忆详情遗忘' }), '已遗忘：停用条目并记录撤销墓碑与审计。') }}>
-      <h4>{action === 'edit' ? `编辑 #${item.id} · 基于 v${editVersion ?? 0}` : action === 'share' ? `发布 #${item.id}` : `遗忘 #${item.id}`}</h4>
+    {action && <form ref={actionForm} className="mem-action-form" onSubmit={e => { e.preventDefault(); submit() }}>
+      <h4>{{ edit: '编辑', share: '发布', forget: '遗忘', promote: '申请提升' }[action]} #{item.id}{action === 'edit' && ' · 基于 v' + (editVersion ?? 0)}</h4>
       {action === 'edit' ? <>
         <MemoryField label="标题"><input value={title} disabled={busy} onChange={e => setTitle(e.target.value)} /></MemoryField>
         <MemoryField label="正文" hint="保留归属与身份；发生版本冲突时保留草稿，请刷新后核对。"><textarea required disabled={busy} value={body} onChange={e => setBody(e.target.value)} rows={7} /></MemoryField>
       </> : action === 'share' ? <>
         <MemorySelect label="授权目标" value={kind} disabled={busy} onChange={value => { setKind(value); setTarget('') }} options={[{ value: 'agent', label: '指定 Agent' }, { value: 'project', label: '指定项目' }, { value: 'session', label: '指定会话' }, { value: 'user', label: '全部 Agent（用户范围）' }]} />
         {kind !== 'user' && <MemorySelect label="目标名称" value={target} searchable disabled={busy} onChange={setTarget} options={[{ value: '', label: '请选择目标' }, ...[...names].map(([value, name]) => ({ value, label: `${name} · ${value}` }))]} />}
-        <p className="mem-note">{kind === 'user' ? '所有 Agent 将获得该条目的读取授权。' : `仅向所选 ${kind} 增加读取授权。`}条目的 Owner 与 Layer 不变。</p>
-      </> : <p className="mem-note">将停用此条目，阻止同指纹自动重建并写入审计。历史快照与审计仍保留。</p>}
+        <p className="mem-note">{kind === 'user' ? '所有 Agent 将获得该条目的读取授权。' : '仅向所选目标增加读取授权。'}条目的归属与层级不变。</p>
+      </> : action === 'promote' ? <p className="mem-note">
+        {nextLayer ? `从 ${item.layer} 提升至 ${nextLayer}。提交后进入审批队列，当前层级不变。` : '条目状态已变化，请重新核对。'}
+      </p> : <p className="mem-note">
+        {preview ? `匹配 ${preview.matched} 条记忆，其中用户画像 ${preview.userProfile} 条。将撤回相关授权，清除关联快照正文，阻止同指纹自动重建。`
+          : busy ? '正在核对影响范围…' : '未能核对影响范围，请重试。'}
+      </p>}
       {action !== 'edit' && <MemoryField label="备注 / 原因"><textarea disabled={busy} value={note} onChange={e => setNote(e.target.value)} rows={2} /></MemoryField>}
-      <div className="mem-row"><MemoryButton type="submit" disabled={busy || (action === 'edit' && !body.trim()) || (action === 'share' && kind !== 'user' && !target)} variant={action === 'forget' ? 'danger' : 'primary'}>{busy ? '提交中…' : action === 'forget' ? '确认遗忘此条目' : '确认提交'}</MemoryButton><MemoryButton type="button" disabled={busy}  onClick={() => setAction(null)}>取消</MemoryButton></div>
+      <div className="mem-row"><MemoryButton type="submit" disabled={busy || (action === 'forget' && (!preview || preview.items[0]?.version !== item.version))
+        || (action === 'promote' && !nextLayer) || (action === 'edit' && !body.trim()) || (action === 'share' && kind !== 'user' && !target)} variant={action === 'forget' ? 'danger' : 'primary'}>{busy ? (action === 'forget' && !preview ? '核对中…' : '提交中…') : action === 'forget' ? '确认遗忘此条目' : '确认提交'}</MemoryButton><MemoryButton type="button" disabled={busy}  onClick={() => setAction(null)}>取消</MemoryButton></div>
     </form>}
     {error && <p role="alert" className="mem-error">{error}</p>}{message && <p role="status" className="mem-note">{message}</p>}
     <p className="mem-body">{item.body}</p>

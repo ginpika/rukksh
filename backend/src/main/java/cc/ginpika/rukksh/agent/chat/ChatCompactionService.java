@@ -60,6 +60,10 @@ public class ChatCompactionService {
     private ChatContextSources sources;
     @Autowired(required = false)
     private cc.ginpika.rukksh.agent.member.AgentStore agents;
+    @Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.WorkingSetService workingSet;
+    @Autowired(required = false)
+    private cc.ginpika.rukksh.project.ProjectStore projects;
     private final Set<String> inflight = ConcurrentHashMap.newKeySet();
     private final ExecutorService asyncPool = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -216,9 +220,26 @@ public class ChatCompactionService {
         int totalCompacted = (existing == null ? 0 : existing.compactedCount()) + oldNodes.size();
         Checkpoint next = new Checkpoint(newCutoff, summary, totalCompacted, System.currentTimeMillis());
         if (!save(sessionId, scope, next)) { return null; }
+        distillOnCompaction(row, sessionId);
         log.info("[ctx] compacted session={} scene={} cutoff={} compacted={} summaryChars={}",
                 sessionId, sceneId == null ? 0 : sceneId, newCutoff, totalCompacted, summary.length());
         return next;
+    }
+
+    /** 阶段压缩收口时蒸馏本会话已沉淀的工作集（memory_work），打通单聊工作集→长期经验闭环。 */
+    private void distillOnCompaction(HubSessionStore.HubRow row, String sessionId) {
+        if (workingSet == null || sessions.memoryOff(sessionId)) {
+            return;
+        }
+        try {
+            boolean narrative = (row.projectId() != null && projects != null && projects.isNarrative(row.projectId()))
+                    || (scenes != null && scenes.isRoleplay(sessionId));
+            var exec = cc.ginpika.rukksh.ai.core.MemoryExec.chat(
+                    ChatSessionService.ownerOf(row.agentId()), row.projectId(), sessionId, null, narrative);
+            workingSet.distill(exec, System.currentTimeMillis());
+        } catch (RuntimeException e) {
+            log.debug("[ctx] compaction working-set distill skipped for session={}: {}", sessionId, e.getMessage());
+        }
     }
 
     /**

@@ -10,6 +10,7 @@ import cc.ginpika.rukksh.agent.group.GroupSessionStore.GroupRow;
 import cc.ginpika.rukksh.agent.member.AgentDirectory;
 import cc.ginpika.rukksh.agent.member.AgentStore.AgentRow;
 import cc.ginpika.rukksh.agent.runtime.AgentRuntime;
+import cc.ginpika.rukksh.agent.runtime.TaskStore;
 import cc.ginpika.rukksh.ai.computer.terminal.TerminalService;
 import cc.ginpika.rukksh.ai.core.AgentScope;
 import cc.ginpika.rukksh.ai.core.MemoryScopeCtx;
@@ -74,11 +75,6 @@ public class GroupChatService {
         default void onError(String message) {}
     }
 
-    private static final Set<String> MEMORY_WRITE_TOOLS = Set.of(
-            cc.ginpika.rukksh.ai.core.tool.memory.NoteWorkingTool.NAME,
-            cc.ginpika.rukksh.ai.core.tool.memory.UpdateMemoryTool.NAME,
-            cc.ginpika.rukksh.ai.core.tool.memory.ForgetMemoryTool.NAME,
-            cc.ginpika.rukksh.ai.core.tool.memory.PublishKnowledgeTool.NAME);
     private static final int PASS_BUFFER_CHARS = 12;
 
     private static final class ActiveRun {
@@ -95,6 +91,7 @@ public class GroupChatService {
         }
     }
 
+    private final TaskStore tasks;
     private final GroupSessionStore store;
     private final AgentDirectory agents;
     private final GroupFloorScheduler scheduler;
@@ -121,7 +118,8 @@ public class GroupChatService {
                             GroupContextAssembler assembler, AgentRuntime runtime,
                             ChatToolDispatcher toolDispatcher, ToolRegistry toolRegistry,
                             TerminalService terminal, SettingsService settings,
-                            OpenAiChatClient chatClient, ObjectMapper om) {
+                            OpenAiChatClient chatClient, ObjectMapper om, TaskStore tasks) {
+        this.tasks = tasks;
         this.store = store;
         this.agents = agents;
         this.scheduler = scheduler;
@@ -140,7 +138,7 @@ public class GroupChatService {
         this.memoryIngest = memoryIngest;
     }
 
-    @Autowired(required = false)
+    @Autowired
     public void setMemoryRetractions(cc.ginpika.rukksh.ai.memory.store.MemoryRetractionStore memoryRetractions) {
         this.memoryRetractions = memoryRetractions;
     }
@@ -177,7 +175,7 @@ public class GroupChatService {
                 memberIds,
                 req == null ? null : req.projectId(),
                 req == null ? null : req.modelId(),
-                req == null ? null : req.routingMode());
+                req == null ? null : req.routingMode(), req != null && req.memoryOff());
         return toView(row);
     }
 
@@ -187,15 +185,19 @@ public class GroupChatService {
             return getGroup(id);
         }
         List<String> members = req.memberIds() == null ? null : resolveRequestedMemberIds(req.memberIds());
-        GroupRow updated = store.update(id, req.title(), members, req.projectId(), req.modelId(), req.routingMode());
-        return toView(updated);
+        return exclusively(id, () -> toView(store.update(id, req.title(), members, req.projectId(), req.modelId(), req.routingMode())));
     }
 
     public void deleteGroup(String id) {
-        stopAndAwait(id);
-        if (!store.delete(id)) {
-            throw new DomainException(DomainException.ErrorKind.NOT_FOUND, "群聊不存在: " + id);
-        }
+        exclusively(id, () -> {
+            if (!store.delete(id)) throw new DomainException(DomainException.ErrorKind.NOT_FOUND, "群聊不存在: " + id);
+            return null;
+        });
+    }
+
+    public List<GroupDtos.GroupMessageView> page(String id, Long before, int limit) {
+        requireGroup(id);
+        return store.page(id,before,limit).stream().map(this::toMessageView).toList();
     }
 
     public List<GroupDtos.GroupMessageView> listMessages(String id) {
@@ -210,35 +212,52 @@ public class GroupChatService {
     }
 
     public int rewind(String sessionId, long fromMessageId) {
+        return rewind(sessionId, fromMessageId, null);
+    }
+
+    public int rewind(String sessionId, long fromMessageId, Long expectedLast) {
         requireGroup(sessionId);
-        stopAndAwait(sessionId);
-        List<GroupMessageRow> toRemove = store.listMessages(sessionId).stream()
-                .filter(m -> m.id() >= fromMessageId)
-                .toList();
-        int removed = store.deleteFrom(sessionId, fromMessageId);
-        if (removed > 0 && memoryRetractions != null && !toRemove.isEmpty()) {
-            long fromTime = toRemove.getFirst().createdAt();
-            List<Long> removedIds = toRemove.stream().map(GroupMessageRow::id).toList();
-            try {
-                memoryRetractions.retractChat(sessionId, removedIds, List.of(), List.of(), fromTime);
-            } catch (RuntimeException e) {
-                log.warn("群聊回退记忆撤回失败（忽略以保证历史删除一致）：session={} err={}", sessionId, e.getMessage());
-            }
+        return exclusively(sessionId, () -> store.rewind(sessionId, fromMessageId, expectedLast, discarded -> {
+                if (memoryRetractions != null) {
+                    var delegated = tasks.idsWithDelegates(sessionId, List.of(), discarded.turns());
+                    var turns = new ArrayList<>(discarded.turns());
+                    for (long id : delegated) turns.add("task:" + id);
+                    memoryRetractions.retractChat(sessionId, discarded.messages(), delegated, turns, discarded.fromTime());
+                    for (long id : delegated) tasks.setCheckpoint(id, null);
+                }
+            }));
+    }
+
+    private <T> T exclusively(String sessionId, java.util.function.Supplier<T> operation) {
+        var reservation = new ActiveRun();
+        claim(sessionId, reservation);
+        try {
+            return operation.get();
+        } finally {
+            activeRuns.remove(sessionId, reservation);
+            reservation.done.complete(null);
         }
-        return removed;
+    }
+
+    private void claim(String id, ActiveRun next) {
+        if (activeRuns.putIfAbsent(id, next) != null) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, "群聊正在更新，请稍后重试");
+        }
     }
 
     public GroupDtos.CompactResult compact(String sessionId, String modelOverride) {
         GroupRow group = requireGroup(sessionId);
-        List<GroupMessageRow> history = store.listMessages(sessionId);
         CompactionStage prev = store.readStage(group.contextStage());
+        List<GroupMessageRow> history = store.timeline(sessionId, prev == null ? 0 : prev.cutoffMessageId());
         var resolved = resolveModel(modelOverride != null && !modelOverride.isBlank() ? modelOverride : group.modelId());
         CompactionStage next = assembler.compactMessages(history, prev, resolved.target(), resolved.contextWindow());
         if (next == null) {
             return new GroupDtos.CompactResult(sessionId, false, 0,
                     prev == null ? 0L : prev.cutoffMessageId());
         }
-        store.saveCompactionStage(sessionId, next);
+        if (!store.saveCompactionStage(group, next)) {
+            return new GroupDtos.CompactResult(sessionId, false, 0, 0L);
+        }
         return new GroupDtos.CompactResult(sessionId, true, next.compactedCount(), next.cutoffMessageId());
     }
 
@@ -263,7 +282,7 @@ public class GroupChatService {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         } catch (Exception ignored) {
-            // 超时则由新轮次接管
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, "上一轮仍在收尾");
         }
     }
 
@@ -278,24 +297,23 @@ public class GroupChatService {
         if (input.isEmpty()) {
             throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "消息内容不能为空");
         }
-        GroupRow group = requireGroup(sessionId);
-        List<AgentRow> roster = resolveMembers(group);
-        if (roster.isEmpty()) {
-            throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "群聊中暂无可用成员，请先添加成员");
-        }
-
         // 若该群仍有上一轮在跑，先优雅打断并等待收尾，再接力最新人类发言
         stopAndAwait(sessionId);
         ActiveRun active = new ActiveRun();
-        activeRuns.put(sessionId, active);
-
-        String fallbackModelId = (req != null && req.modelId() != null && !req.modelId().isBlank())
-                ? req.modelId().strip() : group.modelId();
-        String routingMode = (req != null && req.routingMode() != null && !req.routingMode().isBlank())
-                ? GroupSessionStore.normalizeRouting(req.routingMode()) : group.routingMode();
-        int maxHops = GroupFloorScheduler.clampMaxHops(req == null ? null : req.maxHops());
-
+        claim(sessionId, active);
         try {
+            GroupRow group = requireGroup(sessionId);
+            List<AgentRow> roster = resolveMembers(group);
+            if (roster.isEmpty()) {
+                throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "群聊中暂无可用成员，请先添加成员");
+            }
+
+            String fallbackModelId = (req != null && req.modelId() != null && !req.modelId().isBlank())
+                    ? req.modelId().strip() : group.modelId();
+            String routingMode = (req != null && req.routingMode() != null && !req.routingMode().isBlank())
+                    ? GroupSessionStore.normalizeRouting(req.routingMode()) : group.routingMode();
+            int maxHops = GroupFloorScheduler.clampMaxHops(req == null ? null : req.maxHops());
+
             sink.onSession(sessionId);
             // 1. 持久化用户消息 & 自动补齐首条标题
             long userMsgId = store.insertMessage(sessionId, "user", null, null, input,
@@ -305,7 +323,8 @@ public class GroupChatService {
                     input, null, null, null, null, null, System.currentTimeMillis());
             sink.onUserMessage(toMessageView(userRow));
 
-            List<GroupMessageRow> history = new ArrayList<>(store.listMessages(sessionId));
+            var initialStage = store.readStage(requireGroup(sessionId).contextStage());
+            List<GroupMessageRow> history = new ArrayList<>(store.timeline(sessionId, initialStage == null ? 0 : initialStage.cutoffMessageId()));
             var routerModel = resolveModel(fallbackModelId);
 
             // 2. Grok 风格初始选人（@提及优先 → auto/all/round_robin/mention）
@@ -343,6 +362,7 @@ public class GroupChatService {
                 lastWindow = resolved.contextWindow();
 
                 String turnId = "group:" + sessionId + ":" + userMsgId + ":" + speaker.id() + ":" + UUID.randomUUID();
+                store.linkTurn(sessionId, userMsgId, turnId);
                 AssembledTurn assembled = assembler.assemble(
                         latestGroup, speaker, roster, history, stage, resolved.target(), input, turnId,
                         resolved.contextWindow());
@@ -420,7 +440,7 @@ public class GroupChatService {
                     AgentRuntime.Result result = AgentScope.run(speaker.id(), () ->
                             MemoryScopeCtx.run(assembled.exec(), () -> runtime.run(new AgentRuntime.Spec(
                                     resolved.target(), TokenUsageService.SOURCE_CHAT, assembled.body(),
-                                    dispatch, rtListener, runState, null, null, control, 0))));
+                                    dispatch, rtListener, runState, null, assembled, control, 0))));
                     replyText = result.content();
                 } catch (CancellationException stopped) {
                     cancelledMidTurn = true;
@@ -530,6 +550,22 @@ public class GroupChatService {
             @Override
             public String run(JsonNode call) {
                 String name = call.path("function").path("name").asText("");
+                if (toolExecs != null && ChatToolDispatcher.handlesWorkTool(name)) {
+                    return toolExecs.recordResult(group.id(), null, null, call,
+                            () -> toolDispatcher.workResult(call, actorId,
+                                    basis -> userInput != null && userInput.contains(basis)));
+                }
+                if (toolExecs != null && !group.memoryOff()
+                        && cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME.equals(name)) {
+                    return toolExecs.recordResult(group.id(),null,null,call,
+                            () -> toolDispatcher.dispatch(call,null,group.id()));
+                }
+                if (TerminalService.handles(name) && toolExecs != null) {
+                    return toolExecs.recordResult(group.id(), null, null, call, () ->
+                            workspaceService != null && group.projectId() != null && !group.projectId().isBlank()
+                                    ? workspaceService.projectResult(call, group.projectId(), allowedTerminals, terminal)
+                                    : terminal.run(call, TerminalService.SOURCE_CHAT, allowedTerminals));
+                }
                 java.util.function.Supplier<String> exec = () -> executeGroupTool(
                         name, call, group, assembled, allowedTerminals, actorId, userInput);
                 if (toolExecs != null) {
@@ -550,8 +586,9 @@ public class GroupChatService {
         if (LoadToolsTool.NAME.equals(name)) {
             return handleLoadTools(call, assembled);
         }
-        if (MEMORY_WRITE_TOOLS.contains(name) && group.memoryOff()) {
-            return "当前群聊已开启「本次不记入记忆」，已阻止写入长期记忆或工作集。";
+        if (group.memoryOff() && (cc.ginpika.rukksh.agent.chat.ChatToolPolicy.requiresMemory(name)
+                        || toolRegistry.find(name).filter(cc.ginpika.rukksh.agent.chat.ChatToolPolicy::requiresMemory).isPresent())) {
+            return "当前群聊已开启「本次不记入记忆」，已阻止记忆或跨任务操作。";
         }
         if (ChatToolDispatcher.handlesWorkTool(name)) {
             if (actorId == null || !actorId.equals(UserScope.get())) {
@@ -666,7 +703,7 @@ public class GroupChatService {
         boolean hasStage = store.readStage(row.contextStage()) != null;
         return new GroupDtos.GroupView(row.id(), row.title(), row.projectId(), row.modelId(),
                 row.routingMode(), ids, briefs, store.countMessages(row.id()), hasStage,
-                activeRuns.containsKey(row.id()), row.createdAt(), row.updatedAt());
+                activeRuns.containsKey(row.id()), row.createdAt(), row.updatedAt(),row.memoryOff());
     }
 
     private GroupDtos.GroupMessageView toMessageView(GroupMessageRow row) {

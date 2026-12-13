@@ -54,7 +54,9 @@ public class RecallMemoryTool implements AiTool {
         ObjectNode scope = props.putObject("scope");
         scope.put("type", "string");
         scope.put("description", "记忆类型过滤（缺省不限）");
-        scope.putArray("enum").add("directive").add("profile").add("project").add("episode");
+        scope.putArray("enum").add("directive").add("profile").add("project")
+                .add("fact").add("decision").add("method").add("open_issue")
+                .add("episode").add("checkpoint").add("handoff").add("knowledge");
         ObjectNode mode = props.putObject("mode");
         mode.put("type", "string");
         mode.put("description", "item=记忆条目（缺省）；event=原始事件流下钻（核对细节用）");

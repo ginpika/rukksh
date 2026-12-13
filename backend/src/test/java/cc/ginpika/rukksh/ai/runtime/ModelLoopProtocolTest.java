@@ -119,4 +119,17 @@ class ModelLoopProtocolTest {
         assertThrows(IllegalArgumentException.class, () -> cc.ginpika.rukksh.ai.core.tool.ToolOutput.image("capture", "https://private.test/image.png"));
     }
 
+
+    @Test void backgroundWindowReservesActualWireLimitEvenAboveHalfWindow() {
+        var body = json.createObjectNode();
+        body.putArray("messages").addObject().put("role", "user").put("content", "问题");
+        var guard = new ContextWindowManager.WindowGuard();
+        var target = new cc.ginpika.rukksh.config.ModelTarget("http://fixture", "key", "model",
+                cc.ginpika.rukksh.config.ModelApiFormat.ANTHROPIC_MESSAGES);
+        assertTrue(guard.admit(json, body, 8192, 512, null, target).overflow());
+        body.put("max_tokens", 1024);
+        assertFalse(guard.admit(json, body, 8192, 512, null, target).overflow());
+        body.put("max_tokens", 8000);
+        assertTrue(guard.admit(json, body, 8192, 512, null, null).overflow());
+    }
 }

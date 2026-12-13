@@ -143,6 +143,7 @@ export type ChatReply = {
 /** 会话列表项；modelId/promptId/showCot 为「…」菜单在该会话的配置
  *  （modelId/promptId 为 null 表示未指定、回退设置页默认项） */
 export type SessionItem = {
+  memoryOff?: boolean
   id: string
   title: string | null
   modelId: string | null
@@ -581,10 +582,10 @@ export async function sessionEventsStream(
  * 新建空会话；后续 chat 需显式传该 id，否则会续接到最近会话。
  * 可传 projectId 绑定项目（memory-v6 §15.2）：有项目 → 提炼落 PROJECT×L1 且跨项目隔离。
  */
-export function createSession(projectId?: string | null): Promise<NewSession> {
+export function createSession(projectId?: string | null, memoryOff = false): Promise<NewSession> {
   return requestJson<NewSession>('/api/sessions', {
     method: 'POST',
-    body: JSON.stringify({ projectId: projectId ?? null }),
+    body: JSON.stringify({ projectId: projectId ?? null, memoryOff }),
   })
 }
 
@@ -870,7 +871,7 @@ export type Rewind = { sessionId: string; removed: number }
  *  messageId 优先定位；发送失败还没拿到落库 id 时由 keep（保留前 N 条）兜底 */
 export function rewindSession(
   id: string,
-  pos: { messageId: number | null; keep: number },
+  pos: { messageId: number | null; keep: number; lastMessageId?: number },
 ): Promise<Rewind> {
   return requestJson<Rewind>(`/api/sessions/${encodeURIComponent(id)}/rewind`, {
     method: 'POST',

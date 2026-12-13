@@ -32,7 +32,7 @@ public class ChromeBrowser {
     }
     public ChromeBrowser(ObjectMapper json,
             @Value("${rukksh.computer.chrome-executable:}") String executable,
-            @Value("${rukksh.web.allow-fake-ip:false}") boolean fakeIp) {
+            @Value("${rukksh.web.allow-fake-ip:true}") boolean fakeIp) {
         this.json = json; this.executable = executable; this.fakeIp = fakeIp;
     }
     public String run(String scope, JsonNode command) {

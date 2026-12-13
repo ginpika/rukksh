@@ -138,6 +138,10 @@ public class SubagentScope {
                 .stream().findFirst();
     }
 
+    public boolean retracted(long execId) {
+        return exists("SELECT 1 FROM memory_retracted_source WHERE ref=?", "task:" + execId);
+    }
+
     public boolean visibleLegacy(long execId, String sessionId, String agentId) {
         return exists("""
                 SELECT 1 FROM task t WHERE t.id = ? AND t.session_id IS ? AND t.agent_id IS ?

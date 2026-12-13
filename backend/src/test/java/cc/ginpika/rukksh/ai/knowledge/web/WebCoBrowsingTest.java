@@ -1,0 +1,217 @@
+package cc.ginpika.rukksh.ai.knowledge.web;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+import cc.ginpika.rukksh.web.controller.WebSnapshotController;
+import cc.ginpika.rukksh.web.sso.SsoInterceptor;
+import cc.ginpika.rukksh.web.sso.SsoUser;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.microsoft.playwright.*;
+import com.microsoft.playwright.options.BoundingBox;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+/** Covers bidirectional Playwright co-browsing, sharing ACLs, live SSE events, and HTTP endpoints. */
+class WebCoBrowsingTest {
+    private WebBrowserService service;
+    private Browser browser;
+    private final List<Page> pages = new ArrayList<>();
+    private final List<BrowserContext> contexts = new ArrayList<>();
+
+    @BeforeEach void setUp() {
+        WebUrlPolicy policy = new WebUrlPolicy() {
+            @Override public String validate(String url) {
+                if (url == null || !url.startsWith("https://fixture.test/"))
+                    throw new IllegalArgumentException("Fixture URL only");
+                return url;
+            }
+        };
+        service = new WebBrowserService(policy, new ObjectMapper(), "", true);
+        browser = mock(Browser.class);
+        when(browser.isConnected()).thenReturn(true);
+        when(browser.newContext(any(Browser.NewContextOptions.class))).thenAnswer(invocation -> {
+            BrowserContext context = mock(BrowserContext.class);
+            Page page = mock(Page.class);
+            Locator body = mock(Locator.class);
+            Locator refTarget = mock(Locator.class);
+            Mouse mouse = mock(Mouse.class);
+            Keyboard keyboard = mock(Keyboard.class);
+            AtomicReference<String> url = new AtomicReference<>("about:blank");
+            when(context.newPage()).thenReturn(page);
+            when(page.url()).thenAnswer(call -> url.get());
+            when(page.title()).thenReturn("Co-Browse Fixture");
+            when(page.locator("body")).thenReturn(body);
+            when(page.locator(startsWith("[data-rukksh-ref="))).thenReturn(refTarget);
+            when(refTarget.count()).thenReturn(1);
+            BoundingBox box = new BoundingBox();
+            box.x = 200; box.y = 120; box.width = 80; box.height = 40;
+            when(refTarget.boundingBox()).thenReturn(box);
+            when(refTarget.evaluate(anyString())).thenReturn("阅读全文");
+            when(page.mouse()).thenReturn(mouse);
+            when(page.keyboard()).thenReturn(keyboard);
+            when(body.innerText()).thenReturn("Fixture co-browse body text");
+            when(page.evaluate(anyString(), any())).thenReturn(List.of());
+            when(page.screenshot(any())).thenReturn(new byte[]{1, 2, 3});
+            when(page.navigate(anyString(), any())).thenAnswer(call -> {
+                url.set(call.getArgument(0));
+                return null;
+            });
+            pages.add(page);
+            contexts.add(context);
+            return context;
+        });
+        ReflectionTestUtils.setField(service, "browser", browser);
+    }
+
+    @AfterEach void tearDown() { service.close(); }
+
+    @Test void userOpenedSharedTabIsVisibleToAgentAndToggleRevokesAccess() {
+        List<WebDtos.BrowserEvent> events = new CopyOnWriteArrayList<>();
+        Runnable unsub = service.subscribe("human:dev", events::add);
+        try {
+            var opened = service.openForUser("human:dev",
+                    new WebDtos.OpenBrowserRequest(null, "https://fixture.test/docs", null, true));
+            assertEquals("user", opened.ownerKind());
+            assertTrue(opened.shared());
+            assertNotNull(opened.screenshot());
+
+            // Agent can see user-opened shared tab with openedBy="user" and operate it live.
+            var tabs = service.tabs("agent:builtin:chat-1", "chat-1");
+            assertEquals(1, tabs.size());
+            assertEquals(opened.browserId(), tabs.getFirst().browserId());
+            assertEquals("user", tabs.getFirst().openedBy());
+
+            var agentClick = service.command("agent:builtin:chat-1", "chat-1",
+                    new WebDtos.Command(opened.browserId(), "click", null, "r1234abcd-0", null, 0, null, null), false);
+            assertEquals(opened.browserId(), agentClick.browserId());
+            // Agent did not request screenshot in tool return, so tool return omits screenshot while SSE receives it.
+            assertNull(agentClick.screenshot());
+
+            var clickEvent = events.stream().filter(e -> "click".equals(e.action())).findFirst().orElseThrow();
+            assertEquals("agent", clickEvent.actor());
+            assertEquals("builtin", clickEvent.agentId());
+            assertEquals(240.0, clickEvent.x());
+            assertEquals(140.0, clickEvent.y());
+            assertTrue(clickEvent.detail().contains("阅读全文"));
+            assertNotNull(clickEvent.screenshot());
+
+            // Turning sharing off immediately hides the tab from the Agent.
+            var unshared = service.updateSharing("human:dev", opened.browserId(), false, null);
+            assertFalse(unshared.shared());
+            assertTrue(service.tabs("agent:builtin:chat-1", "chat-1").isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> service.command("agent:builtin:chat-1", "chat-1",
+                    new WebDtos.Command(opened.browserId(), "read", null, null, null, 0, null, null), false));
+
+            // Turning sharing back on restores Agent access.
+            service.updateSharing("human:dev", opened.browserId(), true, null);
+            assertEquals(1, service.tabs("agent:builtin:chat-1", "chat-1").size());
+        } finally {
+            unsub.run();
+        }
+    }
+
+    @Test void userCanObserveAndControlAgentTabAndNoScreenshotWithoutSubscribers() {
+        // Without subscribers, Agent actions never capture screenshots.
+        var agentTab = service.command("agent:researcher:chat-9", "chat-9",
+                new WebDtos.Command(null, "open", "https://fixture.test/paper", null, null, 0, null, null), false);
+        verify(pages.getFirst(), never()).screenshot(any());
+
+        List<WebDtos.BrowserEvent> devEvents = new CopyOnWriteArrayList<>();
+        List<WebDtos.BrowserEvent> otherEvents = new CopyOnWriteArrayList<>();
+        Runnable unsubDev = service.subscribe("human:dev", devEvents::add);
+        Runnable unsubOther = service.subscribe("human:other", otherEvents::add);
+        try {
+            // Human sees Agent-opened tab in liveViews.
+            var live = service.liveViews("human:dev");
+            assertEquals(1, live.size());
+            assertEquals("agent", live.getFirst().ownerKind());
+            assertEquals("researcher", live.getFirst().agentId());
+
+            // Human can interact directly with the Agent's tab (click, scroll, reload, forward, close).
+            var clicked = service.interactAsUser("human:dev", agentTab.browserId(),
+                    new WebDtos.Command(agentTab.browserId(), "click", null, null, null, 0, 320, 220));
+            assertEquals("user", clicked.lastActor());
+            assertEquals(320.0, clicked.lastX());
+            assertEquals(220.0, clicked.lastY());
+
+            service.interactAsUser("human:dev", agentTab.browserId(),
+                    new WebDtos.Command(agentTab.browserId(), "reload", null, null, null, 0, null, null));
+            service.interactAsUser("human:dev", agentTab.browserId(),
+                    new WebDtos.Command(agentTab.browserId(), "forward", null, null, null, 0, null, null));
+            verify(pages.getFirst()).reload(any());
+            verify(pages.getFirst()).goForward(any());
+
+            // Private user tab events stay isolated from another human subscriber.
+            var privateTab = service.openForUser("human:dev",
+                    new WebDtos.OpenBrowserRequest(null, "https://fixture.test/private", null, false));
+            assertTrue(devEvents.stream().anyMatch(e -> privateTab.browserId().equals(e.browserId())));
+            assertFalse(otherEvents.stream().anyMatch(e -> privateTab.browserId().equals(e.browserId())));
+            assertThrows(IllegalArgumentException.class, () -> service.interactAsUser("human:other", privateTab.browserId(),
+                    new WebDtos.Command(privateTab.browserId(), "read", null, null, null, 0, null, null)));
+
+            // Closing Agent tab via user interact returns null and emits closed event.
+            assertNull(service.interactAsUser("human:dev", agentTab.browserId(),
+                    new WebDtos.Command(agentTab.browserId(), "close", null, null, null, 0, null, null)));
+            assertTrue(devEvents.stream().anyMatch(e -> "closed".equals(e.kind()) && agentTab.browserId().equals(e.browserId())));
+        } finally {
+            unsubDev.run();
+            unsubOther.run();
+        }
+    }
+
+    @Test void controllerExposesLiveOpenInteractSharingAndSseStreamEndpoints() throws Exception {
+        var mockBrowser = mock(WebBrowserService.class);
+        var controller = new WebSnapshotController(mockBrowser, mock(WebSnapshotService.class),
+                mock(WebSnapshotStore.class), new ObjectMapper());
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+
+        var sampleView = new WebDtos.LiveBrowserView("tab-1", "chat-1", "user", null, true,
+                "https://fixture.test/", "Title", List.of(), false, "AQID",
+                "open", "打开 https://fixture.test/", "user", null, null, 1000L);
+        when(mockBrowser.liveViews("human:local-dev")).thenReturn(List.of(sampleView));
+        when(mockBrowser.openForUser(eq("human:local-dev"), any())).thenReturn(sampleView);
+        when(mockBrowser.interactAsUser(eq("human:local-dev"), eq("tab-1"), any())).thenReturn(null);
+        when(mockBrowser.updateSharing("human:local-dev", "tab-1", false, "chat-1")).thenReturn(
+                new WebDtos.LiveBrowserView("tab-1", "chat-1", "user", null, false,
+                        "https://fixture.test/", "Title", List.of(), false, "AQID",
+                        "sharing", "已切换为仅自己可见", "user", null, null, 2000L));
+        when(mockBrowser.subscribe(eq("human:local-dev"), any())).thenReturn(() -> {});
+
+        mvc.perform(get("/api/web/browser/live").requestAttr(SsoInterceptor.ATTR, SsoUser.dev()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].browserId").value("tab-1"))
+                .andExpect(jsonPath("$[0].shared").value(true));
+
+        mvc.perform(post("/api/web/browser/open").requestAttr(SsoInterceptor.ATTR, SsoUser.dev())
+                        .contentType("application/json")
+                        .content("{\"url\":\"https://fixture.test/\",\"shared\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.browserId").value("tab-1"));
+
+        mvc.perform(post("/api/web/browser/tab-1/interact").requestAttr(SsoInterceptor.ATTR, SsoUser.dev())
+                        .contentType("application/json")
+                        .content("{\"action\":\"close\"}"))
+                .andExpect(status().isOk())
+                .andExpect(content().string("null"));
+
+        mvc.perform(patch("/api/web/browser/tab-1/sharing").requestAttr(SsoInterceptor.ATTR, SsoUser.dev())
+                        .contentType("application/json")
+                        .content("{\"shared\":false,\"chatSessionId\":\"chat-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.shared").value(false));
+
+        mvc.perform(get("/api/web/browser/stream").requestAttr(SsoInterceptor.ATTR, SsoUser.dev()))
+                .andExpect(request().asyncStarted());
+    }
+}

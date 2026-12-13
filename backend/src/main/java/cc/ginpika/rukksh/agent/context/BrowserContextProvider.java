@@ -43,6 +43,7 @@ public class BrowserContextProvider implements ContextProvider {
 
     private static final String OPERATING_RULES = """
             【当前会话已有浏览器页面】浏览器跨对话轮保留，current=true 是最近操作的页面。\
+            openedBy="user" 表示用户在内置浏览器窗口中主动打开并开启「AI 随行」共享的页面，你可以直接协助阅读、总结或操作；如需保留用户当前页而另开网页，请使用 new_tab。\
             继续任务时先用 web_browser.read（若 web_browser 未展开，先调用 load_tools(names=["web_browser"])）观察当前页面，再使用最新 ref 操作；无需重新 open。\
             切换页面时将 browserId 作为 browser_id；仅需额外页面时使用 new_tab。""";
 

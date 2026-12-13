@@ -60,11 +60,6 @@ public class ChatTurnRunner implements ChatExecution {
 
     private static final Set<String> SUBAGENT_TOOLS = Set.of(
             DelegateSubagentTool.NAME, ReadSubagentRunTool.NAME);
-    private static final Set<String> MEMORY_WRITE_TOOLS = Set.of(
-            cc.ginpika.rukksh.ai.core.tool.memory.NoteWorkingTool.NAME,
-            cc.ginpika.rukksh.ai.core.tool.memory.UpdateMemoryTool.NAME,
-            cc.ginpika.rukksh.ai.core.tool.memory.ForgetMemoryTool.NAME,
-            cc.ginpika.rukksh.ai.core.tool.memory.PublishKnowledgeTool.NAME);
 
     private final AgentRuntime runtime;
     private final ToolExecutionRecorder toolExecs;
@@ -86,7 +81,7 @@ public class ChatTurnRunner implements ChatExecution {
     private ChatContextManifests contextManifests;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ChatCompactionService compaction;
-    private final Set<String> inflight = ConcurrentHashMap.newKeySet();
+    private final ChatLiveStore live;
     private final ConcurrentHashMap<String, ChatSteering> activeSteering = new ConcurrentHashMap<>();
 
     /* 下面这些 public 方法与几个常量同为一组「可替换点」（见 {@link ChatExecution}）：首页对话用
@@ -122,7 +117,8 @@ public class ChatTurnRunner implements ChatExecution {
             SessionTodoService todo,
             ChatContextService chatContext,
             ChatToolDispatcher toolDispatcher,
-            ChatTurnCompletion completion) {
+            ChatTurnCompletion completion, ChatLiveStore live) {
+        this.live = live;
         this.runtime = runtime;
         this.toolExecs = toolExecs;
         this.settings = settings;
@@ -147,7 +143,7 @@ public class ChatTurnRunner implements ChatExecution {
         this.contextManifests = manifests;
     }
 
-    /** 回复与受控证据依赖同事务发布（R3）；非 Spring 测试环境缺省退化为直接写入。 */
+    /** 回复与任务终态同事务发布。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setTransactionManager(org.springframework.transaction.PlatformTransactionManager manager) {
         this.transactions = manager == null ? null
@@ -259,6 +255,9 @@ public class ChatTurnRunner implements ChatExecution {
                                        String modelId, String promptId, String reasoningEffort, ChatStream sink,
                                        String actorId, List<ChatAttachments.Content> attachments) {
         HubRow row = exec.resolveOrCreate(hubId);
+        if (exec == this && ("group".equals(row.mode()) || "multi-agent".equals(row.mode()))) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, "请使用群聊专用的发送入口");
+        }
         String requestedModel=modelId;
         if(exec==this && (modelId==null || modelId.isBlank())){modelId=chatContext.modelIdFor(row.agentId(),modelId);}
         var resolvedModel = SettingsService.ResolvedModel.resolve(settings, modelId);
@@ -278,16 +277,28 @@ public class ChatTurnRunner implements ChatExecution {
         /* 在途锁（STEP 4）：同一会话同一时刻只允许一次生成。重复触发（双击发送 / 两个标签页同时发）
            在这里被后端挡住，不再单靠前端 sendingRef；被拒的这次不落库、不动历史。
            圆桌那条流自管节拍（singleFlight=false），不受此锁约束——保持旧行为零变化 */
-        boolean locked = exec.singleFlight() && inflight.add(row.id());
+        boolean locked = exec.singleFlight() && live.reserve(row.id());
         if (exec.singleFlight() && !locked) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT,
                     "该会话正在生成中，请等它答完或先点停止。");
         }
         boolean steerable = exec == this && locked && sink != null && sink.steerable();
         StopHandle stopHandle = sink == null ? null : registerStop(row.id());
+        long taskId = 0L;
         try {
+            String taskAgentId = AgentScope.get() != null ? AgentScope.get() : agentOf(row);
+            if (exec.taskTracked()) {
+                taskId = chatTasks.begin(row.id(), taskAgentId, abbreviate(input), input);
+            }
             return runChatInner(exec, row, target, resolvedModel.contextWindow(), input, modelId, requestedModel, promptId, effort,
-                    sink, stopHandle, steerable, actorId, attachments);
+                    sink, stopHandle, steerable, actorId, attachments, taskAgentId, taskId);
+        } catch (RuntimeException error) {
+            // 覆盖输入、装配、模型、工具和回复结算。条件更新不会覆盖已提交的取消或成功。
+            if (taskId > 0) {
+                try { chatTasks.failed(taskId); }
+                catch (RuntimeException cleanup) { error.addSuppressed(cleanup); }
+            }
+            throw error;
         } finally {
             if (steerable) {
                 ChatSteering steering = activeSteering.remove(row.id());
@@ -301,14 +312,15 @@ public class ChatTurnRunner implements ChatExecution {
                     return handles.isEmpty() ? null : handles;
                 });
             }
-            if (exec.singleFlight()) {
-                inflight.remove(row.id());
-            }
             /* 生成收尾（成功 / 取消 / 异常都走这里）：把该会话遗留的「进行中」收敛为「未开始」，
                于是清单不会因中断 / 超限长期卡在 in_progress（见 SessionTodoService#settle）。
                归属口径与写入侧一致：圆桌在外层设了成员作用域就用它，否则按会话绑定的 Agent */
-            if (exec.settleTodosOnFinish()) {
-                todo.settle(row.id(), AgentScope.get() != null ? AgentScope.get() : agentOf(row));
+            try {
+                if (exec.settleTodosOnFinish()) {
+                    todo.settle(row.id(), AgentScope.get() != null ? AgentScope.get() : agentOf(row));
+                }
+            } finally {
+                if (locked) live.release(row.id());
             }
         }
     }
@@ -316,24 +328,18 @@ public class ChatTurnRunner implements ChatExecution {
     private ChatDtos.ChatReply runChatInner(ChatExecution exec, HubRow row, ModelTarget target, int contextWindow,
                                             String input, String modelId, String requestedModel, String promptId,
                                             String reasoningEffort, ChatStream sink, StopHandle stopHandle,
-                                            boolean steerable, String actorId, List<ChatAttachments.Content> attachments) {
+                                            boolean steerable, String actorId, List<ChatAttachments.Content> attachments,
+                                            String taskAgentId, long taskId) {
         AtomicBoolean stopFlag = stopHandle == null ? null : stopHandle.flag();
         OpenAiChatClient.CallControl callControl = stopHandle == null ? null : stopHandle.control();
         /* 记住本次使用的模型/提示词（会话级「…」菜单配置），下次进入该会话自动回显 */
         exec.rememberConfig(row, requestedModel, promptId);
 
-        /* 这次生成落一条任务：有了身份与状态，进程重启打断时它才会被收成「已中断」而不是凭空消失。
-           不跟踪任务的流拿到 0，{@link ChatTaskRunner} 的收尾方法对非正数一律空转。
-           归属 Agent 现取：首页对话 = 内置 Agent；圆桌那次发言 = 正在发言的成员
-           （成员作用域由 RoundtableChatService#speak 在外层设好，见 AgentScope） */
-        String taskAgentId = AgentScope.get() != null ? AgentScope.get() : agentOf(row);
         boolean plannedChat = exec == this && "ai".equals(row.mode()) && taskAgentId.equals(agentOf(row))
                 && contextSources != null && contextManifests != null;
         /* R1：Turn 开始前捕获当前任务段——每个 Turn 归入开始时的任务段；任务段活动期间，
            临时角色与确认约束随装配进入，普通段与已结束任务段不默认回放。 */
         Long turnScene = plannedChat ? chatContext.activeSceneId(row.id()) : null;
-        long taskId = exec.taskTracked()
-                ? chatTasks.begin(row.id(), taskAgentId, abbreviate(input), input) : 0L;
         // The key travels with the messages when branching, where their database IDs are reassigned.
         String turnKey = steerable ? ChatMessageStore.STEER_TURN_PREFIX + UUID.randomUUID() : null;
         long userMsgId;
@@ -378,17 +384,10 @@ public class ChatTurnRunner implements ChatExecution {
                 MemoryIdentity.ofNarrative(narrative));
 
         // 统一单聊上下文引擎：保持主工作转录完整，每次模型请求按预算与 Prefix-Stable 布局拟合出站视图。
-        ContextPlan plan;
-        ObjectNode body;
-        try {
-            plan = plannedChat ? MemoryScopeCtx.run(memScope, () ->
-                    chatContext.plannedRequestBody(row, target, promptId, contextWindow, userMsgId, turnId)) : null;
-            body = plan == null ? MemoryScopeCtx.run(memScope, () ->
-                    exec.requestBody(row, target, promptId, contextWindow)) : plan.body();
-        } catch (RuntimeException error) {
-            chatTasks.failed(taskId);
-            throw error;
-        }
+        ContextPlan plan = plannedChat ? MemoryScopeCtx.run(memScope, () ->
+                chatContext.plannedRequestBody(row, target, promptId, contextWindow, userMsgId, turnId)) : null;
+        ObjectNode body = plan == null ? MemoryScopeCtx.run(memScope, () ->
+                exec.requestBody(row, target, promptId, contextWindow)) : plan.body();
         ChatContextRun contextRun = plan == null ? null : new ChatContextRun(row, actorId, taskId, turnId,
                 plan, contextSources, contextManifests);
         // This body belongs to one turn and is retained through its tool rounds.
@@ -553,8 +552,9 @@ public class ChatTurnRunner implements ChatExecution {
                         if (exec == ChatTurnRunner.this && cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool.NAME.equals(name)) {
                             return chatContext.runSceneTool(row, call, memScope);
                         }
-                        if (MEMORY_WRITE_TOOLS.contains(name) && sessions.memoryOff(row.id())) {
-                            return "当前会话已开启「本次不记入记忆」，已阻止写入长期记忆或工作集。";
+                        if (sessions.memoryOff(row.id()) && (ChatToolPolicy.requiresMemory(name)
+                                || tools.find(name).filter(ChatToolPolicy::requiresMemory).isPresent())) {
+                            return "当前会话已开启「本次不记入记忆」，已阻止记忆或跨任务操作。";
                         }
                         if (contextRun != null && ChatContextSources.TOOL_NAME.equals(name)) {
                             return contextRun.readSource(call);
@@ -566,14 +566,15 @@ public class ChatTurnRunner implements ChatExecution {
                                             () -> toolDispatcher.runTool(call, subagentBatch[0], row.id(), true, actorId)));
                         }
                         if (exec == ChatTurnRunner.this && ChatToolDispatcher.handlesWorkTool(name)) {
-                            return toolExecs.record(row.id(), taskRef, subagentBatch[0], call, () -> {
-                                if (actorId == null || !actorId.equals(UserScope.get())) {
-                                    return "项目与个人待办工具需要本轮发起人的认证身份。";
-                                }
-                                return toolDispatcher.runWorkTool(call,
-                                        basis -> (stopFlag == null || !stopFlag.get())
-                                                && (steering == null ? input.contains(basis) : steering.matchesAppliedUserInput(basis)));
-                            });
+                            return toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call,
+                                    () -> toolDispatcher.workResult(call, actorId,
+                                            basis -> (stopFlag == null || !stopFlag.get())
+                                                    && (steering == null ? input.contains(basis)
+                                                    : steering.matchesAppliedUserInput(basis))));
+                        }
+                        if (exec == ChatTurnRunner.this) {
+                            return toolExecs.recordResult(row.id(),taskRef,subagentBatch[0],call,
+                                    () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id()));
                         }
                         return toolExecs.record(row.id(), taskRef, subagentBatch[0], call,
                                 () -> exec.runTool(call, subagentBatch[0], row.id()));
@@ -600,8 +601,14 @@ public class ChatTurnRunner implements ChatExecution {
                     }
                 },
                 listener, state, steering,
-                contextRun == null ? null : (round, workingBody) -> contextRun.prepare(round, workingBody,
-                        steering == null ? Map.of() : steering.references()),
+                contextRun == null ? null : new cc.ginpika.rukksh.ai.runtime.ModelLoop.RequestPreparation() {
+                    public cc.ginpika.rukksh.ai.runtime.ModelLoop.PreparedRequest prepare(int round, ObjectNode body) {
+                        return contextRun.prepare(round, body, steering == null ? Map.of() : steering.references());
+                    }
+                    public String archiveOutput(com.fasterxml.jackson.databind.JsonNode message, String name, String text) {
+                        return contextRun.archiveOutput(message, name, text);
+                    }
+                },
                 callControl, 0);
         StopHandle previousStop = currentStop.get();
         currentStop.set(stopHandle);
@@ -614,8 +621,8 @@ public class ChatTurnRunner implements ChatExecution {
             String partial = exec.replyOnCancel(steering != null && !steering.currentOutput()
                     ? "" : partialContent.toString());
             /* 会话任务也跟着落定：停下的这轮是 cancelled（有部分正文就留成产物） */
-            chatTasks.cancelled(taskId, partial);
             if (partial.isBlank() || !exec.keepPartialReplyOnCancel()) {
+                chatTasks.cancelled(taskId, partial);
                 throw cancelled instanceof ChatCancelledException c ? c : new ChatCancelledException();
             }
             String partialReason = partialReasoning.toString();
@@ -627,16 +634,9 @@ public class ChatTurnRunner implements ChatExecution {
                 state.trace().add(new ChatDtos.TraceSegment(ChatTrace.SEG_REASONING, partialReason,
                         null, null, currentRound[0]));
             }
-            long partialReplyId = settleReply(exec, row, partial, state, turnKey, contextRun);
-            persistCalls(exec, partialReplyId, state);
-            turnStore.complete(turnId, partialReplyId);
-            exec.touchSession(row, null);
+            settleReply(exec, row, partial, state, turnKey, contextRun, memScope, turnId, taskId, true);
             return new ChatDtos.ChatReply(row.id(), userMsgId, partial, state.lastRawResponse(),
                     true, null);
-        } catch (RuntimeException e) {
-            /* 出错也要把任务收掉：留在 running 会被下次启动误判成「进程重启打断」（可重跑） */
-            chatTasks.failed(taskId);
-            throw e;
         } finally {
             if (previousStop == null) currentStop.remove();
             else currentStop.set(previousStop);
@@ -658,15 +658,10 @@ public class ChatTurnRunner implements ChatExecution {
                             + "requestChars={} raw={}",
                     row.id(), result.round(), msgs.size(),
                     body.toString().length(), state.lastRawResponse());
-            chatTasks.failed(taskId);
             throw new IllegalStateException("响应无 choices[0].message.content");
         }
 
-        long replyId = settleReply(exec, row, result.content(), state, turnKey, contextRun);
-        persistCalls(exec, replyId, state);
-        turnStore.complete(turnId, replyId);
-        exec.touchSession(row, null);
-        chatTasks.done(taskId, result.content());
+        settleReply(exec, row, result.content(), state, turnKey, contextRun, memScope, turnId, taskId, false);
         if (contextRun != null && compaction != null) {
             long realPromptTokens = observedPromptTokens(result.rawResponse());
             long observed = Math.max(realPromptTokens, contextRun.lastEstimatedTokens());
@@ -735,47 +730,28 @@ public class ChatTurnRunner implements ChatExecution {
         return text.toString();
     }
 
+    /** 回复、轮次配对、任务产物和终态一起发布。轮中退出角色后仍沿用本轮的虚构身份。 */
+    private void settleReply(ChatExecution exec, HubRow row, String content, AgentRuntime.RunState state,
+                             String turnKey, ChatContextRun contextRun, MemoryExec scope,
+                             long turnId, long taskId, boolean cancelled) {
+        Runnable settle = () -> MemoryScopeCtx.runVoid(scope, () -> {
+            long id = recordTurnReply(exec, row, content, state, turnKey, contextRun);
+            persistCalls(exec, id, state);
+            turnStore.complete(turnId, id);
+            exec.touchSession(row, null);
+            if (cancelled) chatTasks.cancelled(taskId, content);
+            else chatTasks.done(taskId, content);
+        });
+        if (transactions != null && exec == this) transactions.executeWithoutResult(tx -> settle.run());
+        else settle.run();
+    }
+
     private long recordTurnReply(ChatExecution exec, HubRow row, String content,
                                  AgentRuntime.RunState state, String turnKey, ChatContextRun contextRun) {
-        return recordTurnReply(exec, row, content, state, turnKey, contextRun, true);
-    }
-
-    /** 回复与其受控证据依赖在同一结算中发布（R3）：没有依赖可记时走原路径，行为不变。 */
-    private long settleReply(ChatExecution exec, HubRow row, String content, AgentRuntime.RunState state,
-                             String turnKey, ChatContextRun contextRun) {
-        return settleReply(exec, row, content, state, turnKey, contextRun, true);
-    }
-
-    private long settleReply(ChatExecution exec, HubRow row, String content, AgentRuntime.RunState state,
-                             String turnKey, ChatContextRun contextRun, boolean captureAssistant) {
-        if (contextRun == null) {
-            return recordTurnReply(exec, row, content, state, turnKey, null, captureAssistant);
-        }
-        if (transactions == null) {
-            // 无事务模板（非 Spring 装配）：仍记录依赖，只是不保证与正文同事务发布。
-            long id = recordTurnReply(exec, row, content, state, turnKey, contextRun, captureAssistant);
-            if (id > 0) {
-                contextRun.persistDependencies(id);
-            }
-            return id;
-        }
-        Long replyId = transactions.execute(tx -> {
-            long id = recordTurnReply(exec, row, content, state, turnKey, contextRun, captureAssistant);
-            if (id > 0) {
-                contextRun.persistDependencies(id);
-            }
-            return id;
-        });
-        return replyId == null ? -1L : replyId;
-    }
-
-    private long recordTurnReply(ChatExecution exec, HubRow row, String content,
-                                 AgentRuntime.RunState state, String turnKey, ChatContextRun contextRun,
-                                 boolean captureAssistant) {
         String trace = ChatTraceCodec.writeTrace(om, state.trace());
         String rounds = ChatTraceCodec.writeRounds(om,
                 contextRun != null ? ChatContextRun.replayableRounds(state.toolRounds()) : state.toolRounds());
-        if (!captureAssistant || (contextRun != null && contextRun.usedScopedEvidence())) {
+        if (contextRun != null && contextRun.usedScopedEvidence()) {
             return messages.insert(row.id(), "assistant", content, state.reasoning(), trace, rounds, null, turnKey);
         }
         return turnKey == null ? exec.recordReply(row, content, state.reasoning(), trace, rounds)
@@ -913,8 +889,9 @@ public class ChatTurnRunner implements ChatExecution {
             String user = UserScope.get();
             boolean hasUser = user != null && !user.isBlank();
             boolean allowSceneTool = row != null && chatContext.isSceneForkEnabled(row);
+            boolean temporary = sessionId != null && sessions.memoryOff(sessionId);
             String res = tools.loadTools(activeSchemas, cc.ginpika.rukksh.ai.core.tool.ToolSurface.CHAT,
-                    tool -> (hasUser || tool.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.WORK)
+                    tool -> (!temporary || !ChatToolPolicy.requiresMemory(tool)) && (hasUser || tool.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.WORK)
                             && (allowSceneTool || !cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool.NAME.equals(tool.name())),
                     names, query);
             // 将本次新展开的延迟工具名记为会话粘性，下一轮直接进入初始 tools 前缀，避免每轮重复 load_tools 炸缓存
@@ -956,7 +933,10 @@ public class ChatTurnRunner implements ChatExecution {
 
     private MemoryExec eventScope(HubRow row) {
         HubRow fresh = sessions.findById(row.id()).orElse(row);
-        boolean narrative = (fresh.projectId() != null && projects.isNarrative(fresh.projectId()))
+        MemoryExec active = MemoryScopeCtx.get();
+        boolean turnWasFiction = active != null && active.identityOrInferred() == MemoryIdentity.FICTION;
+        boolean narrative = turnWasFiction
+                || (fresh.projectId() != null && projects.isNarrative(fresh.projectId()))
                 || chatContext.isRoleplay(fresh.id());
         return MemoryExec.chat(agentOf(fresh), fresh.projectId(), fresh.id(), null, narrative);
     }

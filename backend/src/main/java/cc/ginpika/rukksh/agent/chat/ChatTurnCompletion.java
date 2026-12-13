@@ -57,9 +57,13 @@ public class ChatTurnCompletion {
         if (!exec.turnTracked()) {
             return;
         }
-        if (!sessions.memoryOff(row.id())) {
-            captureMemory(row, memScope, userMsgId, input, captureAssistant ? answer : null);
-            saveCheckpoint(taskId, memScope);
+        try {
+            if (!sessions.memoryOff(row.id())) {
+                captureMemory(row, memScope, userMsgId, input, captureAssistant ? answer : null);
+                saveCheckpoint(taskId, memScope);
+            }
+        } catch (RuntimeException error) {
+            log.warn("回复已提交，任务 {} 的记忆采集失败", taskId, error);
         }
         nameSession(row, input);
         String title = sessions.findById(row.id()).map(HubRow::title).orElse(row.title());

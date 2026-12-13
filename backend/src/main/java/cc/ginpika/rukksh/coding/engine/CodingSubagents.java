@@ -127,13 +127,16 @@ public class CodingSubagents {
             ArrayNode messages=messages(run,repo,child,input);ObjectNode body=json.createObjectNode();body.set("messages",messages);
             Set<String> allowed=new HashSet<>(roles.get(run.ownerId(),child.role()).tools());ArrayNode schemas=json.createArrayNode();
             tools.schemas(Mode.PLAN).forEach(schema->{if(allowed.contains(schema.path("function").path("name").asText())){schemas.add(schema);}});body.set("tools",schemas);
-            var target=settings.resolveChatModel(child.modelId());
-            int window=settings.chatContextWindow(child.modelId());CodingOutput.configure(body,props,window,settings.chatOutputTokens(child.modelId()));
+            var resolved = SettingsService.ResolvedModel.resolve(settings, child.modelId());
+            var target = resolved.target();
+            int window = resolved.contextWindow();
+            CodingOutput.configure(body, props, window, resolved.maxOutputTokens());
             CodingOutput output=new CodingOutput(props,store,run,(history,round)->executions.checkpoint(child.id(),history,round));
             CodingBudget budget=job.budget;
             store.event(run.id(),"agent.model_selected",Map.of("modelId",child.modelId()==null?"":child.modelId(),"contextWindow",window,"configVersion",child.configVersion()));
             ModelLoop.Hooks hooks=new ModelLoop.Hooks(){
                 @Override public void beforeRound(int round,ObjectNode request){check(job);context.compact(run,request,window,target);ModelLoop.ensureReasoning(messages);executions.checkpoint(child.id(),messages,round);budget.beforeRound();}
+                @Override public void beforeAttempt(int round,int retry,ObjectNode request){if(retry>0){check(job);context.compact(run,request,window,target);}}
                 @Override public OpenAiChatClient.DeltaListener deltas(int round){return (reasoning,text)->{check(job);stream.delta(round,reasoning,text);};}
                 @Override public int maxRequestRetries(){return props.getMaxModelRetries();}
                 @Override public void retrying(int round,int retry,int maximum,long delay,RuntimeException error){check(job);stream.restart(round);store.event(run.id(),"model.retry",Map.of("attempt",run.attempt(),"round",round,"retry",retry,"maximum",maximum,"delayMs",delay,"error",error.getMessage()));}

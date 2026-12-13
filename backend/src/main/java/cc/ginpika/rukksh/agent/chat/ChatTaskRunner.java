@@ -19,6 +19,7 @@ public class ChatTaskRunner {
      *
      * <p>调用方不跟踪任务时传 0：本类的收尾方法对非正数一律空转，调用点不必处处判分支。
      */
+    @org.springframework.transaction.annotation.Transactional
     public long begin(String sessionId, String agentId, String title, String input) {
         long id = tasks.insert(TaskStore.KIND_SESSION, null, title, sessionId, agentId, input);
         tasks.setStatus(id, TaskStore.ST_RUNNING);
@@ -48,7 +49,7 @@ public class ChatTaskRunner {
         if (taskId <= 0) {
             return;
         }
-        tasks.setStatus(taskId, TaskStore.ST_FAILED);
+        tasks.failIfRunning(taskId);
     }
 
     private void addReply(long taskId, String reply) {

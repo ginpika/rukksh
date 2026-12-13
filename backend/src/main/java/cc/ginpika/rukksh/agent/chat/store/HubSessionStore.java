@@ -26,12 +26,17 @@ public class HubSessionStore {
     public record HubRow(String id, String title, String mode, String modelId, String promptId,
                          String agentId, String projectId, boolean showCot, boolean contextTrace,
                          int maxRounds, boolean showRounds, boolean unread, Long createdAt,
-                         Long updatedAt) {
+                         Long updatedAt, boolean memoryOff) {
+        public HubRow(String id, String title, String mode, String modelId, String promptId, String agentId,
+                      String projectId, boolean showCot, boolean trace, int rounds, boolean showRounds,
+                      boolean unread, Long createdAt, Long updatedAt) {
+            this(id,title,mode,modelId,promptId,agentId,projectId,showCot,trace,rounds,showRounds,unread,createdAt,updatedAt,false);
+        }
     }
 
     private static final String COLS =
             "id, title, mode, model_id, prompt_id, agent_id, project_id, show_cot, context_trace, "
-                    + "max_rounds, show_rounds, unread, created_at, updated_at";
+                    + "max_rounds, show_rounds, unread, created_at, updated_at, memory_off";
 
     private final JdbcTemplate jdbc;
 
@@ -239,13 +244,14 @@ public class HubSessionStore {
     /** 按标题查会话（同名可能有多条，取最近更新的一条） */
     public Optional<HubRow> findByTitle(String title) {
         List<HubRow> rows = jdbc.query(
-                "SELECT " + COLS + " FROM hub_session WHERE title = ? "
+                "SELECT " + COLS + " FROM hub_session WHERE title = ? AND mode='ai' AND COALESCE(memory_off,0)=0 "
                         + "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 1",
                 HubSessionStore::map, title);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
     /** 同名复用、无则新建：返回会话 id（潜意识子代理按会话名投递时的落点） */
+    @Transactional
     public String openOrCreate(String title) {
         Optional<HubRow> existing = findByTitle(title);
         if (existing.isPresent()) {
@@ -308,6 +314,6 @@ public class HubSessionStore {
                 rs.getInt("show_rounds") != 0,
                 rs.getInt("unread") != 0,
                 (Long) rs.getObject("created_at"),
-                (Long) rs.getObject("updated_at"));
+                (Long) rs.getObject("updated_at"), rs.getInt("memory_off") != 0);
     }
 }

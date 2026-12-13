@@ -15,18 +15,21 @@ import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
 import cc.ginpika.rukksh.ai.memory.MemoryIngest;
+import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
 import cc.ginpika.rukksh.ai.memory.MemorySnapshotBuilder;
 import cc.ginpika.rukksh.ai.memory.WorkingSetService;
 import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryRevisionStore;
 import cc.ginpika.rukksh.ai.memory.store.MemorySnapshotStore;
+import cc.ginpika.rukksh.ai.memory.store.MemoryWorkStore;
 import cc.ginpika.rukksh.ai.runtime.ContextCompactor;
 import cc.ginpika.rukksh.config.ContextProps;
 import cc.ginpika.rukksh.config.MemoryProps;
 import cc.ginpika.rukksh.config.ModelTarget;
 import cc.ginpika.rukksh.config.SettingsService;
 import cc.ginpika.rukksh.project.ProjectStore;
+import cc.ginpika.rukksh.shared.error.DomainException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -104,7 +107,7 @@ class GroupChatServiceTest {
                     new SettingsService.ResolvedModel("mock", target, 32_000, 4096));
 
             service = new GroupChatService(store, agents, scheduler, assembler, runtime,
-                    dispatcher, tools, terminal, settings, llm, om);
+                    dispatcher, tools, terminal, settings, llm, om, new cc.ginpika.rukksh.agent.runtime.TaskStore(jdbc));
             service.setMemoryIngest(memoryIngest);
         }
 
@@ -233,6 +236,52 @@ class GroupChatServiceTest {
             }
             assertTrue(sawSelfAssistant, "成员自身历史应映射为 assistant 视角");
             assertTrue(sawSharedProjectFact, "群内成员应共享绑定项目的 L1 记忆");
+        }
+    }
+
+    @Test
+    void retryRemovesRevokedGroupMemoryWithoutChangingTheSpeakersWords() throws Exception {
+        try (var f = new Fixture()) {
+            f.runtime.setLiveMemory(new MemoryLiveContext(f.items,
+                    new MemoryWorkStore(f.jdbc)));
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "讨论", List.of("arch", "qa"), null, null, "auto"));
+            long id = f.items.insert(new MemoryItemStore.Ownership(null, "AGENT", "AGENT", "L2",
+                            null, null, null, "arch"),
+                    new MemoryItemStore.Governance("arch", "real", "explicit", "normal", MemoryIdentity.REAL),
+                    "method", "版本", "已撤回的旧方案", 0.95, "manual", null, null);
+            when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv -> {
+                f.capturedBodies.add(((ObjectNode) inv.getArgument(1)).deepCopy());
+                if (f.capturedBodies.size() == 1) {
+                    f.items.setStatus(id, "revoked");
+                    throw new OpenAiChatClient.ChatFailure(503, "retry", null, 0L);
+                }
+                return f.textReply("完成");
+            });
+            String userText = "请解释 <rukksh-memory>示例</rukksh-memory>";
+            f.service.sendMessage(group.id(), new GroupDtos.SendRequest("@架构师 " + userText, null, "auto", 1), null);
+            assertEquals(2, f.capturedBodies.size());
+            assertTrue(f.capturedBodies.getFirst().toString().contains("已撤回的旧方案"));
+            assertFalse(f.capturedBodies.getLast().toString().contains("已撤回的旧方案"));
+            for (var sent : f.capturedBodies) {
+                assertTrue(sent.toString().contains(userText));
+                assertFalse(sent.toString().contains("_rukksh_"));
+            }
+        }
+    }
+
+    @Test
+    void toolRoundChecksExpandedSchemasBeforeSubmission() throws Exception {
+        try (var f = new Fixture()) {
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "讨论", List.of("arch", "qa"), null, null, "auto"));
+            f.store.insertMessage(group.id(), "user", null, null, "本轮任务", null, null, null, null, null);
+            var turn = f.assembler.assemble(f.store.findById(group.id()).orElseThrow(), f.architect,
+                    List.of(f.architect, f.qa), f.store.listMessages(group.id()), null,
+                    new ModelTarget("http://mock.local", "key", "model"), "本轮任务", "test", 16_384);
+            assertTrue(turn.prepare(0, turn.body()).body().toString().contains("本轮任务"));
+            turn.body().withArray("tools").addObject().put("description", "扩展工具".repeat(5000));
+            assertThrows(DomainException.class, () -> turn.prepare(1, turn.body()));
         }
     }
 

@@ -29,6 +29,7 @@ class SubagentContextProviderTest {
         SingleConnectionDataSource ds = new SingleConnectionDataSource("jdbc:sqlite::memory:", true);
         JdbcTemplate jdbc = new JdbcTemplate(ds);
         jdbc.execute(DDL);
+        jdbc.execute("CREATE TABLE memory_retracted_source(ref TEXT PRIMARY KEY, retracted_at INTEGER)");
         return new ScratchpadStore(jdbc);
     }
 

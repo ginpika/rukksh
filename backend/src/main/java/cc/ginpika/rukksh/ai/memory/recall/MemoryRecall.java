@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.ai.memory.recall;
 
+import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.llm.EmbeddingClient;
 import cc.ginpika.rukksh.ai.memory.store.MemoryEventEmbeddingStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryEventStore;
@@ -7,7 +8,9 @@ import cc.ginpika.rukksh.ai.core.util.VectorMath;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.ZoneId;
-import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -58,12 +61,18 @@ public class MemoryRecall {
     private final MemoryEventStore events;
     private final MemoryEventEmbeddingStore vectors;
     private final EmbeddingClient embedding;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore graph;
 
     public MemoryRecall(MemoryEventStore events, MemoryEventEmbeddingStore vectors,
                         EmbeddingClient embedding) {
         this.events = events;
         this.vectors = vectors;
         this.embedding = embedding;
+    }
+
+    public void setGraph(cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore graph) {
+        this.graph = graph;
     }
 
     /**
@@ -76,49 +85,70 @@ public class MemoryRecall {
      */
     public List<Hit> recall(String query, Long sinceMs, Long untilMs, String kind, String actor,
                             int limit) {
-        return recall(cc.ginpika.rukksh.ai.core.MemoryExec.system(null), query, sinceMs, untilMs,
+        return recall(MemoryExec.system(null), query, sinceMs, untilMs,
                 kind, actor, limit);
     }
 
-    public List<Hit> recall(cc.ginpika.rukksh.ai.core.MemoryExec exec, String query, Long sinceMs,
+    public List<Hit> recall(MemoryExec exec, String query, Long sinceMs,
                            Long untilMs, String kind, String actor, int limit) {
         int cap = Math.max(1, Math.min(limit, LIMIT_MAX));
-        float[] qvec = queryVector(query);
-        var order=java.util.Comparator.comparingDouble((Hit h)->h.score()).thenComparingLong(h->h.event().createdAt()).thenComparingLong(h->h.event().id());
-        var best=new java.util.PriorityQueue<Hit>(order);
-        long after=0;
-        int scanned=0;
-        while(scanned < CANDIDATE_LIMIT) {
-        int pageSize = Math.min(256, CANDIDATE_LIMIT - scanned);
-        List<MemoryEventStore.EventRow> candidates=events.page(exec,sinceMs,untilMs,kind,actor,
-                actor==null||actor.isBlank()?BACKGROUND_ACTORS:List.of(),after,pageSize);
-        if(candidates.isEmpty()) break;
-        scanned += candidates.size();
-        Map<Long, float[]> vecs = qvec == null ? Map.of()
-                : vectors.byEventIds(embedding.model(), candidates.stream()
-                        .map(MemoryEventStore.EventRow::id).toList());
-        for (MemoryEventStore.EventRow e : candidates) {
-            float[] v = vecs.get(e.id());
-            /* 候选没向量（欠账/旧模型）＝无分，跟在全分事件之后按时间序垫底 */
-            float score = qvec == null || v == null ? 0f
-                    : Math.max(0f, VectorMath.cosine(qvec, v));
-            if(qvec==null && query!=null && !query.isBlank() && (java.util.Objects.toString(e.title(),"")+" "+java.util.Objects.toString(e.payload(),"")).toLowerCase(java.util.Locale.ROOT).contains(query.toLowerCase(java.util.Locale.ROOT))) score=0.7f;
-            best.add(new Hit(e,score));if(best.size()>cap) best.poll();
-            after=e.id();
+        List<String> excluded = actor == null || actor.isBlank() ? BACKGROUND_ACTORS : List.of();
+        var legacy = events.window(exec, sinceMs, untilMs, kind, actor, excluded, CANDIDATE_LIMIT);
+        var unified = graph == null ? List.<MemoryEventStore.EventRow>of()
+                : graph.windowEpisodes(exec, sinceMs, untilMs, kind, actor, excluded, CANDIDATE_LIMIT);
+        // 按 eventKey 去重合并新图事件（graph_episode）与旧表（memory_event），优先保留旧表向量关联行
+        java.util.LinkedHashMap<String, MemoryEventStore.EventRow> merged = new java.util.LinkedHashMap<>();
+        for (var row : legacy) {
+            merged.putIfAbsent(row.eventKey(), row);
         }
+        for (var row : unified) {
+            merged.putIfAbsent(row.eventKey(), row);
         }
-        List<Hit> hits=new ArrayList<>(best);hits.sort(order.reversed());return hits;
+        List<MemoryEventStore.EventRow> candidates = merged.values().stream()
+                .sorted(Comparator.comparingLong(MemoryEventStore.EventRow::createdAt).reversed()
+                        .thenComparing(Comparator.comparingLong(MemoryEventStore.EventRow::id).reversed()))
+                .limit(CANDIDATE_LIMIT)
+                .toList();
+        if (candidates.isEmpty()) return List.of();
+        float[] vector = queryVector(embedding, query);
+        List<Long> positiveIds = candidates.stream().map(MemoryEventStore.EventRow::id).filter(id -> id > 0).toList();
+        Map<Long, float[]> stored = (vector == null || positiveIds.isEmpty()) ? Map.of()
+                : vectors.byEventIds(embedding.model(), positiveIds);
+        String term = Objects.toString(query, "").toLowerCase(Locale.ROOT);
+        var queryTokens = term.isBlank() ? List.<String>of()
+                : cc.ginpika.rukksh.ai.core.util.QueryTerms.ftsTrigramTerms(term, 8);
+        // SQL 已按时间和 id 倒序。稳定排序仅改变不同相关度之间的顺序。
+        return candidates.stream().map(event -> {
+            float[] v = stored.get(event.id());
+            float score = v == null ? 0f : Math.max(0f, VectorMath.cosine(vector, v));
+            if (score == 0f && !term.isBlank()) {
+                String text = (Objects.toString(event.title(), "") + " " + Objects.toString(event.payload(), ""))
+                        .toLowerCase(Locale.ROOT);
+                if (text.contains(term)) {
+                    score = 0.7f;
+                } else if (!queryTokens.isEmpty()) {
+                    long hits = queryTokens.stream().filter(text::contains).count();
+                    if (hits > 0) {
+                        score = Math.min(0.65f, 0.25f + 0.12f * hits);
+                    }
+                }
+            }
+            return new Hit(event, score);
+        }).sorted(Comparator.comparingDouble(Hit::score).reversed()).limit(cap).toList();
     }
 
-    /** 查询向量：未配置/空 query/调用失败一律 null（= 无向量轴，退化为时间序），不抛错 */
-    private float[] queryVector(String query) {
-        if (query == null || query.isBlank() || !embedding.configured()) {
-            return null;
-        }
+    /** 查询向量：未配置/空 query/调用失败/超时一律 null（= 无向量轴，退化为本地召回），不抛错 */
+    static float[] queryVector(EmbeddingClient embedding, String query) {
+        return queryVector(embedding, query, 1_800L);
+    }
+
+    static float[] queryVector(EmbeddingClient embedding, String query, long timeoutMs) {
+        if (embedding == null || query == null || query.isBlank()) return null;
         try {
-            return embedding.embed(query).orElse(null);
+            if (!embedding.configured()) return null;
+            return EmbeddingClient.withCallTimeout(timeoutMs, () -> embedding.embed(query).orElse(null));
         } catch (RuntimeException e) {
-            log.warn("记忆查询向量化失败（退化为时间序）：{}", e.getMessage());
+            log.warn("记忆查询向量化失败（使用本地召回）：{}", e.getMessage());
             return null;
         }
     }

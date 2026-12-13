@@ -23,6 +23,7 @@ class ToolExecutionStoreTest {
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               session_id TEXT,
               task_id TEXT,
+              agent_id TEXT,
               tool TEXT NOT NULL,
               args TEXT,
               idem_key TEXT,

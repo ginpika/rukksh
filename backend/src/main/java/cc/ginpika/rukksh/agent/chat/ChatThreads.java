@@ -34,6 +34,7 @@ public class ChatThreads {
      * send_message 的执行：往首页 chat 的会话投一条 assistant 消息并打未读点（首页「最近会话」提示）。
      * 会话不存在返回 empty；存在时返回会话标题（无标题用 id），供工具回执称呼。
      */
+    @org.springframework.transaction.annotation.Transactional
     public Optional<String> appendAssistantMessage(String threadId, String content) {
         return appendAssistantMessage(threadId, content, null);
     }
@@ -41,7 +42,7 @@ public class ChatThreads {
     /** 带消息种类的后台投递，便于会话将回报与普通回答分开。 */
     public Optional<String> appendAssistantMessage(String threadId, String content, String kind) {
         HubRow session = sessions.findById(threadId).orElse(null);
-        if (session == null) {
+        if (session == null || !"ai".equals(session.mode()) || session.memoryOff()) {
             return Optional.empty();
         }
         long id = messages.insert(threadId, "assistant", content, null, null, null, kind, null);

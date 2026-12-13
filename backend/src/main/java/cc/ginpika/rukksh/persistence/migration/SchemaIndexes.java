@@ -47,7 +47,12 @@ public class SchemaIndexes {
             "CREATE INDEX IF NOT EXISTS idx_memory_snapshot_built_at "
                     + "ON memory_snapshot(built_at)",
             "CREATE INDEX IF NOT EXISTS idx_chat_message_session_id "
-                    + "ON chat_message(session_id, id)");
+                    + "ON chat_message(session_id, id)",
+            /* Round 7 Memory v8：统一 graph_episode 按状态与观察时间倒序索引 */
+            "CREATE INDEX IF NOT EXISTS idx_graph_episode_scope_time "
+                    + "ON graph_episode(status, observed_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_graph_episode_session_time "
+                    + "ON graph_episode(session_id, status, observed_at DESC)");
 
     private final JdbcTemplate jdbc;
 

@@ -6,12 +6,15 @@ import cc.ginpika.rukksh.ai.core.MemoryScopeCtx;
 import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryWorkStore;
+import cc.ginpika.rukksh.config.MemoryProps;
+import cc.ginpika.rukksh.project.ProjectProgressStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -29,20 +32,21 @@ public class MemoryLiveContext {
     public static final String SLOT = "_rukksh_memory_slot";
     public static final String DIRECTIVES = "memory_directives";
     public static final String EVIDENCE = "memory";
+    public static final String GROUP = "group_memory";
     private static final String EMBEDDED = "embedded";
     private static final ThreadLocal<MemorySnapshot> CURRENT = new ThreadLocal<>();
     private final MemoryItemStore items;
     private final MemoryWorkStore work;
-    private cc.ginpika.rukksh.project.ProjectProgressStore progress;
+    private ProjectProgressStore progress;
     @org.springframework.beans.factory.annotation.Autowired
-    public void setProgress(cc.ginpika.rukksh.project.ProjectProgressStore progress) { this.progress=progress; }
-    private cc.ginpika.rukksh.config.MemoryProps props = new cc.ginpika.rukksh.config.MemoryProps();
+    public void setProgress(ProjectProgressStore progress) { this.progress = progress; }
+    private MemoryProps props = new MemoryProps();
 
     public MemoryLiveContext(MemoryItemStore items, MemoryWorkStore work) {
         this.items = items; this.work = work;
     }
     @org.springframework.beans.factory.annotation.Autowired
-    public void setProps(cc.ginpika.rukksh.config.MemoryProps props) { this.props = props; }
+    public void setProps(MemoryProps props) { this.props = props; }
     public static MemorySnapshot current() { return CURRENT.get(); }
 
     public static void attach(ObjectNode message, MemorySnapshot snapshot) {
@@ -82,7 +86,7 @@ public class MemoryLiveContext {
                 body = "【用户全局规则与指令】以下规则持续生效，回复时请优先遵守：\n" + body;
             }
         } else {
-            body = renderEvidence(snapshot, maxChars, false);
+            body = renderEvidence(snapshot, maxChars, GROUP.equals(slot));
             if (!body.isBlank()) {
                 body = START + "\n【相关记忆】按这次提问在当前作用域内召回的记忆条目（用户画像 / 项目 / 我的经验 / 本会话 / 共享）：\n"
                         + fictionWarning(snapshot.exec()) + body + "\n" + END;
@@ -106,7 +110,7 @@ public class MemoryLiveContext {
             }
         }
         for (var row : snapshot.progress()) {
-            body.append('\n').append(cc.ginpika.rukksh.project.ProjectProgressStore.render(row)).append('\n');
+            body.append('\n').append(ProjectProgressStore.render(row)).append('\n');
         }
         return body.toString().stripTrailing();
     }
@@ -122,6 +126,7 @@ public class MemoryLiveContext {
     }
 
     public void refresh(ArrayNode messages) {
+        // 保留本轮初始引用。临时预算不足或关停后，下次尝试仍须重新核验，不能复用正文。
         MemorySnapshot initial = CURRENT.get();
         MemoryExec exec = MemoryScopeCtx.get();
         if (initial == null || exec == null || messages == null) { return; }
@@ -131,33 +136,26 @@ public class MemoryLiveContext {
         for (JsonNode message : messages) {
             if (!(message instanceof ObjectNode node)) { continue; }
             String slot = node.path(SLOT).asText();
-            if (DIRECTIVES.equals(slot) || EVIDENCE.equals(slot)) {
+            if (DIRECTIVES.equals(slot) || EVIDENCE.equals(slot) || GROUP.equals(slot)) {
                 node.put("content", renderReminder(slot, refreshed, maxChars));
             } else if (EMBEDDED.equals(slot)) {
                 replaceEmbedded(node, refreshed, maxChars);
             }
         }
-        CURRENT.set(refreshed);
     }
 
     /** Reuse the initial candidate set and re-read its current authorized rows without another model lookup. */
     public MemorySnapshot revalidate(MemorySnapshot initial, MemoryExec exec) {
-        int maxChars = Math.max(120, props.getBodyMaxChars());
-        int remaining = Math.max(0, props.getBudget().getTotal());
+        var budget = new MemoryBudget(props);
+        // memory_revision 不覆盖共享撤销和工作项归档。逐次复核已选 ID，避免重试发送失效正文。
         List<MemoryItemStore.ItemRow> allowed = new ArrayList<>();
         List<MemoryWorkStore.WorkRow> liveWork = new ArrayList<>();
-        List<cc.ginpika.rukksh.project.ProjectProgressStore.Progress> liveProgress = new ArrayList<>();
+        List<ProjectProgressStore.Progress> liveProgress = new ArrayList<>();
         if (props.isEnabled()) {
-            var added = new java.util.HashSet<Long>();
+            var added = new HashSet<Long>();
             for (var old : initial.items()) {
                 var current = currentVersion(exec, old);
-                if (current != null && added.add(current.id())) {
-                    int cost = tokens(MemoryItemRecall.oneLine(current, maxChars));
-                    if (cost <= remaining) {
-                        allowed.add(current);
-                        remaining -= cost;
-                    }
-                }
+                if (current != null && added.add(current.id()) && budget.accept(current)) allowed.add(current);
             }
             for (var old : initial.work()) {
                 var current = work.findById(old.id()).filter(w -> "open".equals(w.status())
@@ -165,25 +163,14 @@ public class MemoryLiveContext {
                         && ((w.sessionId() != null && w.sessionId().equals(exec.sessionId()))
                             || (w.taskId() != null && w.taskId().equals(exec.taskId())))
                         && (w.expiresAt() == null || w.expiresAt() > System.currentTimeMillis())).orElse(null);
-                if (current != null) {
-                    int cost = tokens(MemorySnapshotBuilder.workLine(current, maxChars));
-                    if (cost <= remaining) {
-                        liveWork.add(current);
-                        remaining -= cost;
-                    }
-                }
+                if (current != null && budget.accept(current)) liveWork.add(current);
             }
-            if (progress != null) {
-                int progressBudget = Math.max(0, props.getContinuationTokens());
+            if (progress != null && props.getContinuationTokens() > 0) {
                 for (var old : initial.progress()) {
                     if (!Objects.equals(old.projectId(), exec.projectId())
                             || !progress.allowed(exec, old.sourceSessionId())) { continue; }
-                    var current = progress.read(old.sourceSessionId());
-                    var bounded = current == null ? null : boundProgress(current, progressBudget);
-                    if (bounded != null) {
-                        liveProgress.add(bounded);
-                        progressBudget -= tokens(cc.ginpika.rukksh.project.ProjectProgressStore.render(bounded));
-                    }
+                    var bounded = budget.fit(progress.read(old.sourceSessionId()));
+                    if (bounded != null) liveProgress.add(bounded);
                 }
             }
         }
@@ -192,7 +179,7 @@ public class MemoryLiveContext {
     }
 
     private MemoryItemStore.ItemRow currentVersion(MemoryExec exec, MemoryItemStore.ItemRow original) {
-        var visited = new java.util.HashSet<Long>();
+        var visited = new HashSet<Long>();
         Long id = original.id();
         while (id != null && visited.add(id)) {
             var visible = items.visibleById(exec, id).orElse(null);
@@ -216,37 +203,28 @@ public class MemoryLiveContext {
                 && Objects.equals(first.sessionId(), second.sessionId()) && Objects.equals(first.taskId(), second.taskId());
     }
 
-    private static int tokens(String text) {
-        return (int) cc.ginpika.rukksh.stats.TokenUsageService.estimateTokens(text);
-    }
-
-    /** Older assembled contexts embed the memory within a larger reminder. */
+    /** Older assembled contexts embed the memory within a larger reminder; preserve existing surface header & collapse when empty. */
     private static void replaceEmbedded(ObjectNode message, MemorySnapshot snapshot, int maxChars) {
         String content = message.path("content").asText("");
         int start = content.indexOf(START);
         int end = content.lastIndexOf(END);
         if (start >= 0 && end >= start) {
             String body = renderEvidence(snapshot, maxChars, true);
-            String updated = START + "\n" + fictionWarning(snapshot.exec()) + body + "\n" + END;
-            message.put("content", content.substring(0, start) + updated + content.substring(end + END.length()));
+            String before = content.substring(0, start);
+            String after = content.substring(end + END.length());
+            if (body.isBlank()) {
+                // 保留紧凑空标记 <rukksh-memory></rukksh-memory>，确保同轮重试预算恢复时仍可重新回填
+                message.put("content", before + START + END + after);
+                return;
+            }
+            String existingInner = content.substring(start + START.length(), end).stripLeading();
+            String headerLine = "";
+            int nl = existingInner.indexOf('\n');
+            if (existingInner.startsWith("【") && nl > 0) {
+                headerLine = existingInner.substring(0, nl + 1);
+            }
+            String updated = START + "\n" + headerLine + fictionWarning(snapshot.exec()) + body + "\n" + END;
+            message.put("content", before + updated + after);
         }
-    }
-
-    private static cc.ginpika.rukksh.project.ProjectProgressStore.Progress boundProgress(
-            cc.ginpika.rukksh.project.ProjectProgressStore.Progress p, int remaining) {
-        if (remaining <= 0) return null;
-        String body = p.body() == null ? "" : p.body();
-        var kept = p;
-        while (cc.ginpika.rukksh.stats.TokenUsageService.estimateTokens(
-                cc.ginpika.rukksh.project.ProjectProgressStore.render(kept)) > remaining && body.length() > 160) {
-            int length = Math.max(100, body.length() * 3 / 4);
-            body = body.substring(0, Math.min(100, length / 3))
-                    + "\n[…续接摘录省略…]\n"
-                    + body.substring(body.length() - (length - Math.min(100, length / 3)));
-            kept = new cc.ginpika.rukksh.project.ProjectProgressStore.Progress(
-                    p.sourceSessionId(), p.title(), p.projectId(), p.agentId(), p.messageIds(), body, p.observedAt());
-        }
-        return cc.ginpika.rukksh.stats.TokenUsageService.estimateTokens(
-                cc.ginpika.rukksh.project.ProjectProgressStore.render(kept)) <= remaining ? kept : null;
     }
 }

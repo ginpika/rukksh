@@ -243,7 +243,10 @@ public class AgentRuntime {
             @Override public int maxRounds() { return resolvedMaxRounds; }
             @Override public int maxRequestRetries() { return resolvedRetries; }
             @Override public int maxOutputContinuations() { return DEFAULT_MAX_OUTPUT_CONTINUATIONS; }
-            @Override public int maxToolOutputChars() { return spec.preparation() == null ? 32_000 : 128_000; }
+            @Override public String archiveOutput(com.fasterxml.jackson.databind.JsonNode message, String name, String text) {
+                return spec.preparation() == null ? null : spec.preparation().archiveOutput(message, name, text);
+            }
+            @Override public int maxToolOutputChars() { return spec.preparation() == null ? 32_000 : spec.preparation().maxToolOutputChars(); }
             @Override public void retrying(int round, int retry, int maximum, long delayMillis, RuntimeException error) {
                 if (spec.listener() != null) {
                     spec.listener().retrying(round, retry, maximum, delayMillis, error);

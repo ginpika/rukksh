@@ -6,9 +6,11 @@ import cc.ginpika.rukksh.ai.core.tool.memory.ForgetMemoryTool;
 import cc.ginpika.rukksh.ai.core.tool.memory.NoteWorkingTool;
 import cc.ginpika.rukksh.ai.core.tool.memory.PublishKnowledgeTool;
 import cc.ginpika.rukksh.ai.core.tool.memory.RecallMemoryTool;
+import cc.ginpika.rukksh.ai.core.tool.memory.ReflectLearnTool;
 import cc.ginpika.rukksh.ai.core.tool.memory.UpdateMemoryTool;
 import cc.ginpika.rukksh.ai.core.util.ToolTextPage;
 import cc.ginpika.rukksh.ai.llm.EmbeddingClient;
+import cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore;
 import cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore;
 import cc.ginpika.rukksh.ai.memory.recall.MemoryItemRecall;
 import cc.ginpika.rukksh.ai.memory.recall.MemoryRecall;
@@ -28,6 +30,8 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class MemoryToolExecutor {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cc.ginpika.rukksh.ai.core.MemoryAccess access;
 
     private static final String MANAGE_HANDOFF_TOOL = "manage_handoff";
 
@@ -38,7 +42,8 @@ public class MemoryToolExecutor {
             NoteWorkingTool.NAME,
             UpdateMemoryTool.NAME,
             ForgetMemoryTool.NAME,
-            BackfillMemoryVectorsTool.NAME);
+            BackfillMemoryVectorsTool.NAME,
+            ReflectLearnTool.NAME);
 
     private final MemoryRecall memoryRecall;
     private final MemoryItemRecall memoryItems;
@@ -50,6 +55,12 @@ public class MemoryToolExecutor {
     private final EmbeddingClient embedding;
     private final MemoryProps memoryProps;
     private final ObjectMapper om;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CognitiveEvolutionStore evolution;
+
+    public void setEvolution(CognitiveEvolutionStore evolution) {
+        this.evolution = evolution;
+    }
 
     public MemoryToolExecutor(MemoryRecall memoryRecall,
                               MemoryItemRecall memoryItems,
@@ -78,6 +89,10 @@ public class MemoryToolExecutor {
     }
 
     public String run(String name, JsonNode args) {
+        if ((memoryProps != null && !memoryProps.isEnabled())
+                || (access != null && !access.allowed(ScopeGuard.resolve(null)))) {
+            return "当前会话未启用记忆，已拒绝本次操作。";
+        }
         return switch (name) {
             case RecallMemoryTool.NAME -> recallMemoryTool(args);
             case PublishKnowledgeTool.NAME -> publishKnowledgeTool(args);
@@ -86,6 +101,7 @@ public class MemoryToolExecutor {
             case UpdateMemoryTool.NAME -> updateMemoryTool(args);
             case ForgetMemoryTool.NAME -> forgetMemoryTool(args);
             case BackfillMemoryVectorsTool.NAME -> backfillMemoryVectorsTool(args);
+            case ReflectLearnTool.NAME -> reflectLearnTool(args);
             default -> "未知记忆工具: " + name;
         };
     }
@@ -248,6 +264,93 @@ public class MemoryToolExecutor {
                 clamp(args.path("limit").asInt(8), 1, 30));
         String text = MemoryRecall.hitsText(hits);
         return text.isEmpty() ? "（记忆事件流中没有匹配的记录）" : text;
+    }
+
+    private String reflectLearnTool(JsonNode args) {
+        if (memoryProps != null && !memoryProps.isEnabled()) {
+            return "记忆与自我演化总开关已关闭，跳过反思操作。";
+        }
+        if (evolution == null) {
+            return "自我演化存储未就绪。";
+        }
+        String action = args.path("action").asText("").trim().toLowerCase(java.util.Locale.ROOT);
+        MemoryExec exec = "list_lessons".equals(action) || "list_signals".equals(action)
+                ? ScopeGuard.resolveRead(null)
+                : ScopeGuard.resolve(null);
+        if (exec == null) {
+            return "当前执行缺少有效记忆作用域，无法执行反思。";
+        }
+        if (!evolution.allowed(exec)) return "当前身份或自主策略不允许读取或修改经验。";
+        String agentId = exec.agentOrBuiltin();
+        int limit = clamp(args.path("limit").asInt(10), 1, 30);
+        return switch (action) {
+            case "record_lesson" -> {
+                if (exec.narrative() || exec.identityOrInferred() == cc.ginpika.rukksh.ai.core.MemoryIdentity.FICTION) {
+                    yield "创作/角色扮演上下文中禁止写入现实自我演化经验。";
+                }
+                String kind = args.path("kind").asText(CognitiveEvolutionStore.KIND_PLAYBOOK);
+                String trigger = args.path("trigger_hint").asText("");
+                String principle = args.path("principle").asText("");
+                String verification = args.path("verification_hint").asText("");
+                if (principle.isBlank()) {
+                    yield "缺少 principle：请用一句可执行、可证伪的话总结经验。";
+                }
+                String refs = CognitiveEvolutionStore.evidence(evolution.source(exec));
+                Long id = evolution.recordLesson(exec, kind, trigger, principle, verification, refs);
+                yield id == null
+                        ? "记录经验失败（可能处于虚构上下文或正文为空）。"
+                        : "已沉淀自我演化经验 lesson=" + id + "（状态：hypothesis 待验证；须由用户确认后生效）。";
+            }
+            case "feedback" -> {
+                if (!args.path("lesson_id").canConvertToLong()) {
+                    yield "feedback 需要提供整数 lesson_id。";
+                }
+                long lessonId = args.path("lesson_id").asLong();
+                String outcome = args.path("outcome").asText("").trim().toLowerCase(java.util.Locale.ROOT);
+                if (!"helped".equals(outcome) && !"harmed".equals(outcome)) {
+                    yield "outcome 必须为 helped 或 harmed。";
+                }
+                var updated = evolution.recordFeedback(exec, lessonId, "helped".equals(outcome));
+                yield updated.map(row -> "已更新 lesson=" + row.id()
+                                + "：status=" + row.status()
+                                + " helped=" + row.helpedCount()
+                                + " harmed=" + row.harmedCount())
+                        .orElse("经验不可用或本次任务已反馈 lesson=" + lessonId);
+            }
+            case "list_lessons" -> {
+                var list = evolution.approved(agentId, exec.projectId(), limit);
+                if (list.isEmpty()) {
+                    yield "（当前尚未沉淀自我演化经验）";
+                }
+                StringBuilder sb = new StringBuilder();
+                for (var l : list) {
+                    sb.append("- [lesson=").append(l.id())
+                            .append(" · ").append(l.status())
+                            .append(" · ").append(l.kind())
+                            .append(" · +").append(l.helpedCount()).append("/-").append(l.harmedCount())
+                            .append("] trigger=").append(l.triggerHint())
+                            .append(" => ").append(l.principle()).append('\n');
+                }
+                yield sb.toString().stripTrailing();
+            }
+            case "list_signals" -> {
+                var list = evolution.pending(agentId, exec.projectId(), limit);
+                if (list.isEmpty()) {
+                    yield "（近期没有未消化的认知摩擦信号）";
+                }
+                StringBuilder sb = new StringBuilder();
+                for (var s : list) {
+                    sb.append("- [signal=").append(s.id())
+                            .append(" · ").append(s.signalType());
+                    if (s.subject() != null && !s.subject().isBlank()) {
+                        sb.append(" · ").append(s.subject());
+                    }
+                    sb.append("] ").append(s.detail()).append('\n');
+                }
+                yield sb.toString().stripTrailing();
+            }
+            default -> "action 必须为 record_lesson | feedback | list_lessons | list_signals";
+        };
     }
 
     private String backfillMemoryVectorsTool(JsonNode args) {

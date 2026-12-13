@@ -64,6 +64,7 @@ public class TaskStore {
     private static final String COLUMNS = "id, parent_id, kind, status, title, session_id, agent_id, "
             + "model_id, workspace_id, budget, payload, origin, created_at, updated_at";
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private final JdbcTemplate jdbc;
 
     public TaskStore(JdbcTemplate jdbc) {
@@ -77,19 +78,28 @@ public class TaskStore {
     }
 
     /** Rewind discards delegated sources owned by the same session and rooted in its removed turns. */
-    public List<Long> idsWithDelegates(String sessionId, List<Long> taskIds) {
-        if (taskIds.isEmpty()) {
-            return List.of();
-        }
+    public List<Long> idsWithDelegates(String sessionId, List<Long> taskIds, List<String> turns) {
+        if (taskIds.isEmpty() && turns.isEmpty()) return List.of();
+        // 群聊发言没有父任务。实名消息和匿名委派都保留由服务端填入的 turn_key。
         return jdbc.queryForList("""
                 WITH RECURSIVE discarded(id) AS (
                     SELECT value FROM json_each(?)
+                    UNION
+                    SELECT id FROM task WHERE session_id=? AND origin IN (?,?)
+                      AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.turn_key') END
+                          IN (SELECT 'turn:' || value FROM json_each(?))
                     UNION
                     SELECT child.id FROM task child JOIN discarded parent ON child.parent_id = parent.id
                     WHERE child.session_id = ? AND child.kind = ?
                 )
                 SELECT id FROM discarded ORDER BY id
-                """, Long.class, taskIds.toString(), sessionId, KIND_SUBAGENT);
+                """, Long.class, taskIds.toString(), sessionId, ExecStore.KIND_AGENT_MESSAGE, ExecStore.KIND_AGENT,
+                JSON.valueToTree(turns).toString(), sessionId, KIND_SUBAGENT);
+    }
+
+    public boolean retracted(long id) {
+        return Boolean.TRUE.equals(jdbc.query("SELECT 1 FROM memory_retracted_source WHERE ref=?",
+                rs -> { return rs.next(); }, "task:" + id));
     }
 
     /**
@@ -225,10 +235,18 @@ public class TaskStore {
                 status, System.currentTimeMillis(), id);
     }
 
+    public void failIfRunning(long id) {
+        jdbc.update("UPDATE task SET status=?, updated_at=? WHERE id=? AND status=?",
+                ST_FAILED, System.currentTimeMillis(), id, ST_RUNNING);
+    }
+
     /** 写任务记忆检查点（memory-v5 §9）：暂停 / 中断前把工作状态快照（JSON）落到 task.memory_checkpoint */
     public int setCheckpoint(long id, String checkpointJson) {
-        return jdbc.update("UPDATE task SET memory_checkpoint = ?, updated_at = ? WHERE id = ?",
-                checkpointJson, System.currentTimeMillis(), id);
+        return jdbc.update("""
+                UPDATE task SET memory_checkpoint=?, updated_at=? WHERE id=?
+                  AND (? IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM memory_retracted_source WHERE ref='task:' || task.id))
+                """, checkpointJson, System.currentTimeMillis(), id, checkpointJson);
     }
 
     /** 读任务记忆检查点（无则 null） */

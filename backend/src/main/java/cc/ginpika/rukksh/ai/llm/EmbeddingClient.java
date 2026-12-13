@@ -31,6 +31,31 @@ public class EmbeddingClient {
 
     private static final Logger log = LoggerFactory.getLogger(EmbeddingClient.class);
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
+    private static final long QUERY_CACHE_TTL_MS = 60_000L;
+    private static final int QUERY_CACHE_MAX = 64;
+    private static final ThreadLocal<Long> CALL_TIMEOUT_MS = new ThreadLocal<>();
+
+    private record CachedVector(float[] vec, long expiresAt) {}
+    private final java.util.Map<String, CachedVector> queryCache = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<>(QUERY_CACHE_MAX, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, CachedVector> eldest) {
+                    return size() > QUERY_CACHE_MAX;
+                }
+            });
+
+    /** 在交互式召回读路径上设置单次截止时间（零重试 + 60s 查询向量缓存），防止上游抖动阻塞 TTFT。 */
+    public static <T> T withCallTimeout(long timeoutMs, java.util.function.Supplier<T> action) {
+        Long prev = CALL_TIMEOUT_MS.get();
+        if (timeoutMs > 0) {
+            CALL_TIMEOUT_MS.set(timeoutMs);
+        }
+        try {
+            return action.get();
+        } finally {
+            if (prev == null) CALL_TIMEOUT_MS.remove();
+            else CALL_TIMEOUT_MS.set(prev);
+        }
+    }
 
     private final LlmProps props;
     private final SettingsService settings;
@@ -142,6 +167,16 @@ public class EmbeddingClient {
             log.debug("embedding 未配置，跳过向量化");
             return Optional.empty();
         }
+        Long callTimeout = CALL_TIMEOUT_MS.get();
+        boolean fastRecall = callTimeout != null && callTimeout > 0;
+        String cacheKey = fastRecall && text != null && text.length() <= 2000
+                ? target.baseUrl() + "|" + target.model() + "|" + text : null;
+        if (cacheKey != null) {
+            CachedVector hit = queryCache.get(cacheKey);
+            if (hit != null && hit.expiresAt() > System.currentTimeMillis()) {
+                return Optional.of(hit.vec().clone());
+            }
+        }
         boolean attempted = false, succeeded = false;
         TokenUsageService.Usage usage = null;
         try {
@@ -153,7 +188,7 @@ public class EmbeddingClient {
                     .header("Authorization", "Bearer " + target.apiKey())
                     .build();
             attempted = true;
-            try (Response response = executeWithRetry(request)) {
+            try (Response response = fastRecall ? executeFast(request, callTimeout) : executeWithRetry(request)) {
                 if (!response.isSuccessful() || response.body() == null) {
                     throw new IOException("embedding HTTP " + response.code());
                 }
@@ -170,6 +205,9 @@ public class EmbeddingClient {
                     vec[i] = (float) arr.get(i).asDouble();
                 }
                 succeeded = true;
+                if (cacheKey != null) {
+                    queryCache.put(cacheKey, new CachedVector(vec.clone(), System.currentTimeMillis() + QUERY_CACHE_TTL_MS));
+                }
                 return Optional.of(vec);
             }
         } catch (IOException e) {
@@ -181,6 +219,14 @@ public class EmbeddingClient {
                 tokenUsage.record(source, target, succeeded ? usage : usage.partial(), succeeded ? "success" : "failed");
             }
         }
+    }
+
+    private Response executeFast(Request request, long timeoutMs) throws IOException {
+        OkHttpClient bounded = client.newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build();
+        return bounded.newCall(request).execute();
     }
 
     /** 仅对瞬时 429/502/503/504 与连接异常做指数退避 + 抖动重试，遵循 Retry-After */

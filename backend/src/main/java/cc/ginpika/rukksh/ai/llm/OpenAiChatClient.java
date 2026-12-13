@@ -258,8 +258,9 @@ public class OpenAiChatClient {
         StreamMeter meter = new StreamMeter();
         boolean attempted = false;
         boolean succeeded = false;
+        ObjectNode wire = null;
         try {
-            ObjectNode wire = anthropic ? AnthropicMessagesRequest.body(body, target) : openAiBody(body, target);
+            wire = anthropic ? AnthropicMessagesRequest.body(body, target) : openAiBody(body, target);
             Request.Builder request = anthropic ? AnthropicMessagesRequest.request(target) : new Request.Builder()
                     .url(join(target.baseUrl(), "chat/completions"))
                     .header("Authorization", "Bearer " + target.apiKey());
@@ -297,7 +298,7 @@ public class OpenAiChatClient {
             }
             throw new ChatFailure(0,e.getMessage(),e);
         } finally {
-            if (attempted) recordUsage(source, target, body, meter, succeeded,
+            if (attempted) recordUsage(source, target, wire != null ? wire : body, meter, succeeded,
                     control != null && control.cancelled());
             rate.finish();
         }
@@ -349,11 +350,15 @@ public class OpenAiChatClient {
                     + estimateText(requestBody.path("tools")) : 0;
             usage = TokenUsageService.Usage.estimated(prompt,
                     TokenUsageService.estimateTokens(meter.text.toString()));
-        } else if (succeeded && !usage.estimated() && usage.promptTokens() > 0) {
-            // 在线校准 Token 估算器：用供应商实测 prompt_tokens 平滑修正该模型的估算比例
+        } else if (succeeded && !usage.estimated() && usage.promptTokens() > 0
+                && !cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.containsImage(requestBody)) {
+            // 在线校准 Token 估算器：基于真实线格式 wire payload + (协议/是否有工具)分桶平滑修正，避免图片与无工具摘要互相污染
+            boolean hasTools = requestBody.path("tools").isArray() && !requestBody.path("tools").isEmpty();
+            String bucket = (target.apiFormat() == ModelApiFormat.ANTHROPIC_MESSAGES ? "anthropic" : "openai")
+                    + (hasTools ? ":tools" : "");
             long rawEst = cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.estimateRaw(requestBody);
             cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.observe(
-                    TokenUsageService.providerOf(target.baseUrl()), target.model(), rawEst, usage.promptTokens());
+                    TokenUsageService.providerOf(target.baseUrl()), target.model(), bucket, rawEst, usage.promptTokens());
         }
         String status = succeeded ? "success" : cancelled || meter.received ? "interrupted" : "failed";
         tokenUsage.record(source, target, succeeded ? usage : usage.partial(), status);
@@ -371,7 +376,7 @@ public class OpenAiChatClient {
 
     /** 递归累加节点内所有文本的估算 token 数（messages / tools / 聚合后的 message） */
     private static long estimateText(JsonNode node) {
-        if (node != null && "image_url".equals(node.path("type").asText())) return 4096;
+        if (node != null && cc.ginpika.rukksh.ai.core.tool.ToolOutput.isImageBlock(node)) return 4096;
         if (node == null || node.isMissingNode() || node.isNull()) {
             return 0;
         }

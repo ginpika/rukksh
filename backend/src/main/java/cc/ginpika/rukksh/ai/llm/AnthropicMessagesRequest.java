@@ -43,7 +43,11 @@ public final class AnthropicMessagesRequest {
         ArrayNode messages = body.putArray("messages");
         JsonNode history = source.path("messages");
         int activeToolTurn = activeToolTurn(history);
+        int historyEnd = -1;
         for (int i = 0; i < history.size(); i++) {
+            if (i == activeToolTurn) {
+                historyEnd = messages.size();
+            }
             JsonNode message = history.get(i);
             String role = message.path("role").asText();
             switch (role) {
@@ -83,7 +87,7 @@ public final class AnthropicMessagesRequest {
             body.set("system", system);
         }
         addTools(body, source);
-        markHistoryAndLastMessageCache(messages);
+        markHistoryAndLastMessageCache(messages, historyEnd < 0 ? messages.size() : historyEnd);
         for (String field : Set.of("temperature", "top_p")) {
             if (source.path(field).isNumber()) body.set(field, source.get(field));
         }
@@ -99,14 +103,27 @@ public final class AnthropicMessagesRequest {
      *    history hits KV cache even when dynamic <context-reminder> blocks precede the current user input;
      * 2) Latest cacheable content block in the final message — caches multi-round tool calls within a turn.
      */
-    private static void markHistoryAndLastMessageCache(ArrayNode messages) {
+    private static void markHistoryAndLastMessageCache(ArrayNode messages, int historyEnd) {
         int lastIndex = messages.size() - 1;
         if (lastIndex < 0) return;
-        // Breakpoint #3: last historical assistant message before the final message
-        for (int i = lastIndex - 1; i >= 0; i--) {
+        // Breakpoint #3: anchor on the last historical assistant message before the active tool turn
+        // so multi-round tool execution does not let the cross-turn history prefix go cold.
+        int scanStart = Math.min(lastIndex - 1, Math.max(0, historyEnd - 1));
+        boolean historyMarked = false;
+        for (int i = scanStart; i >= 0; i--) {
             if ("assistant".equals(messages.get(i).path("role").asText())) {
                 if (markLastCacheableBlock(messages.get(i))) {
+                    historyMarked = true;
                     break;
+                }
+            }
+        }
+        if (!historyMarked) {
+            for (int i = lastIndex - 1; i > scanStart; i--) {
+                if ("assistant".equals(messages.get(i).path("role").asText())) {
+                    if (markLastCacheableBlock(messages.get(i))) {
+                        break;
+                    }
                 }
             }
         }
@@ -138,7 +155,8 @@ public final class AnthropicMessagesRequest {
         }
     }
 
-    private static int maxTokens(ObjectNode source, Integer configured) {
+    /** 原生请求与发送前窗口检查使用同一输出上限。 */
+    public static int maxTokens(ObjectNode source, Integer configured) {
         int requested = source.path("max_completion_tokens").asInt();
         if (requested <= 0) requested = source.path("max_tokens").asInt();
         if (configured != null && configured > 0) {

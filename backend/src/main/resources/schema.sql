@@ -1159,10 +1159,11 @@ CREATE TABLE IF NOT EXISTS tool_execution (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id  TEXT,                           -- 归属会话
   task_id     TEXT,                           -- 归属任务（同一次发言执行）
+  agent_id    TEXT,
   tool        TEXT NOT NULL,                  -- 工具名
   args        TEXT,                           -- 调用参数（原文，可能已截断）
   idem_key    TEXT,                           -- 幂等键（重试判重）
-  status      TEXT NOT NULL,                  -- running | done | failed | cancelled | uncertain
+  status      TEXT NOT NULL,                  -- running | done | failed | denied | cancelled | uncertain
   cancellable INTEGER NOT NULL DEFAULT 0,     -- 是否支持安全取消（1=是）
   result      TEXT,                           -- 结果摘要（截断）
   error       TEXT,                           -- 失败原因
@@ -1386,11 +1387,6 @@ SELECT s.project_id,'delivery-'||s.id||'-'||c.version,1,'delivery','交付 · '|
 FROM collaboration_plan c JOIN hub_session s ON s.id=c.session_id JOIN project p ON p.id=s.project_id
 LEFT JOIN collaboration_scope sc ON sc.session_id=c.session_id
 WHERE c.phase='completed' AND c.evidence IS NOT NULL;
-CREATE TABLE IF NOT EXISTS economy_report (
-    id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL,
-    created_at INTEGER NOT NULL, body TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_economy_report_owner ON economy_report(owner,kind,created_at DESC);
 
 -- Unified knowledge graph: graph_claim is the sole statement body and governance record.
 -- Legacy entities/relations are retained for migration only; runtime reads these graph tables.
@@ -1424,7 +1420,10 @@ CREATE TABLE IF NOT EXISTS graph_entity_embedding (
 CREATE TABLE IF NOT EXISTS graph_episode (
   id TEXT PRIMARY KEY, source_ref TEXT NOT NULL, content_hash TEXT NOT NULL,
   payload TEXT NOT NULL, exec_json TEXT, observed_at INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'active', UNIQUE(source_ref,content_hash)
+  status TEXT NOT NULL DEFAULT 'active',
+  kind TEXT, actor TEXT, title TEXT,
+  agent_id TEXT, project_id TEXT, session_id TEXT, task_id INTEGER, identity TEXT,
+  UNIQUE(source_ref,content_hash)
 );
 CREATE INDEX IF NOT EXISTS idx_graph_episode_source ON graph_episode(source_ref,status);
 CREATE TABLE IF NOT EXISTS graph_support (
@@ -1442,3 +1441,92 @@ CREATE TABLE IF NOT EXISTS graph_ingest_job (
 );
 CREATE INDEX IF NOT EXISTS idx_graph_ingest_due ON graph_ingest_job(state,next_at,group_key);
 CREATE VIRTUAL TABLE IF NOT EXISTS graph_claim_fts USING fts5(title,body,tokenize='trigram');
+
+-- Round 7：硅基生命自我演化底座（程序性经验与元认知摩擦信号，受虚实防火墙与回退撤回约束）
+CREATE TABLE IF NOT EXISTS agent_lesson (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  project_id TEXT,
+  kind TEXT NOT NULL,
+  trigger_hint TEXT NOT NULL,
+  principle TEXT NOT NULL,
+  verification_hint TEXT,
+  status TEXT NOT NULL DEFAULT 'hypothesis',
+  confidence REAL NOT NULL DEFAULT 0.6,
+  salience REAL NOT NULL DEFAULT 0.6,
+  helped_count INTEGER NOT NULL DEFAULT 0,
+  harmed_count INTEGER NOT NULL DEFAULT 0,
+  source_refs TEXT,
+  identity TEXT NOT NULL DEFAULT 'REAL',
+  fingerprint TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  last_applied_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_agent_lesson_scope ON agent_lesson(agent_id, status, project_id);
+CREATE INDEX IF NOT EXISTS idx_agent_lesson_fp ON agent_lesson(fingerprint);
+
+CREATE TABLE IF NOT EXISTS cognitive_signal (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  session_id TEXT,
+  project_id TEXT,
+  task_id INTEGER,
+  signal_type TEXT NOT NULL,
+  subject TEXT,
+  detail TEXT NOT NULL,
+  processed INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cognitive_signal_agent ON cognitive_signal(agent_id, processed, created_at DESC);
+
+-- Conversation lineage survives a speaker passing or failing before a reply.
+CREATE TABLE IF NOT EXISTS group_turn (
+  turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, trigger_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_group_turn_trigger ON group_turn(session_id,trigger_id);
+CREATE TABLE IF NOT EXISTS agent_autonomy (
+  agent_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'review',
+  daily_limit INTEGER NOT NULL DEFAULT 12, daily_tokens INTEGER NOT NULL DEFAULT 100000,
+  daily_cost REAL NOT NULL DEFAULT 5
+);
+CREATE TABLE IF NOT EXISTS lesson_vote (
+  lesson_id INTEGER NOT NULL REFERENCES agent_lesson(id) ON DELETE CASCADE,
+  source_ref TEXT NOT NULL, outcome TEXT NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY(lesson_id, source_ref)
+);
+CREATE TABLE IF NOT EXISTS signal_source (
+  signal_id INTEGER PRIMARY KEY REFERENCES cognitive_signal(id) ON DELETE CASCADE,
+  source_ref TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_signal_ref ON signal_source(source_ref);
+CREATE TABLE IF NOT EXISTS autonomous_beat (
+  run_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, reason TEXT NOT NULL,
+  started_at INTEGER NOT NULL, status TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0, unpriced INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_beat_day ON autonomous_beat(agent_id,started_at);
+
+CREATE TABLE IF NOT EXISTS lesson_review (
+  lesson_id INTEGER PRIMARY KEY REFERENCES agent_lesson(id) ON DELETE CASCADE,
+  reviewed_at INTEGER NOT NULL, note TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS beat_handoff (
+  handoff_id INTEGER NOT NULL, run_id TEXT NOT NULL, PRIMARY KEY(handoff_id,run_id)
+);
+CREATE TABLE IF NOT EXISTS beat_signal (
+  signal_id INTEGER NOT NULL, run_id TEXT NOT NULL, PRIMARY KEY(signal_id,run_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tool_delivery ON tool_execution(idem_key) WHERE idem_key GLOB 'call:*';
+
+CREATE TABLE IF NOT EXISTS lesson_optout (
+    agent_id TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY(agent_id,project_id)
+);
+
+-- The subset selected for an actual submission, independent of retaining raw prompts.
+CREATE TABLE IF NOT EXISTS lesson_delivery (
+  turn_id INTEGER NOT NULL REFERENCES chat_turn(id) ON DELETE CASCADE,
+  lesson_id INTEGER NOT NULL REFERENCES agent_lesson(id) ON DELETE CASCADE,
+  PRIMARY KEY(turn_id,lesson_id)
+);

@@ -74,6 +74,27 @@ class MemoryLiveContextRefreshTest {
     }
 
     @Test
+    void temporaryBudgetPressureDoesNotPermanentlyRemoveAnAuthorizedMemory() {
+        var props = new MemoryProps();
+        context.setProps(props);
+        var exec = MemoryExec.chat("builtin", null, "chat", "turn", false);
+        var selected = item(1L, "仍获授权的偏好");
+        when(items.visibleById(exec, 1L)).thenReturn(Optional.of(selected));
+        var messages = messagesWithMemoryTag(new MemorySnapshot("turn", exec, 1, List.of(selected), List.of(), 1, 0));
+        var previous = MemoryLiveContext.begin(messages);
+        try {
+            props.getBudget().setTotal(0);
+            MemoryScopeCtx.runVoid(exec, () -> context.refresh(messages));
+            assertFalse(messages.toString().contains("仍获授权的偏好"));
+            props.getBudget().setTotal(1600);
+            MemoryScopeCtx.runVoid(exec, () -> context.refresh(messages));
+            assertTrue(messages.toString().contains("仍获授权的偏好"));
+        } finally {
+            MemoryLiveContext.restore(previous);
+        }
+    }
+
+    @Test
     void refreshReloadsProjectProgressInsteadOfRenderingTheSnapshotCopy() {
         context.setProgress(progress);
         MemoryExec exec = MemoryExec.chat("builtin", null, "chat", null, "turn-2", cc.ginpika.rukksh.ai.core.MemoryIdentity.REAL);

@@ -36,6 +36,20 @@ public class RerankClient implements RerankScorer {
     private static final Logger log = LoggerFactory.getLogger(RerankClient.class);
 
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
+    private static final ThreadLocal<Long> CALL_TIMEOUT_MS = new ThreadLocal<>();
+
+    public static <T> T withCallTimeout(long timeoutMs, java.util.function.Supplier<T> action) {
+        Long prev = CALL_TIMEOUT_MS.get();
+        if (timeoutMs > 0) {
+            CALL_TIMEOUT_MS.set(timeoutMs);
+        }
+        try {
+            return action.get();
+        } finally {
+            if (prev == null) CALL_TIMEOUT_MS.remove();
+            else CALL_TIMEOUT_MS.set(prev);
+        }
+    }
 
     /** 分数字段候选名：各供应商/网关命名不一，按序取首个数值字段 */
     private static final List<String> SCORE_FIELDS =
@@ -92,7 +106,12 @@ public class RerankClient implements RerankScorer {
                     .header("Authorization", "Bearer " + target.apiKey())
                     .build();
             attempted = true;
-            try (Response response = client.newCall(request).execute()) {
+            Long callTimeout = CALL_TIMEOUT_MS.get();
+            OkHttpClient http = (callTimeout != null && callTimeout > 0)
+                    ? client.newBuilder().callTimeout(callTimeout, TimeUnit.MILLISECONDS)
+                            .readTimeout(callTimeout, TimeUnit.MILLISECONDS).build()
+                    : client;
+            try (Response response = http.newCall(request).execute()) {
                 String raw = response.body() == null ? "" : response.body().string();
                 if (!response.isSuccessful()) {
                     throw new IOException("rerank HTTP " + response.code() + " " + abbreviate(raw));

@@ -46,6 +46,28 @@ public class MemoryProps {
     /** 是否继续双写旧版 memory_event + memory_event_embedding（默认关，消除每轮冗余写放大与重复向量调用） */
     private boolean legacyEventStore = false;
 
+    /** 交互式自动召回单次向量化/精排截止时间（毫秒，超时立即降级本地词法，防 TTFT 阻塞） */
+    private long recallTimeoutMs = 1_800L;
+
+    /** 交互式自动召回精排截止时间（毫秒） */
+    private long rerankTimeoutMs = 1_500L;
+
+    public long getRecallTimeoutMs() {
+        return recallTimeoutMs;
+    }
+
+    public void setRecallTimeoutMs(long recallTimeoutMs) {
+        this.recallTimeoutMs = Math.max(0L, recallTimeoutMs);
+    }
+
+    public long getRerankTimeoutMs() {
+        return rerankTimeoutMs;
+    }
+
+    public void setRerankTimeoutMs(long rerankTimeoutMs) {
+        this.rerankTimeoutMs = Math.max(0L, rerankTimeoutMs);
+    }
+
     public double getRerankMinScore() {
         return rerankMinScore;
     }

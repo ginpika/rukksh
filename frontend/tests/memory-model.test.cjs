@@ -29,3 +29,15 @@ test('证据保留原文，旧引用和坏 JSON 不能编造证据文字', () =>
   assert.deepEqual(evidence('坏 JSON'), [{ ref: '坏 JSON', text: null }])
   assert.deepEqual(evidence(null), [])
 })
+
+test('提升候选仅接受有效私有条目或有非推断证据的项目发布条目', () => {
+  const { promotionTarget } = require(process.env.MEMORY_MODEL_BUILD)
+  assert.equal(promotionTarget(item()), 'L4')
+  assert.equal(promotionTarget(item({ status: 'revoked' })), null)
+  assert.equal(promotionTarget(item({ layer: 'L3' })), null)
+  const project = { layer: 'L4', owner: 'PROJECT', sourceRefs: '[{"ref":"task:1"}]' }
+  assert.equal(promotionTarget(item(project)), 'L1')
+  for (const change of [{ owner: 'AGENT' }, { evidenceLevel: 'inferred' }, { sourceRefs: '[]' }, { sourceRefs: null }]) {
+    assert.equal(promotionTarget(item({ ...project, ...change })), null)
+  }
+})

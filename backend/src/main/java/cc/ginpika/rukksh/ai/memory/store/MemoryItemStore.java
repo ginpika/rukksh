@@ -45,6 +45,16 @@ public class MemoryItemStore {
                           Long expiresSoft, String temporalJson, int accessCount,
                           Long lastAccessedAt, double salience) {
 
+        /** 存储保护和召回优先级分开。自动推断的偏好需匹配本轮查询，显式固定仍然优先。 */
+        public boolean alwaysRecall() {
+            if (pinned || MemoryVocabulary.RETENTION_PINNED.equals(retention)) return true;
+            if (MemoryVocabulary.OWNER_USER.equals(owner) && SCOPE_PROFILE.equals(scope)
+                    && SOURCE_AUTO.equals(source) && MemoryVocabulary.SRC_INFERRED.equals(sourceKind)) {
+                return false;
+            }
+            return MemoryVocabulary.isProtected(owner, scope, pinned, retention);
+        }
+
         @com.fasterxml.jackson.annotation.JsonIgnore
         public boolean isConfirmedDirective() {
             return SCOPE_DIRECTIVE.equals(scope) && MemoryVocabulary.OWNER_USER.equals(owner)
@@ -371,10 +381,12 @@ public class MemoryItemStore {
                 (rs, n) -> map(rs), scope);
     }
 
-    /** 仍有效的条目（未取代、未过期），新建在前：巩固输入 / 无作用域读（管理页、内部流程） */
+    /** 仍有效的个人记忆条目（未取代、未过期，排除文档知识图谱与内部元数据），新建在前 */
     public List<ItemRow> active(int limit) {
         return jdbc.query("SELECT " + COLS + " FROM graph_claim WHERE status = 'active' "
                         + "AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > ?) "
+                        + "AND COALESCE(owner,'') <> 'KNOWLEDGE' "
+                        + "AND COALESCE(source_kind,'') NOT IN ('project_document','system_anchor','graph_metadata') "
                         + "ORDER BY id DESC LIMIT ?",
                 (rs, n) -> map(rs), System.currentTimeMillis(), limit);
     }
@@ -500,10 +512,6 @@ public class MemoryItemStore {
 
     public record RelatedItem(ItemRow item, int hop) {}
 
-    public List<ItemRow> related(MemoryExec exec,List<Long> seeds,int limit) {
-        return graph==null?List.of():byIds(graph.related(exec,seeds,limit));
-    }
-
     /** 两跳图谱关联扩展：返回关联记忆条目及其跳数（1=直连实体，2=二跳联想实体）。 */
     public List<RelatedItem> relatedWithHops(MemoryExec exec, List<Long> seeds, int limit) {
         if (graph == null || seeds == null || seeds.isEmpty() || limit <= 0) {
@@ -511,7 +519,8 @@ public class MemoryItemStore {
         }
         java.util.Map<Long, Integer> hops = graph.relatedWithHops(exec, seeds, limit);
         if (hops.isEmpty()) {
-            return List.of();
+            // 小图的相邻条目可能全都已是召回种子。保留原有的一跳补分行为。
+            return byIds(graph.related(exec, seeds, limit)).stream().map(row -> new RelatedItem(row, 1)).toList();
         }
         List<ItemRow> rows = byIds(new ArrayList<>(hops.keySet()));
         List<RelatedItem> out = new ArrayList<>(rows.size());
@@ -539,7 +548,8 @@ public class MemoryItemStore {
                 + MemoryPolicy.visibleSql("graph_claim")
                 + " AND (pinned = 1 OR retention = 'pinned' OR owner = 'USER' "
                 + "OR scope IN ('directive','open_issue')) ORDER BY id",
-                (rs, n) -> map(rs), MemoryPolicy.visibleArgs(exec).toArray());
+                (rs, n) -> map(rs), MemoryPolicy.visibleArgs(exec).toArray())
+                .stream().filter(ItemRow::alwaysRecall).toList();
     }
 
     public Optional<ItemRow> visibleById(MemoryExec exec, long id) {
@@ -594,7 +604,11 @@ public class MemoryItemStore {
 
     public List<ItemRow> asOf(long at, int limit) {
         return jdbc.query("SELECT " + COLS + " FROM graph_claim "
-                        + "WHERE COALESCE(valid_at, created_at) <= ? AND (invalid_at IS NULL OR invalid_at > ?) "
+                        + "WHERE status <> 'revoked' "
+                        + "AND COALESCE(identity,'') <> 'FICTION' "
+                        + "AND COALESCE(owner,'') <> 'KNOWLEDGE' "
+                        + "AND COALESCE(source_kind,'') NOT IN ('project_document','system_anchor','graph_metadata') "
+                        + "AND COALESCE(valid_at, created_at) <= ? AND (invalid_at IS NULL OR invalid_at > ?) "
                         + "ORDER BY id DESC LIMIT ?",
                 (rs, n) -> map(rs), at, at, Math.max(1, limit));
     }
@@ -696,26 +710,50 @@ public class MemoryItemStore {
      */
     @Transactional
     public int updateContentCas(long id, String title, String body, long expectedVersion, String source) {
+        return updateContentCas(id, title, body, expectedVersion, source, null);
+    }
+
+    /** 乐观锁改写正文，保留既有双时态（或用新时间框刷新），同时清理旧语义三元组避免图谱事实残留。 */
+    @Transactional
+    public int updateContentCas(long id, String title, String body, long expectedVersion, String source,
+                                cc.ginpika.rukksh.ai.memory.MemoryTime.Frame newTime) {
         ItemRow old = findById(id).orElseThrow();
         MemoryExec caller = MemoryScopeCtx.get();
         if (SCOPE_DIRECTIVE.equals(old.scope()) && !manualDirectiveWrite(caller, source)) {
             throw new IllegalArgumentException("全局规则须由用户编辑");
         }
-        if("project_document".equals(old.sourceKind())) throw new IllegalArgumentException("项目文档为不可变版本，请通过项目知识入口保存新版本");
+        if ("project_document".equals(old.sourceKind())) {
+            throw new IllegalArgumentException("项目文档为不可变版本，请通过项目知识入口保存新版本");
+        }
         String fp = MemoryVocabulary.fingerprint(old.owner(), old.projectId(), old.agentId(), old.domain(),
                 old.scope(), body, old.layer(), old.sessionId(), old.taskId());
-        int n = jdbc.update("UPDATE graph_claim SET title = ?, body = ?, source = ?, "
-                        + "fingerprint = ?, temporal_json=NULL, valid_at=NULL, invalid_at=NULL, version = COALESCE(version,0) + 1, updated_at = ? WHERE id = ? AND COALESCE(version,0) = ?",
-                title, body, source, fp, System.currentTimeMillis(), id, expectedVersion);
+        // 避免与另一条活跃条目撞唯一索引 uq_memory_item_fp 导致整批提炼回滚
+        var conflict = findByFingerprint(fp).filter(row -> row.id() != id);
+        if (conflict.isPresent()) {
+            MemoryMetrics.writeConflict();
+            return 0;
+        }
+        long now = System.currentTimeMillis();
+        int n;
+        if (newTime != null) {
+            n = jdbc.update("UPDATE graph_claim SET title = ?, body = ?, source = ?, "
+                            + "fingerprint = ?, temporal_json = ?, valid_at = ?, invalid_at = ?, "
+                            + "version = COALESCE(version,0) + 1, updated_at = ? WHERE id = ? AND COALESCE(version,0) = ?",
+                    title, body, source, fp, cc.ginpika.rukksh.ai.memory.MemoryTime.encode(newTime),
+                    newTime.start(), newTime.end(), now, id, expectedVersion);
+        } else {
+            n = jdbc.update("UPDATE graph_claim SET title = ?, body = ?, source = ?, "
+                            + "fingerprint = ?, version = COALESCE(version,0) + 1, updated_at = ? WHERE id = ? AND COALESCE(version,0) = ?",
+                    title, body, source, fp, now, id, expectedVersion);
+        }
         if (n == 0) {
             /* 乐观锁挡住了一次覆盖（I9）：调用方应回 409，不得退化为 last-write-wins */
             MemoryMetrics.writeConflict();
         } else {
             jdbc.update("DELETE FROM memory_item_embedding WHERE item_id = ?", id);
             if (graph != null) {
-                // 仅重绑 CONTEXT -> STATEMENT 宿主关系与 FTS5 索引，保留已抽取的语义实体三元组
-                jdbc.update("DELETE FROM graph_relation WHERE claim_id = ? "
-                        + "AND object_id IN (SELECT id FROM graph_entity WHERE type = 'STATEMENT')", id);
+                // 正文变化后清理该条目原抽出的语义图边，避免旧三元组（如「后端-使用-MySQL」）永久中毒残留
+                jdbc.update("DELETE FROM graph_relation WHERE claim_id = ?", id);
                 graph.bind(id);
             }
             audit(id, "update", AuditJson.kv("version", expectedVersion, "title", old.title(), "body", old.body()),
@@ -742,6 +780,9 @@ public class MemoryItemStore {
                         + "WHERE id = ?",
                 newId, ended, System.currentTimeMillis(), ended, System.currentTimeMillis(), oldId);
         if (n > 0) {
+            long now = System.currentTimeMillis();
+            jdbc.update("UPDATE memory_edge SET invalid_at = ?, expired_at = ? WHERE source_item = ? AND invalid_at IS NULL",
+                    ended, now, oldId);
             audit(oldId, "supersede", AuditJson.kv("status", "active"),
                     AuditJson.kv("supersededBy", newId, "status", "superseded"), null);
         }
@@ -857,6 +898,41 @@ public class MemoryItemStore {
         long now = System.currentTimeMillis();
         jdbc.update("UPDATE graph_claim SET access_count = COALESCE(access_count, 0) + 1, "
                 + "last_accessed_at = ? WHERE id IN (" + in + ")", now);
+    }
+
+    /** Memory v8：动态更新显著性（salience ∈ [0.05, 1.0]，激活演化打分与睡眠归档信号） */
+    public void updateSalience(long id, double salience) {
+        double clamped = Math.max(0.05d, Math.min(1.0d, salience));
+        jdbc.update("UPDATE graph_claim SET salience = ? WHERE id = ?", clamped, id);
+    }
+
+    /** Memory v8：重复确认软偏好时续期 valid_until 并提升显著性（不刷 version 破坏缓存） */
+    public void renewPreference(long id, long newValidUntil, double salience) {
+        double clamped = Math.max(0.05d, Math.min(1.0d, salience));
+        long now = System.currentTimeMillis();
+        jdbc.update("UPDATE graph_claim SET valid_until = ?, salience = ?, updated_at = ? "
+                + "WHERE id = ? AND status = 'active'", newValidUntil, clamped, now, id);
+    }
+
+    /** Memory v8 睡眠清理：将已过期的活跃条目显式置为 expired 并清理 FTS5 与向量残留 */
+    @Transactional
+    public int expireDueItems(long now) {
+        List<Long> due = jdbc.query(
+                "SELECT id FROM graph_claim WHERE status = 'active' AND valid_until IS NOT NULL AND valid_until <= ? "
+                        + "AND COALESCE(pinned, 0) = 0 AND COALESCE(owner, '') <> 'KNOWLEDGE'",
+                (rs, n) -> rs.getLong(1), now);
+        if (due.isEmpty()) {
+            return 0;
+        }
+        for (Long id : due) {
+            jdbc.update("UPDATE graph_claim SET status = 'expired', version = COALESCE(version,0) + 1, updated_at = ? WHERE id = ?",
+                    now, id);
+            jdbc.update("DELETE FROM memory_item_embedding WHERE item_id = ?", id);
+            if (graph != null) {
+                jdbc.update("DELETE FROM graph_claim_fts WHERE rowid = ?", id);
+            }
+        }
+        return due.size();
     }
 
     /** Memory v7 睡眠整合：将长期零访问、低显著性、非受保护的陈旧情景归档（不物理删除） */

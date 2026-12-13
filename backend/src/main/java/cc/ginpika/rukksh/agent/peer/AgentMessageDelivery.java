@@ -48,7 +48,11 @@ public class AgentMessageDelivery {
         String body = "【" + recipientName + " · 工作消息 #" + outcome.execId() + "】\n\n" + result;
         if ("group".equals(session.mode()) || "multi-agent".equals(session.mode())) {
             Long messageId = transactions.execute(status -> {
-                if (sessions.findById(hubId).isEmpty()) return null;
+                if (sourceTurnId == null || !Boolean.TRUE.equals(jdbc.query("""
+                        SELECT 1 FROM group_turn t JOIN chat_message m
+                          ON m.session_id=t.session_id AND m.id=t.trigger_id AND m.role='user'
+                        WHERE t.session_id=? AND t.turn_id=?
+                        """, rs -> { return rs.next(); }, hubId, sourceTurnId))) return null;
                 long now = System.currentTimeMillis();
                 jdbc.update("INSERT INTO chat_message(session_id, role, peer_id, peer_name, content, kind, created_at) "
                                 + "VALUES(?, 'peer', ?, ?, ?, ?, ?)",

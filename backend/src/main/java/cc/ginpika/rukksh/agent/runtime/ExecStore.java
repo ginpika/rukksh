@@ -211,6 +211,7 @@ public class ExecStore {
                            CASE WHEN json_valid(task.payload) THEN task.payload ELSE '{}' END AS request
                     FROM task JOIN hub_session s ON s.id = task.session_id
                     WHERE task.session_id = ? AND task.origin = ?
+                      AND NOT EXISTS (SELECT 1 FROM memory_retracted_source r WHERE r.ref='task:' || task.id)
                 ), exchanges AS (
                     SELECT requests.*, json_extract(request, '$.sender_id') AS sender_id,
                            json_extract(request, '$.message') AS message
@@ -222,6 +223,11 @@ public class ExecStore {
                             ON m.id = t.trigger_message_id AND m.session_id = t.session_id
                           WHERE t.session_id = requests.session_id
                             AND 'turn:' || t.id = json_extract(request, '$.turn_key')
+                      ) OR EXISTS (
+                          SELECT 1 FROM group_turn t JOIN chat_message m
+                            ON m.id=t.trigger_id AND m.session_id=t.session_id
+                          WHERE t.session_id=requests.session_id
+                            AND 'turn:' || t.turn_id=json_extract(request, '$.turn_key')
                       ))
                 )
                 SELECT e.id, e.sender_id, e.recipient_id, e.message, e.status, e.error,

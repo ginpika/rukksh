@@ -109,6 +109,10 @@ public class HeartbeatService implements HeartbeatToolPort {
     private final AgentDirectory directory;
     /** 人格锚点：心跳 Agent 的 read_my_anchor 落地（读它自己的锚点） */
     private final AgentAnchorService anchors;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore evolution;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.memory.store.MemoryHandoffStore handoffs;
 
     /** 心跳扫描器（单线程：按固定周期醒来，逐个 Agent 判到点；真正的拍丢给虚拟线程） */
     private ScheduledExecutorService scanner;
@@ -210,16 +214,27 @@ public class HeartbeatService implements HeartbeatToolPort {
         }
     }
 
-    /**
-     * 这个 Agent 这一拍有没有值得叫醒心跳主会话的活：名册里至少有一条「到了该考虑派它的点」的职责。
-     *
-     * <p>只算<b>启用</b>的职责——停用是人踩的刹车。名册为空（或全被停用）同样算没活——
-     * 「自己攒编制」不该靠每拍空转来实现；人手动敲一次永远绕过本预筛（见 {@link #beat(String, String)}）。
-     */
-    private boolean hasDueDuty(String agentId) {
-        long now = System.currentTimeMillis();
-        return plans.plans(agentId).stream().anyMatch(p -> p.enabled() && isDue(p, now));
+    private record Wake(boolean duty, List<Long> signals, List<Long> offers) {
+        boolean due() { return duty || !signals.isEmpty() || !offers.isEmpty(); }
+        String reason() {
+            return (duty ? "职责到期 " : "") + (signals.isEmpty() ? "" : "未恢复故障 " + signals + " ")
+                    + (offers.isEmpty() ? "" : "新交接 " + offers);
+        }
     }
+
+    private Wake wake(String agentId) {
+        long now = System.currentTimeMillis();
+        if (evolution != null && !evolution.withinBudget(agentId)) return new Wake(false,List.of(),List.of());
+        boolean duty = plans.plans(agentId).stream().anyMatch(p -> p.enabled() && isDue(p, now));
+        if (evolution == null || !evolution.learning(agentId) || !"active".equals(evolution.policy(agentId).mode()))
+            return new Wake(duty,List.of(),List.of());
+        var signals = evolution.actionable(agentId).stream().map(s -> s.id()).toList();
+        var offers = handoffs == null ? List.<Long>of() : handoffs.forHeartbeat(agentId,false).stream()
+                .map(h->h.id()).toList();
+        return new Wake(duty,signals,offers);
+    }
+
+    private boolean hasDueDuty(String agentId) { return wake(agentId).due(); }
 
     /** 到点 = 没设节拍（每拍都可考虑），或距上次派出已过 {@code interval_ms} */
     private static boolean isDue(PlanStore.PlanRow plan, long now) {
@@ -293,9 +308,18 @@ public class HeartbeatService implements HeartbeatToolPort {
             return null;
         }
         running.incrementAndGet();
+        String runId = UUID.randomUUID().toString();
+        Wake claimed = null;
+        boolean success = false;
         try {
+            if ("beat".equals(trigger) && evolution != null) {
+                var pending = wake(agentId);
+                if (!pending.due() || !heartbeat(agentId).enabled()) return null;
+                evolution.beginBeat(runId,agentId,pending.reason(),pending.signals(),pending.offers());
+                claimed = pending;
+                cc.ginpika.rukksh.stats.TokenUsageService.startBeat(runId);
+            }
             long beat = beatSeq.incrementAndGet();
-            String runId = UUID.randomUUID().toString();
             execs.insertRun(runId, agentId, beat, trigger);
             /* 立刻记下这次真敲的时间：扫描据此判「到点」，避免同一拍被重复派 */
             plans.markHeartbeatBeat(agentId, System.currentTimeMillis());
@@ -340,10 +364,18 @@ public class HeartbeatService implements HeartbeatToolPort {
                     bad ? (failed.get() > 0 ? failed.get() + " 个执行失败" : "主会话未能给出结论") : null);
             log.info("心跳 #{}（agent={}，{}）：这一拍跑起 {} 个执行，失败 {}",
                     beat, agentId, trigger, spawned, failed.get());
+            success = !bad;
             return new BeatSummary(runId, beat, trigger, spawned);
         } finally {
-            running.decrementAndGet();
-            inflight.remove(agentId);
+            try {
+                if (claimed != null) {
+                    cc.ginpika.rukksh.stats.TokenUsageService.endBeat();
+                    evolution.endBeat(runId,claimed.signals(),success);
+                }
+            } finally {
+                running.decrementAndGet();
+                inflight.remove(agentId);
+            }
         }
     }
 
@@ -398,8 +430,13 @@ public class HeartbeatService implements HeartbeatToolPort {
                     subagent.runTool(agentId, call, runId, "beat", heartbeatTask.get()), false);
         }
         if (TerminalService.handles(name)) {
-            /* 命令行那套由终端模块执行（逐目标开关 / 白黑名单都在它那一侧判定） */
-            return terminal.run(call, TerminalService.SOURCE_HEARTBEAT);
+            /* 强制逐成员终端 ACL：非内置 Agent 只能执行其显式授权的终端目标，严禁心跳主会话越权全通 */
+            java.util.Set<String> allowedTargets = null;
+            if (!AgentDirectory.isBuiltin(agentId)) {
+                var peer = directory.peer(agentId).orElse(null);
+                allowedTargets = new java.util.LinkedHashSet<>(directory.declaredTerminals(peer));
+            }
+            return terminal.run(call, TerminalService.SOURCE_HEARTBEAT, allowedTargets);
         }
         ToolResult direct = switch (name) {
             case CreatePlanTool.NAME -> plain(name, args, createPlanTool(agentId, readTree(args)));

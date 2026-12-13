@@ -26,8 +26,9 @@ public class SubagentContextProvider implements ContextProvider {
     private static final int SCRATCHPAD_READ = 5;
     private static final int SCRATCHPAD_CLIP = 600;
 
+    /** 按日粒度提供当前日期（不写秒级时间戳，保持同日跨子代理 KV-Cache 前缀稳定；需精确时刻用 now 工具） */
     private static final DateTimeFormatter STAMP =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+            DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
     private final ScratchpadStore scratchpad;
 

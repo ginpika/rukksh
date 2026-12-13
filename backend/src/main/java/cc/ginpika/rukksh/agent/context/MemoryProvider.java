@@ -37,6 +37,8 @@ import org.springframework.stereotype.Component;
 @Component
 @Order(-5)
 public class MemoryProvider implements ContextProvider {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cc.ginpika.rukksh.ai.core.MemoryAccess access;
 
     private static final Logger log = LoggerFactory.getLogger(MemoryProvider.class);
 
@@ -67,7 +69,7 @@ public class MemoryProvider implements ContextProvider {
     @Override
     public List<ContextFragment> fragments(ContextRequest req) {
         MemorySurface surface = surfaceOf(req.surface());
-        if (surface == null || req.memoryOff() || !props.isInjectMemory() || !memoryProps.isEnabled()) {
+        if (surface == null || req.memoryOff() || (access != null && !access.allowed(execOf(req, surface))) || !props.isInjectMemory() || !memoryProps.isEnabled()) {
             return List.of();
         }
         String query = req.userQuery();
@@ -123,7 +125,7 @@ public class MemoryProvider implements ContextProvider {
     @Override
     public Suffix renderSuffix(ContextRequest req) {
         MemorySurface surface = surfaceOf(req.surface());
-        if (surface == null || req.memoryOff() || !props.isInjectMemory() || !memoryProps.isEnabled()) {
+        if (surface == null || req.memoryOff() || (access != null && !access.allowed(execOf(req, surface))) || !props.isInjectMemory() || !memoryProps.isEnabled()) {
             return new Suffix("", null);
         }
         String query = req.userQuery();
@@ -185,8 +187,8 @@ public class MemoryProvider implements ContextProvider {
         if (ctx != null && eq(ctx.sessionId(), req.sessionId())) {
             return ctx;
         }
-        MemoryIdentity identity = req.identity() == null ? MemoryIdentity.REAL : req.identity();
-        return new MemoryExec(null, req.agentId(), req.projectId(), req.sessionId(), req.taskId(),
+        MemoryIdentity identity = req.identity() == null ? MemoryIdentity.INFERRED : req.identity();
+        return new MemoryExec(cc.ginpika.rukksh.ai.core.UserScope.get(), req.agentId(), req.projectId(), req.sessionId(), req.taskId(),
                 surface, false, null, identity);
     }
 

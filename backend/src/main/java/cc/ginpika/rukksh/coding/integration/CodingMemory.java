@@ -49,8 +49,7 @@ public class CodingMemory {
                     selected = snapshots.build(exec, run.prompt(), exec.turnId());
                 }
                 if (selected != null) {
-                    selected = live.revalidate(selected, exec);
-                    reminder = renderReminder(selected);
+                    reminder = renderReminder(live.revalidate(selected, exec));
                 }
             } catch (RuntimeException error) {
                 log.warn("编码记忆核验失败，本次请求省略记忆：{}", error.getMessage());

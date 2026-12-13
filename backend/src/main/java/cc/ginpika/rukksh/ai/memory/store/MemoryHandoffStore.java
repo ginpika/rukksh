@@ -60,6 +60,34 @@ public class MemoryHandoffStore {
                 (rs, n) -> map(rs), toKind, toRef, state, Math.max(1, limit));
     }
 
+    public List<HandoffRow> forHeartbeat(String agent, boolean claimed) {
+        String filter = claimed ? """
+                AND EXISTS (SELECT 1 FROM beat_handoff h JOIN autonomous_beat b ON b.run_id=h.run_id
+                    WHERE h.handoff_id=memory_handoff.id AND b.status='running' AND b.agent_id=memory_handoff.to_ref)
+                """ : """
+                AND NOT EXISTS (SELECT 1 FROM beat_handoff h JOIN autonomous_beat b ON b.run_id=h.run_id
+                    WHERE h.handoff_id=memory_handoff.id GROUP BY h.handoff_id
+                    HAVING count(*)>=3 OR max(b.status='done')=1 OR max(b.started_at)>?)
+                """;
+        return queryPending(filter,claimed ? new Object[]{agent,null,4} :
+                new Object[]{agent,null,System.currentTimeMillis()-900000L,4});
+    }
+
+    public List<HandoffRow> pendingFor(String agent, String project, int limit) {
+        return queryPending("",new Object[]{agent,project,limit});
+    }
+
+    private List<HandoffRow> queryPending(String filter, Object[] params) {
+        return jdbc.query("SELECT " + COLS + " FROM memory_handoff WHERE to_kind='agent' AND to_ref=? "
+                + "AND state='offered' AND EXISTS(SELECT 1 FROM graph_claim c WHERE c.id=memory_handoff.item_id "
+                + "AND (c.project_id IS NULL OR c.project_id IS ?) AND c.status='active' AND COALESCE(c.identity,'')<>'FICTION' "
+                + "AND c.superseded_by IS NULL AND COALESCE(c.expires_soft,c.valid_until,9223372036854775807)>unixepoch()*1000 "
+                + "AND (c.valid_until IS NULL OR c.valid_until>unixepoch()*1000)) "
+                + "AND EXISTS(SELECT 1 FROM memory_share s WHERE s.item_id=memory_handoff.item_id "
+                + "AND s.status='published' AND s.to_ref=memory_handoff.to_ref AND s.to_kind='agent') "
+                + filter + " ORDER BY id DESC LIMIT ?", (rs,n)->map(rs),params);
+    }
+
     /** 某条目的交接记录，新的在前 */
     public List<HandoffRow> byItem(long itemId) {
         return jdbc.query("SELECT " + COLS + " FROM memory_handoff WHERE item_id = ? ORDER BY id DESC",

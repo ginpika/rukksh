@@ -53,6 +53,12 @@ public class ChatContextManifests {
                     now, body.path("model").asText(), bytes,
                     fieldValues(body.path("messages"), "role"), toolNames(body.path("tools")),
                     ContextPlan.estimateRequest(body), selection);
+            if (!row.memoryOff()) {
+                selection.selected().stream().filter(entry -> "cognitive_evolution".equals(entry.source()))
+                        .flatMap(entry -> entry.refs().stream()).filter(ref -> "lesson".equals(ref.kind()))
+                        .map(ref -> Long.parseLong(ref.value().substring("lesson:".length()))).distinct()
+                        .forEach(id -> turns.recordDelivery(turnId,row.id(),id));
+            }
             append(new Stored(row.id(), agentId, row.projectId(), actorId, manifest), now);
             log.info("[ctx] outbound session={} turn={} exec={} round={} retry={} sub={} model={} bytes={} "
                             + "est={} scene={} rev={} selected={} omitted={}",

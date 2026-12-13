@@ -13,17 +13,11 @@ import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
 import cc.ginpika.rukksh.ai.core.tool.ToolValidator;
 import cc.ginpika.rukksh.ai.core.tool.chat.RequestUserInputTool;
 import cc.ginpika.rukksh.ai.core.tool.memory.ManageProjectTool;
-import cc.ginpika.rukksh.ai.core.tool.heartbeat.CreatePlanTool;
-import cc.ginpika.rukksh.ai.core.tool.heartbeat.DelegatePlanTool;
-import cc.ginpika.rukksh.ai.core.tool.subagent.DelegateSubagentTool;
-import cc.ginpika.rukksh.ai.core.tool.heartbeat.DeletePlanTool;
-import cc.ginpika.rukksh.ai.core.tool.subagent.ReadSubagentRunTool;
-import cc.ginpika.rukksh.ai.core.tool.heartbeat.UpdatePlanTool;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.util.Set;
 import java.util.function.Predicate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
@@ -64,12 +58,7 @@ public class ChatToolDispatcher {
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setCoding(@org.springframework.context.annotation.Lazy cc.ginpika.rukksh.coding.CodingService coding) { this.coding=coding; }
-    private static final Set<String> PLAN_TOOLS = Set.of(
-            DelegatePlanTool.NAME, CreatePlanTool.NAME, UpdatePlanTool.NAME, DeletePlanTool.NAME);
 
-    /** 由子代理模块执行的工具：派一个匿名子代理 + 按 id 翻任意一次执行的过程 */
-    private static final Set<String> SUBAGENT_TOOLS = Set.of(
-            DelegateSubagentTool.NAME, ReadSubagentRunTool.NAME);
 
     public ChatToolDispatcher(ObjectMapper om,
             ToolValidator validator,
@@ -87,6 +76,33 @@ public class ChatToolDispatcher {
         this.terminal = terminal;
         this.toolbox = toolbox;
         this.projectWorkflows = projectWorkflows;
+    }
+
+    public ToolResult dispatch(JsonNode call, String batchRunId, String hubId) {
+        String name = call.path("function").path("name").asText("");
+        String args = call.path("function").path("arguments").asText("");
+        if (cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME.equals(name)) {
+            String invalid = validator.validate(name,args);
+            if (invalid != null) return new ToolResult(name,args,invalid,false,ToolResult.Status.DENIED);
+            String owner = UserScope.get();
+            if (owner == null || owner.isBlank() || coding == null) {
+                return new ToolResult(name,args,"缺少已认证用户身份或编程服务未就绪。",false,ToolResult.Status.DENIED);
+            }
+            try {
+                var scope = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
+                String turn = scope == null ? "" : scope.turnId();
+                return coding.assistantResult(owner, om.readTree(args),
+                        "chat:" + hubId + ":" + turn + ":" + call.path("id").asText(),hubId);
+            } catch (JsonProcessingException error) {
+                return new ToolResult(name,args,"编程任务参数无效",false,ToolResult.Status.DENIED);
+            }
+        }
+        if (TerminalService.handles(name)) {
+            String invalid = validator.validate(name, args);
+            if (invalid != null) return new ToolResult(name,args,invalid,false,ToolResult.Status.DENIED);
+            return terminal.run(call, TerminalService.SOURCE_CHAT);
+        }
+        return new ToolResult(name,args,runTool(call,batchRunId,hubId),false);
     }
 
     public String runTool(JsonNode call, String batchRunId, String hubId) {
@@ -123,12 +139,7 @@ public class ChatToolDispatcher {
             } catch (java.io.IOException error) { return "computer 工具参数不是有效 JSON"; }
         }
         if (cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME.equals(name)) {
-            String owner=cc.ginpika.rukksh.ai.core.UserScope.get();
-            if(owner==null || owner.isBlank() || coding==null){return "当前执行缺少已认证用户身份，请从编程工作台发起任务。";}
-            try {
-                JsonNode args=om.readTree(call.path("function").path("arguments").asText("{}"));
-                return coding.assistantTool(owner,args,"chat:"+hubId+":"+call.path("id").asText(),hubId);
-            } catch(Exception error){return "编程任务操作失败："+error.getMessage();}
+            return dispatch(call,batchRunId,hubId).content();
         }
         if (ManageProjectTool.NAME.equals(name)) {
             try {
@@ -149,10 +160,10 @@ public class ChatToolDispatcher {
         if (AgentMessageService.handles(name)) {
             return agentMessages == null ? "Agent 消息服务未就绪" : agentMessages.runTool(agentId, call, hubId);
         }
-        if (PLAN_TOOLS.contains(name)) {
+        if (ChatToolPolicy.PLAN_TOOLS.contains(name)) {
             return heartbeat.runTool(agentId, call);
         }
-        if (SUBAGENT_TOOLS.contains(name)) {
+        if (ChatToolPolicy.SUBAGENT_TOOLS.contains(name)) {
             return scoped ? subagent.runScopedChatTool(agentId, call, batchRunId, hubId, actorId)
                     : subagent.runChatTool(agentId, call, batchRunId, hubId);
         }
@@ -164,6 +175,29 @@ public class ChatToolDispatcher {
 
     public static boolean handlesWorkTool(String name) {
         return ProjectTools.handles(name) || PersonalTodoTools.handles(name);
+    }
+
+    /** The project and todo adapters return structured JSON including an HTTP status on refusal. */
+    public ToolResult workResult(JsonNode call, String actorId, Predicate<String> userRequested) {
+        String name = call.path("function").path("name").asText("");
+        String args = call.path("function").path("arguments").asText("");
+        if (actorId == null || !actorId.equals(UserScope.get())) {
+            return new ToolResult(name,args,"项目与个人待办工具需要本轮发起人的认证身份。",false,ToolResult.Status.DENIED);
+        }
+        String content = runWorkTool(call,userRequested);
+        boolean write = workToolDefinitions != null && workToolDefinitions.isWriteTool(name);
+        try {
+            var payload = om.readTree(content);
+            if (payload != null && payload.isContainerNode()) {
+                int code = payload.path("status").asInt(200);
+                ToolResult.Status state = code >= 500 ? ToolResult.Status.FAILED
+                        : code >= 400 ? ToolResult.Status.DENIED : ToolResult.Status.DONE;
+                return new ToolResult(name,args,content,write,state);
+            }
+        } catch (JsonProcessingException invalid) {
+            // The dispatcher only returns plain text for pre-execution validation failures.
+        }
+        return new ToolResult(name,args,content,false,ToolResult.Status.DENIED);
     }
 
     public String runWorkTool(JsonNode call) {

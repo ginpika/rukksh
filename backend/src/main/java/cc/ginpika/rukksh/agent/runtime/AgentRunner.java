@@ -35,6 +35,8 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class AgentRunner {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cc.ginpika.rukksh.ai.core.MemoryAccess access;
     /**
      * 一次执行的输入。
      *
@@ -85,6 +87,10 @@ public class AgentRunner {
     private cc.ginpika.rukksh.ai.memory.store.MemoryItemStore memoryItems;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private TaskCheckpointService taskCheckpoints;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.ai.runtime.ContextCompactor compactor;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private cc.ginpika.rukksh.config.ContextProps contextProps;
     /** 校验节点（STEP 4）：写入 / 执行类工具落地前过一道参数自检（只读放行） */
     private final ToolValidator validator;
 
@@ -126,40 +132,53 @@ public class AgentRunner {
 
     /** 跑一次已登记的执行（execId 由 {@link #openExec} 给出）：多轮工具往返 → 落结论与过程 */
     public Outcome run(Request req, long execId) {
-        return runScopedToTask(req, execId, null, null, 0);
+        return runScopedToTask(req, execId, null, false, null, 0);
     }
 
     public Outcome run(Request req, long execId, cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl control, int maxRounds) {
-        return runScopedToTask(req, execId, null, control, maxRounds);
+        return runScopedToTask(req, execId, null, false, control, maxRounds);
     }
 
     /** A scoped delegation supplies its own request budget and retains its output as a task artifact. */
     public Outcome runDelegated(Request req, long execId, ModelLoop.RequestPreparation preparation) {
-        return runScopedToTask(req, execId, java.util.Objects.requireNonNull(preparation), null, 0);
+        return runScopedToTask(req, execId, java.util.Objects.requireNonNull(preparation), true, null, 0);
     }
 
     public Outcome runDelegated(Request req, long execId, ModelLoop.RequestPreparation preparation,
                                 cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl control, int maxRounds) {
-        return runScopedToTask(req, execId, java.util.Objects.requireNonNull(preparation), control, maxRounds);
+        return runScopedToTask(req, execId, java.util.Objects.requireNonNull(preparation), true, control, maxRounds);
     }
 
     private Outcome runScopedToTask(Request req, long execId, ModelLoop.RequestPreparation preparation,
+                                    boolean delegated,
                                     cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl control, int maxRounds) {
         var parent = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
-        if (parent == null) { return runScoped(req, execId, preparation, control, maxRounds); }
-        var scope = new cc.ginpika.rukksh.ai.core.MemoryExec(parent.userId(), parent.agentId(),
+        var scope = parent == null ? null : new cc.ginpika.rukksh.ai.core.MemoryExec(parent.userId(), parent.agentId(),
                 parent.projectId(), parent.sessionId(), execId, parent.surface(), false,
                 "task:" + execId, parent.identityOrInferred());
-        return cc.ginpika.rukksh.ai.core.MemoryScopeCtx.run(scope, () -> runScoped(req, execId, preparation, control, maxRounds));
+        try {
+            return cc.ginpika.rukksh.ai.core.MemoryScopeCtx.run(scope,
+                    () -> runScoped(req, execId, preparation, delegated, control, maxRounds));
+        } catch (RuntimeException error) {
+            // 模型解析、请求构造和产物落库也可能失败。仅更新仍在运行的任务，保留已写入的详情和取消状态。
+            try { execs.failExec(execId, error.getMessage()); }
+            catch (RuntimeException cleanup) { error.addSuppressed(cleanup); }
+            throw error;
+        }
     }
 
     private Outcome runScoped(Request req, long execId, ModelLoop.RequestPreparation preparation,
+                              boolean delegated,
                               cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl control, int maxRounds) {
-        ModelTarget target = settings.resolveChatModel(req.modelId());
+        SettingsService.ResolvedModel resolved = SettingsService.ResolvedModel.resolve(settings, req.modelId());
+        ModelTarget target = resolved.target();
         if (!target.configured()) {
             execs.finishExec(execId, "failed", null, null, null, "LLM 未配置");
             return new Outcome(execId, "failed", null, "LLM 未配置");
         }
+        ModelLoop.RequestPreparation effectivePreparation = preparation != null
+                ? preparation
+                : backgroundWindowGuard(resolved, execId);
 
         /* 请求体：model + messages（内核就地往它追加工具往返）+ tools；工具持续可用直到完成或停止 */
         ObjectNode body = om.createObjectNode();
@@ -199,6 +218,7 @@ public class AgentRunner {
                     new AgentRuntime.ToolDispatch() {
                         @Override
                         public String run(JsonNode call) {
+                            requireActiveSource(execId);
                             return dispatch(req.dispatch(), call, execId);
                         }
 
@@ -207,7 +227,7 @@ public class AgentRunner {
                             return req.dispatch().parallelizable(name);
                         }
                     },
-                    listener, state, null, preparation, control, maxRounds));
+                    listener, state, null, effectivePreparation, control, maxRounds));
         } catch (java.util.concurrent.CancellationException cancelled) {
             execs.finishExec(execId, TaskStore.ST_CANCELLED, state.reasoning(),
                     ChatTraceCodec.writeTrace(om, state.trace()),
@@ -233,13 +253,18 @@ public class AgentRunner {
         execs.finishExec(execId, "done", state.reasoning(),
                 ChatTraceCodec.writeTrace(om, state.trace()),
                 ChatTraceCodec.writeRounds(om, state.toolRounds()), null);
-        if (preparation != null) {
+        // 已交付的结论不能被旁路记忆故障反转为失败。实名委派只回投来源会话，不在收件人全局提炼。
+        if (delegated || ExecStore.KIND_AGENT_MESSAGE.equals(req.kind())) {
             return new Outcome(execId, "done", output, null);
         }
-        memory.onExecDone(execId, req.kind(), req.title(), output);
-        /* memory-v6 §7.3：事件之外再提炼一次条目——子代理 / 心跳 / 职责的结论因此能进长期记忆
-           （作用域由执行入口圈定；没有作用域则自动跳过，见 MemoryIngest#tapExec） */
-        memoryIngest.tapExec(req.title(), output);
+        try {
+            if (access != null && !access.traceAllowed()) return new Outcome(execId, "done", output, null);
+            memory.onExecDone(execId, req.kind(), req.title(), output);
+            if (!isNoopHeartbeat(req.kind(), output)) memoryIngest.tapExec(req.title(), output);
+        } catch (RuntimeException error) {
+            org.slf4j.LoggerFactory.getLogger(AgentRunner.class).warn("执行 {} 已完成，记忆采集失败", execId, error);
+            return new Outcome(execId, "done", output, null);
+        }
         // 独立执行确实结束：仅收尾该任务的工作集，不蒸馏派发方整个会话。
         var scope = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
         if (scope != null && workingSet != null && memoryItems != null) {
@@ -263,7 +288,7 @@ public class AgentRunner {
         root.put("updatedAt", System.currentTimeMillis());
         ArrayNode work = root.putArray("work");
         var scope = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
-        if (workingSet != null && scope != null) {
+        if (workingSet != null && scope != null && (access == null || access.allowed(scope))) {
             try {
                 for (var item : workingSet.open(scope, 10)) {
                     work.addObject()
@@ -288,9 +313,50 @@ public class AgentRunner {
         return root.toString();
     }
 
+    /**
+     * 后台执行（心跳 / 计划 / 普通子代理 / 成员消息）统一发送前窗口准入：
+     * 超限时按滞回与熔断器自动压缩旧工具/对话切片，拒绝向供应商提交必然 400 的超窗请求。
+     */
+    private ModelLoop.RequestPreparation backgroundWindowGuard(SettingsService.ResolvedModel resolved, long execId) {
+        int window = resolved.contextWindow();
+        int reserve = contextProps != null ? contextProps.outputReserve(resolved.target()) : 4096;
+        var guard = new cc.ginpika.rukksh.ai.runtime.ContextWindowManager.WindowGuard();
+        return new ModelLoop.RequestPreparation() {
+            @Override public int maxToolOutputChars() { return 32_000; }
+
+            @Override
+            public ModelLoop.PreparedRequest prepare(int round, ObjectNode body) {
+                requireActiveSource(execId);
+                var outcome = guard.admit(om, body, window, reserve, compactor, resolved.target());
+                if (outcome.overflow()) {
+                    throw new cc.ginpika.rukksh.shared.error.DomainException(
+                            cc.ginpika.rukksh.shared.error.DomainException.ErrorKind.BAD_REQUEST,
+                            "后台执行上下文超出模型窗口（" + window + " token），已停止继续提交");
+                }
+                return new ModelLoop.PreparedRequest(body, null);
+            }
+        };
+    }
+
+    private void requireActiveSource(long execId) {
+        if (tasks.retracted(execId)) {
+            throw new java.util.concurrent.CancellationException("来源轮次已回退");
+        }
+    }
+
+    private static boolean isNoopHeartbeat(String kind, String output) {
+        if (!ExecStore.KIND_HEARTBEAT.equals(kind) || output == null) {
+            return false;
+        }
+        String trimmed = output.strip();
+        return trimmed.length() <= 60 && (trimmed.contains("无需动作") || trimmed.contains("无需行动")
+                || trimmed.contains("无须动作") || trimmed.equalsIgnoreCase("[PASS]"));
+    }
+
     private static String billingSourceOf(String kind) {
         if (ExecStore.KIND_AGENT.equals(kind)) return TokenUsageService.SOURCE_SUBAGENT;
         if (ExecStore.KIND_PLAN.equals(kind)) return TokenUsageService.SOURCE_PLAN;
+        if (ExecStore.KIND_AGENT_MESSAGE.equals(kind)) return TokenUsageService.SOURCE_SUBAGENT;
         return TokenUsageService.SOURCE_HEARTBEAT;
     }
 

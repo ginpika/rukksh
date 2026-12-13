@@ -112,9 +112,14 @@ public class SubagentDeliveryService {
             deliverScopedReport(row, event, body);
             return;
         }
+        if (scope.retracted(event.execId())) return;
         ModelTarget target = settings.resolveChatModel(row.modelId());
         ChatDtos.SubagentBrief brief = brief(target, event, report);
-        recordReport(row.id(), body, ChatMessageStore.KIND_SUBAGENT, writeBrief(brief));
+        if (!Boolean.TRUE.equals(transactions.execute(tx -> {
+            if (scope.retracted(event.execId()) || sessions.findById(row.id()).isEmpty()) return false;
+            recordReport(row.id(), body, ChatMessageStore.KIND_SUBAGENT, writeBrief(brief));
+            return true;
+        }))) return;
         /* 结论刚到：即时推一条 delivered 事件，前端据此立刻把这条气泡刷出来（不必等整批、也不必轮询） */
         events.publish(new SessionEventBus.Event(row.id(), SessionEventBus.KIND_DELIVERED,
                 false, brief.title()));
@@ -160,13 +165,16 @@ public class SubagentDeliveryService {
             return;
         }
         ModelTarget target = settings.resolveChatModel(row.modelId());
+        if (event.execIds().stream().anyMatch(scope::retracted)) return;
         /* 合成器收口：以主模型口吻给一段整体交代（含失败点名）；它从批次里取回各次执行的成败 */
         String summary = synthesizer.synthesize(target, synthesisContext(row), event.runId());
-        if (summary != null && !summary.isBlank()) {
-            recordReport(row.id(), summary, null, null);
-        }
-        sessions.touch(row.id(), null);
-        sessions.markUnread(row.id());
+        if (!Boolean.TRUE.equals(transactions.execute(tx -> {
+            if (event.execIds().stream().anyMatch(scope::retracted) || sessions.findById(row.id()).isEmpty()) return false;
+            if (summary != null && !summary.isBlank()) recordReport(row.id(), summary, null, null);
+            sessions.touch(row.id(), null);
+            sessions.markUnread(row.id());
+            return true;
+        }))) return;
         /* 整批收口：unread 已置位，推一条 delivered（unread=true）让列表打点、通知气泡弹出 */
         events.publish(new SessionEventBus.Event(row.id(), SessionEventBus.KIND_DELIVERED,
                 true, row.title()));
@@ -179,7 +187,7 @@ public class SubagentDeliveryService {
         }
         var resolved = SettingsService.ResolvedModel.resolve(settings, row.modelId());
         String summary = synthesizer.synthesizeScoped(resolved.target(), prompts.chatSystem(row.promptId()),
-                resolved.contextWindow(), contextProps.getReserveOutputTokens(), reports);
+                resolved.contextWindow(), contextProps.outputReserve(resolved.target()), reports);
         var metadata = om.createObjectNode().put("runId", event.runId());
         var execIds = metadata.putArray("execIds");
         var messageIds = metadata.putArray("messageIds");

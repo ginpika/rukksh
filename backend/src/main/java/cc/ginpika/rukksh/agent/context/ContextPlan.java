@@ -9,13 +9,17 @@ import cc.ginpika.rukksh.ai.core.tool.ToolOutput;
 import cc.ginpika.rukksh.ai.core.tool.subagent.DelegateSubagentTool;
 import cc.ginpika.rukksh.ai.core.tool.subagent.ReadSubagentRunTool;
 import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
+import cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator;
+import cc.ginpika.rukksh.config.ModelTarget;
 import cc.ginpika.rukksh.stats.TokenUsageService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -27,15 +31,16 @@ import java.util.function.BiFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Single-chat unified prefix-stable context plan. Canonical input remains available to steering and the transcript. */
+/** Shared prefix-stable context plan. Canonical input remains available to steering and the transcript. */
 public final class ContextPlan {
     private static final Logger log = LoggerFactory.getLogger(ContextPlan.class);
     public static final String CONTINUATION_SOURCE = "context_continuation";
+    private static final String GROUP_STRATEGY = "group-chat/v1";
     private static final String STRATEGY = "personal-chat/v2";
-    private static final String USER_HISTORY = "history/USER_INPUT";
     private static final String READBACK = "read_context_source";
     private static final int OMISSION_LIMIT = 64;
     private static final int TOOL_PREVIEW_CHARS = 1000;
+    private static final int MICRO_COMPACT_PREVIEW_CHARS = 240;
     private static final int ARCHIVE_HINTS = 8;
     private static final int RECENT_IMAGES = 2;
 
@@ -45,7 +50,20 @@ public final class ContextPlan {
      * R5 工作窗口与 R7 场景对照：当前段的默认回放上限（最多多少个已完成 Turn、历史正文估算上限），
      * 以及本次装配的任务段与授权代号（进 Manifest）。maxTurns 与 tokenCap 均非正表示未启用窗口。
      */
-    public record Window(int maxTurns, long tokenCap, long sceneId, long scopeRevision) {
+    public record Window(int maxTurns, long tokenCap, long sceneId, long scopeRevision, double inputRatio) {
+        public Window(int maxTurns, long tokenCap, long sceneId, long scopeRevision) {
+            this(maxTurns, tokenCap, sceneId, scopeRevision, 1d);
+        }
+
+        /** 同一计划内固定校准值，避免并发请求回写用量改变重试时的裁剪边界。 */
+        public Window forTarget(ModelTarget target) {
+            String bucket = (target.apiFormat() == cc.ginpika.rukksh.config.ModelApiFormat.ANTHROPIC_MESSAGES
+                    ? "anthropic" : "openai") + ":tools";
+            double ratio = CalibratedTokenEstimator.ratio(
+                    TokenUsageService.providerOf(target.baseUrl()), target.model(), bucket);
+            return new Window(maxTurns, tokenCap, sceneId, scopeRevision, ratio);
+        }
+
         public Window {
             maxTurns = Math.max(0, maxTurns);
             tokenCap = Math.max(0, tokenCap);
@@ -105,9 +123,22 @@ public final class ContextPlan {
                 stage == null ? STRATEGY : "personal-chat-p3/v1");
     }
 
+    public static ContextPlan group(ObjectNode body, List<ContextFragment> fragments, Scope scope,
+                                    int window, int outputReserve, ModelTarget target) {
+        var bounds = new Window(0, 0, 0, 0).forTarget(target);
+        return new ContextPlan(body, fragments, scope, bounds, window, outputReserve, null, GROUP_STRATEGY);
+    }
+
     public static ContextPlan delegated(ObjectNode body, List<ContextFragment> fragments, Scope scope,
                                         int window, int outputReserve) {
         return new ContextPlan(body, fragments, scope, null, window, outputReserve, null,
+                "personal-chat-subagent-p2/v1");
+    }
+
+    public static ContextPlan delegated(ObjectNode body, List<ContextFragment> fragments, Scope scope,
+                                        int window, int outputReserve, ModelTarget target) {
+        Window bounds = target == null ? null : new Window(0, 0, 0, 0).forTarget(target);
+        return new ContextPlan(body, fragments, scope, bounds, window, outputReserve, null,
                 "personal-chat-subagent-p2/v1");
     }
 
@@ -267,7 +298,7 @@ public final class ContextPlan {
         return fit(interim, drafts, (result, name) -> null, strategy + "/interim", active, false);
     }
 
-    private static void addLiveDrafts(List<Draft> drafts, List<JsonNode> messages, int index,
+    private void addLiveDrafts(List<Draft> drafts, List<JsonNode> messages, int index,
                                       Map<JsonNode, List<String>> extraRefs) {
         while (index < messages.size()) {
             JsonNode message = messages.get(index);
@@ -308,38 +339,35 @@ public final class ContextPlan {
         long historyWatermark = watermark(drafts);
         int remainingImages = RECENT_IMAGES;
         for (Draft draft : drafts.reversed()) {
-            if (!draft.omitted) {
+            if (!draft.omitted && !draft.layer.required()) {
                 remainingImages = draft.retainImages(outbound, remainingImages);
             }
         }
         /* R5 工作窗口：不等预算告警，先按当前段的已完成 Turn 数与历史正文估算收敛；
            被裁的轮次进入证据索引（R6），授权回读不受影响。 */
-        Set<String> evidenceIndex = applyWorkingWindow(drafts, active);
-        long used = estimateRequest(outbound) + drafts.stream().mapToLong(Draft::cost).sum();
+        Set<String> evidenceIndex = new LinkedHashSet<>();
+        applyWorkingWindow(drafts, evidenceIndex);
+        long base = inputCost(outbound);
+        long used = base + drafts.stream().mapToLong(Draft::cost).sum();
         if (used > allowance) {
             ObjectNode required = outbound.deepCopy();
             render(required, drafts.stream().filter(draft -> draft.layer.required()).toList());
-            checkBudget(estimateRequest(required), allowance);
+            checkBudget(inputCost(required), allowance);
         }
         List<Draft> candidates = propose ? epochCandidates(drafts) : List.of();
         long highWater = allowance * 85 / 100;
         boolean canAdvance = !candidates.isEmpty() && used > highWater
-                && estimateRequest(outbound) + drafts.stream().filter(draft -> draft.layer.required())
+                && base + drafts.stream().filter(draft -> draft.layer.required())
                         .mapToLong(Draft::cost).sum() <= highWater;
         long cleanupTarget = canAdvance ? highWater : allowance;
         for (Draft draft : drafts) {
-            if (used > allowance && draft.layer == Layer.EVIDENCE && !draft.omitted) {
-                used -= draft.omit("evidence_over_budget");
-            }
-        }
-        for (Draft draft : drafts) {
-            if (used > cleanupTarget && draft.isHistory() && !draft.layer.required() && !draft.omitted) {
+            if (used <= cleanupTarget) break;
+            if (draft.isHistory() && !draft.layer.required() && !draft.omitted) {
                 long before = draft.cost();
                 draft.stripHistoricalTools(true);
                 used -= before - draft.cost();
                 // R6：历史工具交换被裁时保留可定位引用，进证据索引。
-                draft.removedToolRefValues().stream().filter(value -> !evidenceIndex.contains(value))
-                        .forEach(evidenceIndex::add);
+                evidenceIndex.addAll(draft.removedToolRefValues());
             }
         }
         if (canAdvance && used > highWater) {
@@ -349,43 +377,19 @@ public final class ContextPlan {
                 if (used <= lowWater) {
                     break;
                 }
-                used -= candidate.omit("history_epoch");
+                used -= candidate.omitAndIndex("history_epoch", evidenceIndex);
                 cutoff = candidate.userHistoryTrigger();
             }
             active = new Epoch(stage.currentTurnId(), stage.turnId(), cutoff, "history_high_watermark");
         }
-        Draft latestTool = drafts.stream().filter(Draft::isLiveTool).filter(draft -> !draft.omitted)
-                .reduce((previous, next) -> next).orElse(null);
-        Set<String> hints = new LinkedHashSet<>();
-        for (Draft draft : drafts) {
-            if (used <= allowance) {
-                break;
-            }
-            if (!draft.layer.required() && draft != latestTool && !draft.omitted) {
-                if (draft.isLiveTool()) {
-                    draft.archiveTools(archive).forEach(hints::add);
-                }
-                used -= draft.omit(draft.isLiveTool() ? "older_tool_exchange_over_budget" : "work_over_budget");
-            }
-        }
-        if (used > allowance && latestTool != null) {
-            long before = latestTool.cost();
-            latestTool.clipToolResults(archive, TOOL_PREVIEW_CHARS);
-            used -= before - latestTool.cost();
-            if (used > allowance) {
-                long withPreview = latestTool.cost();
-                latestTool.clipToolResults(archive, 0);
-                used -= withPreview - latestTool.cost();
-            }
-        }
-        if (used < allowance && !hints.isEmpty()) {
-            addArchiveHints(outbound, drafts, hints, allowance - used);
+        if (used > allowance) {
+            used = trimOptional(drafts, used, allowance, archive, evidenceIndex);
         }
         if (used < allowance && !evidenceIndex.isEmpty()) {
-            addEvidenceIndex(outbound, drafts, evidenceIndex, allowance - used);
+            addIndex(drafts, evidenceIndex, false, allowance - used);
         }
         List<Entry> selected = render(outbound, drafts);
-        long estimated = estimateRequest(outbound);
+        long estimated = inputCost(outbound);
         checkBudget(estimated, allowance);
         List<Entry> omissions = drafts.stream().flatMap(draft -> draft.omissions(scope).stream()).toList();
         List<Entry> omitted = omissions.subList(Math.max(0, omissions.size() - OMISSION_LIMIT), omissions.size());
@@ -395,6 +399,47 @@ public final class ContextPlan {
                 historyWatermark, sceneId, scopeRevision, selected, omitted, omissions.size(), active);
         trace(strategy, selection);
         return new Fitted(outbound, selection);
+    }
+
+    /** 仅超限时构造淘汰序。先 Tier-1 微压缩陈旧在途工具正文，再按优先级淘汰历史与可选证据。 */
+    private long trimOptional(List<Draft> drafts, long used, long allowance,
+                              BiFunction<JsonNode, String, String> archive, Set<String> evidenceIndex) {
+        var recent = drafts.reversed().stream().filter(Draft::isPastDialogue).findFirst().orElse(null);
+        var latestTool = drafts.reversed().stream().filter(d -> d.isLiveTool() && !d.omitted).findFirst().orElse(null);
+        Set<String> hints = new LinkedHashSet<>();
+        // Tier-1 Micro-Compaction（对标 Claude Code microcompact）：在淘汰历史对话与本轮记忆/RAG 证据前，
+        // 先将较早的在途工具输出原地收束为紧凑归档指针，保留 assistant(tool_calls) 与 tool_call_id 避免模型失忆重跑。
+        for (Draft draft : drafts) {
+            if (used <= allowance) break;
+            if (draft.isLiveTool() && !draft.omitted && draft != latestTool) {
+                long before = draft.cost();
+                List<String> archivedRefs = draft.microCompactToolResults(archive, MICRO_COMPACT_PREVIEW_CHARS);
+                if (!archivedRefs.isEmpty()) {
+                    hints.addAll(archivedRefs);
+                }
+                used -= before - draft.cost();
+            }
+        }
+        var candidates = drafts.stream().filter(d -> !d.omitted && !d.layer.required() && d != latestTool)
+                .sorted(Comparator.comparingInt(d -> d.evictionPriority(recent))).toList();
+        for (Draft draft : candidates) {
+            if (used <= allowance) break;
+            if (draft.isLiveTool()) hints.addAll(draft.archiveTools(archive));
+            String reason = draft.isLiveTool() ? "older_tool_exchange_over_budget"
+                    : draft.layer == Layer.EVIDENCE ? "evidence_over_budget" : "work_over_budget";
+            used -= draft.omitAndIndex(reason, evidenceIndex);
+        }
+        for (int preview : new int[] {TOOL_PREVIEW_CHARS, 0}) {
+            if (used <= allowance || latestTool == null) break;
+            long before = latestTool.cost();
+            latestTool.clipToolResults(archive, preview);
+            used -= before - latestTool.cost();
+        }
+        // 两种索引共用同一个余额，提示本身也占消息封装开销。
+        if (used < allowance && !hints.isEmpty()) {
+            used += addIndex(drafts, hints.stream().toList().reversed(), true, allowance - used);
+        }
+        return used;
     }
 
     /** 每轮装配的调度结果：窗口、选中/裁剪数量、裁剪原因、Epoch、任务段与授权代号。 */
@@ -437,51 +482,35 @@ public final class ContextPlan {
      * {@code tokenCap} 限制，取更紧的一项；从最早的轮次开始退出默认回放。低水位为目标，硬预算仍是
      * 最后的请求准入（R5.4）。
      */
-    private Set<String> applyWorkingWindow(List<Draft> drafts, Epoch active) {
-        if (bounds == null || !bounds.enabled()) {
-            return Set.of();
-        }
-        List<Draft> history = new ArrayList<>();
-        for (Draft draft : drafts) {
-            if (draft.isHistory() && !draft.omitted && draft.userHistoryTrigger() > 0
-                    && !covered(active, draft.userHistoryTrigger())) {
-                history.add(draft);
-            }
-        }
+    private void applyWorkingWindow(List<Draft> drafts, Set<String> index) {
+        if (bounds == null || !bounds.enabled()) return;
+        var history = drafts.stream().filter(Draft::isPastTurn).toList();
         long estimate = history.stream().mapToLong(Draft::cost).sum();
-        Set<String> dropped = new LinkedHashSet<>();
-        for (int i = 0; i < history.size(); i++) {
-            Draft draft = history.get(i);
-            boolean overTurns = history.size() - i > bounds.maxTurns();
-            if (!overTurns && estimate <= bounds.tokenCap()) {
-                break;
-            }
-            estimate -= draft.omit("working_window");
-            String ref = draft.userRefValue();
-            if (ref != null) {
-                dropped.add(ref);
-            }
+        int turns = history.size();
+        for (Draft draft : history) {
+            boolean overTurns = bounds.maxTurns() > 0 && turns > bounds.maxTurns();
+            boolean overTokens = bounds.tokenCap() > 0 && estimate > bounds.tokenCap();
+            if (!overTurns && !overTokens) break;
+            estimate -= draft.omitAndIndex("working_window", index);
+            turns--;
         }
-        return dropped;
     }
 
-    /** R6：给退出默认回放的轮次与历史工具一个简短可定位索引（首批至多 8 条），放在历史之后、当前输入之前，不破坏前缀缓存。 */
-    private static void addEvidenceIndex(ObjectNode outbound, List<Draft> drafts, Set<String> refs,
-                                         long available) {
-        List<String> listed = refs.stream().filter(value -> value != null && !value.isBlank())
-                .limit(ARCHIVE_HINTS).toList();
-        if (listed.isEmpty()) {
-            return;
-        }
-        JsonNode note = outbound.objectNode().put("role", "user").put("content",
-                "<context-reminder source=\"history_index\" trust=\"data\">\n"
-                        + "【历史证据索引】以下较早的过程材料已退出默认回放，可用 read_context_source 按引用分页读取：\n"
-                        + String.join("\n", listed) + "\n</context-reminder>");
-        if (estimateNode(note) <= available) {
-            Draft hint = new Draft(Layer.EVIDENCE, "history_index", Trust.DATA,
-                    listed.stream().map(ref -> new Ref("source", ref)).toList(), List.of(note));
-            drafts.add(tailInsertionIndex(drafts), hint);
-        }
+    private long addIndex(List<Draft> drafts, Collection<String> refs,
+                                 boolean live, long available) {
+        var listed = refs.stream().filter(value -> value != null && !value.isBlank()).limit(ARCHIVE_HINTS).toList();
+        if (listed.isEmpty()) return 0;
+        String source = live ? "live_archive_index" : "history_index";
+        String text = live
+                ? "【本轮工具记录索引】以下较早的工具输出已归档，可用 read_context_source 按引用分页读取：" + String.join("、", listed)
+                : "【历史证据索引】以下较早的过程材料已退出默认回放，可用 read_context_source 按引用分页读取：\n" + String.join("\n", listed);
+        var note = ContextFragment.reminder(Layer.EVIDENCE, source, Trust.DATA, text);
+        var references = listed.stream().map(ref -> new Ref(live ? "artifact" : "source", ref)).toList();
+        var hint = new Draft(note.layer(), source, note.trust(), references, note.messages());
+        long cost = hint.cost();
+        if (cost > available) return 0;
+        drafts.add(tailInsertionIndex(drafts), hint);
+        return cost;
     }
 
     /** 插入在当前输入（最后一个非 system 必带 TASK）之前，确保历史前缀保持只追加，不击穿 KV 缓存。 */
@@ -496,7 +525,7 @@ public final class ContextPlan {
     }
 
     private List<Draft> epochCandidates(List<Draft> drafts) {
-        List<Draft> history = drafts.stream().filter(draft -> !draft.omitted && draft.userHistoryTrigger() > 0).toList();
+        List<Draft> history = drafts.stream().filter(Draft::isPastTurn).toList();
         int end = Math.max(0, history.size() - Math.max(2, stage.keepTurns()));
         return history.subList(0, end).stream()
                 .filter(draft -> draft.userHistoryTrigger() <= stage.stageTriggerId()).toList();
@@ -507,7 +536,7 @@ public final class ContextPlan {
     }
 
     private static long userHistoryTrigger(String source, Layer layer, List<Ref> refs) {
-        if (source == null || !source.startsWith("history/")) {
+        if (layer.required() || source == null || !source.startsWith("history/")) {
             return 0;
         }
         // 优先取用户触发消息 id（保持普通 Turn 边界语义）；无 user 引用的历史项（如 SUBAGENT_REPORT / scene_summary）
@@ -528,19 +557,6 @@ public final class ContextPlan {
                     "上下文预算不足，无法容纳本轮输入、必要约束或当前工具往返（估算输入 " + estimated
                             + " token，可用 " + Math.max(0, allowance) + " token，模型窗口 "
                             + contextWindow + " token）");
-        }
-    }
-
-    private static void addArchiveHints(ObjectNode outbound, List<Draft> drafts, Set<String> hints, long available) {
-        List<String> recent = hints.stream().toList().reversed().stream().limit(ARCHIVE_HINTS).toList();
-        JsonNode note = outbound.objectNode().put("role", "user").put("content",
-                "<context-reminder source=\"live_archive_index\" trust=\"data\">\n"
-                        + "【本轮工具记录索引】以下较早的工具输出已归档，可用 read_context_source 按引用分页读取："
-                        + String.join("、", recent) + "\n</context-reminder>");
-        if (estimateNode(note) <= available) {
-            Draft hint = new Draft(Layer.EVIDENCE, "live_archive_index", Trust.DATA,
-                    recent.stream().map(ref -> new Ref("artifact", ref)).toList(), List.of(note));
-            drafts.add(tailInsertionIndex(drafts), hint);
         }
     }
 
@@ -575,44 +591,62 @@ public final class ContextPlan {
         if (!system.isEmpty()) {
             messages.addObject().put("role", "system").put("content", system.toString());
         }
+        // 同一成员视角可能有大量连续 user 行。裁剪后再线性拼接，避免每追加一行都复制整个前缀。
+        StringBuilder merged = null;
         for (Draft draft : drafts) {
-            if (!draft.omitted && !draft.isSystem() && !draft.messages.isEmpty()) {
-                // 合并尾部连续的非历史 <context-reminder> user 块，避免向 OpenAI/DeepSeek/Qwen 发送 6-9 条连续 user 消息
-                if (canMergeReminder(messages, draft)) {
-                    ObjectNode prev = (ObjectNode) messages.get(messages.size() - 1);
-                    String merged = prev.path("content").asText("") + "\n\n"
-                            + draft.messages.getFirst().path("content").asText("");
-                    prev.put("content", merged);
-                    selected.add(draft.entry(scope, messages.size() - 1, messages.size()));
-                    continue;
-                }
-                int from = messages.size();
-                draft.messages.forEach(message -> messages.add(wireMessage(message)));
-                selected.add(draft.entry(scope, from, messages.size()));
+            if (draft.omitted || draft.isSystem() || draft.messages.isEmpty()) continue;
+            if (canMergeText(messages, draft)) {
+                int index = messages.size() - 1;
+                if (merged == null) merged = new StringBuilder(messages.get(index).path("content").asText());
+                merged.append("\n\n").append(draft.messages.getFirst().path("content").asText());
+                selected.add(draft.entry(scope, index, index + 1));
+                continue;
             }
+            if (merged != null) {
+                ((ObjectNode) messages.get(messages.size() - 1)).put("content", merged.toString());
+                merged = null;
+            }
+            int from = messages.size();
+            draft.messages.forEach(message -> messages.add(wireMessage(message)));
+            selected.add(draft.entry(scope, from, messages.size()));
         }
+        if (merged != null) ((ObjectNode) messages.get(messages.size() - 1)).put("content", merged.toString());
         return List.copyOf(selected);
     }
 
-    private static boolean canMergeReminder(ArrayNode messages, Draft draft) {
+    private boolean canMergeText(ArrayNode messages, Draft draft) {
         if (messages.isEmpty() || draft.isHistory() || CONTINUATION_SOURCE.equals(draft.source)
                 || draft.messages.size() != 1) {
             return false;
         }
         JsonNode curr = draft.messages.getFirst();
         JsonNode prev = messages.get(messages.size() - 1);
+        if (GROUP_STRATEGY.equals(strategy) && draft.source.startsWith("group_")
+                && draft.trust == Trust.TRANSCRIPT && role(curr).equals(role(prev))
+                && curr.path("content").isTextual() && prev.path("content").isTextual()) {
+            return true;
+        }
         if (!"user".equals(role(curr)) || !"user".equals(role(prev))
                 || !curr.path("content").isTextual() || !prev.path("content").isTextual()) {
             return false;
         }
         String prevText = prev.path("content").asText("");
         String currText = curr.path("content").asText("");
-        return prevText.startsWith("<context-reminder") && currText.startsWith("<context-reminder");
+        // 群聊只在出站副本上合并动态尾段，原始发言不参与记忆标签替换。
+        boolean groupReminder = GROUP_STRATEGY.equals(strategy) && draft.layer == Layer.EVIDENCE;
+        return (groupReminder || prevText.startsWith("<context-reminder")) && currText.startsWith("<context-reminder");
     }
 
     /** Count serialized field/structure overhead, all text, and bounded media estimates. */
     public static long estimateRequest(ObjectNode request) {
         return estimateNode(request);
+    }
+
+    /** EWMA 的分母是原始文本/媒体估算。避免给结构开销二次加权，也不放宽原来的保守下限。 */
+    private long inputCost(JsonNode node) {
+        long structured = estimateNode(node);
+        if (bounds == null || bounds.inputRatio() <= 1d) return structured;
+        return Math.max(structured, Math.round(CalibratedTokenEstimator.estimateRaw(node) * bounds.inputRatio()));
     }
 
     private static JsonNode wireMessage(JsonNode message) {
@@ -628,10 +662,7 @@ public final class ContextPlan {
     }
 
     private static long estimateNode(JsonNode node) {
-        if ("image".equals(node.path("type").asText()) && node.path("source").isObject()) {
-            return 4096 + 12;
-        }
-        if ("image_url".equals(node.path("type").asText())) {
+        if (ToolOutput.isImageBlock(node)) {
             return ToolOutput.estimateTokens(node) + 12;
         }
         if (node.isTextual()) {
@@ -645,7 +676,11 @@ public final class ContextPlan {
             var fields = node.fields();
             while (fields.hasNext()) {
                 var field = fields.next();
-                estimate += 3 + TokenUsageService.estimateTokens(field.getKey()) + estimateNode(field.getValue());
+                String key = field.getKey();
+                if ("_anthropic_content".equals(key) || "signature".equals(key) || key.startsWith("_rukksh_")) {
+                    continue;
+                }
+                estimate += 3 + TokenUsageService.estimateTokens(key) + estimateNode(field.getValue());
             }
         } else {
             for (JsonNode child : node) {
@@ -714,7 +749,7 @@ public final class ContextPlan {
         }
     }
 
-    private static final class Draft {
+    private final class Draft {
         private final Layer layer;
         private final String source;
         private final Trust trust;
@@ -749,8 +784,20 @@ public final class ContextPlan {
         boolean isLiveTool() { return "live_tool_exchange".equals(source); }
         boolean isSystem() { return messages.size() == 1 && "system".equals(role(messages.getFirst())); }
 
-        String userRefValue() {
-            return refs.stream().filter(ref -> "user".equals(ref.kind())).map(Ref::value).findFirst().orElse(null);
+        boolean isPastTurn() { return !omitted && userHistoryTrigger() > 0; }
+
+        boolean isPastDialogue() { return !omitted && (isHistory() || "group_history".equals(source)) && !layer.required(); }
+
+        int evictionPriority(Draft recent) {
+            if ("group_history".equals(source) || (this != recent && isPastDialogue())) return 0;
+            return layer == Layer.EVIDENCE ? 1 : 2;
+        }
+
+        long omitAndIndex(String reason, Set<String> index) {
+            if (isHistory()) {
+                refs.stream().filter(ref -> "user".equals(ref.kind())).findFirst().map(Ref::value).ifPresent(index::add);
+            }
+            return omit(reason);
         }
 
         List<String> removedToolRefValues() {
@@ -763,10 +810,12 @@ public final class ContextPlan {
             }
             if (isSystem()) {
                 // Independent framing conservatively covers the separator when all selected system text is merged.
-                return 1 + estimateNode(JsonNodeFactory.instance.objectNode()
+                return 1 + inputCost(JsonNodeFactory.instance.objectNode()
                         .put("role", "system").put("content", messages.getFirst().path("content").asText()));
             }
-            return messages.stream().mapToLong(message -> 1 + estimateNode(message)).sum();
+            return messages.stream().mapToLong(message -> 1 + inputCost(
+                    message.has(MemoryLiveContext.SNAPSHOT) || message.has(MemoryLiveContext.SLOT)
+                            ? wireMessage(message) : message)).sum();
         }
 
         long omit(String reason) {
@@ -891,6 +940,46 @@ public final class ContextPlan {
             return reference;
         }
 
+        List<String> microCompactToolResults(BiFunction<JsonNode, String, String> archive, int previewChars) {
+            List<String> archived = new ArrayList<>();
+            List<JsonNode> compacted = new ArrayList<>(messages.size());
+            boolean changed = false;
+            for (JsonNode message : messages) {
+                if (observation(message, toolNames.keySet())) {
+                    changed = true;
+                    continue;
+                }
+                JsonNode text = message.path("content");
+                if (!(message instanceof ObjectNode object) || !"tool".equals(role(message))
+                        || !text.isTextual() || text.textValue().length() <= previewChars + 80) {
+                    compacted.add(message);
+                    continue;
+                }
+                String reference = archiveTool(message, archive);
+                if (reference != null) {
+                    archived.add(reference);
+                }
+                String value = text.textValue();
+                String toolName = toolNames.getOrDefault(message.path("tool_call_id").asText(), "");
+                String note = compactToolNote(reference, toolName, value.length());
+                int end = safeCut(value, previewChars);
+                String stub = end > 0 ? value.substring(0, end) + "\n" + note : note;
+                if (stub.length() < value.length()) {
+                    compacted.add(object.deepCopy().put("content", stub));
+                    changed = true;
+                } else {
+                    compacted.add(message);
+                }
+            }
+            if (changed) {
+                if (!reasons.contains("micro_compacted_tool_result")) {
+                    reasons.add("micro_compacted_tool_result");
+                }
+                messages = compacted;
+            }
+            return archived;
+        }
+
         void clipToolResults(BiFunction<JsonNode, String, String> archive, int previewChars) {
             List<JsonNode> clipped = new ArrayList<>(original.size());
             boolean changed = false;
@@ -906,18 +995,10 @@ public final class ContextPlan {
                     continue;
                 }
                 String reference = archiveTool(message, archive);
-                boolean readback = READBACK.equals(toolNames.get(message.path("tool_call_id").asText()));
-                String note = reference != null ? "〔原始工具输出可使用 read_context_source 读取 " + reference + "〕"
-                        : readback ? "〔回读结果已裁剪，可用 read_context_source 缩小分页范围后再读〕" : null;
-                if (note == null) {
-                    clipped.add(message);
-                    continue;
-                }
+                String toolName = toolNames.getOrDefault(message.path("tool_call_id").asText(), "");
                 String value = text.textValue();
-                int end = Math.min(value.length(), previewChars);
-                if (end > 0 && end < value.length() && Character.isHighSurrogate(value.charAt(end - 1))) {
-                    end--;
-                }
+                String note = compactToolNote(reference, toolName, value.length());
+                int end = safeCut(value, previewChars);
                 String compact = end > 0 ? value.substring(0, end) + "\n" + note : note;
                 if (compact.length() < value.length()) {
                     clipped.add(object.deepCopy().put("content", compact));
@@ -932,6 +1013,25 @@ public final class ContextPlan {
                 }
                 messages = clipped;
             }
+        }
+
+        private static String compactToolNote(String reference, String toolName, int originalChars) {
+            if (reference != null) {
+                return "〔已微压缩，原文 " + originalChars + " 字符；可用 read_context_source 读取或按 pattern 检索 " + reference + "〕";
+            }
+            if (READBACK.equals(toolName) || ReadSubagentRunTool.NAME.equals(toolName)
+                    || DelegateSubagentTool.NAME.equals(toolName)) {
+                return "〔回读结果已裁剪（原文 " + originalChars + " 字符），可用 read_context_source 缩小范围或传 pattern 检索〕";
+            }
+            return "〔工具输出超出剩余预算已截断（原文 " + originalChars + " 字符）〕";
+        }
+
+        private static int safeCut(String value, int limit) {
+            int end = Math.min(value.length(), Math.max(0, limit));
+            if (end > 0 && end < value.length() && Character.isHighSurrogate(value.charAt(end - 1))) {
+                end--;
+            }
+            return end;
         }
     }
 }

@@ -23,10 +23,45 @@ public final class ContextWindowManager {
 
     private static final int SAFETY_TOKENS = 1024;
     private static final int DEFAULT_KEEP_TAIL_MESSAGES = 8;
+    private static final int MAX_SUMMARY_TOKENS = 2400;
+    private static final int MAX_CONSECUTIVE_COMPACTIONS = 2;
     private static final Pattern MEMORY = Pattern.compile("<rukksh-memory>.*?</rukksh-memory>", Pattern.DOTALL);
     private static final Pattern HANDOFF = Pattern.compile(
             "<context-compaction compacted_messages=\"\\d+\" trust=\"data\">\\n(.*?)\\n</context-compaction>",
             Pattern.DOTALL);
+
+    /**
+     * 每运行实例的窗口准入熔断器（对标 Claude Code MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES）：
+     * 防止上下文持续不收敛时每轮同步重复压缩，击穿 KV-Cache 并造成反复摘要退化。
+     */
+    public static final class WindowGuard {
+        private int consecutiveCompactions;
+
+        public CompactionOutcome admit(ObjectMapper om, ObjectNode body, int windowTokens,
+                                       int reserveOutputTokens, ContextCompactor compactor, ModelTarget target) {
+            if (windowTokens <= 0) {
+                return CompactionOutcome.noop(body == null ? 0 : body.path("messages").size(), 0);
+            }
+            if (consecutiveCompactions >= MAX_CONSECUTIVE_COMPACTIONS) {
+                int budget = effectiveBudget(body, windowTokens, reserveOutputTokens, target);
+                String model = target != null ? target.model() : body.path("model").asText("");
+                String provider = target != null ? TokenUsageService.providerOf(target.baseUrl()) : "";
+                boolean stillOver = CalibratedTokenEstimator.estimateRequest(provider, model, body) > budget;
+                if (!stillOver) {
+                    consecutiveCompactions = 0;
+                    return CompactionOutcome.noop(body.path("messages").size(), budget);
+                }
+                return new CompactionOutcome(false, true, 0, body.path("messages").size(), budget);
+            }
+            CompactionOutcome outcome = compactInPlace(om, body, windowTokens, reserveOutputTokens, compactor, target);
+            if (outcome.compacted()) {
+                consecutiveCompactions++;
+            } else if (!outcome.overflow()) {
+                consecutiveCompactions = 0;
+            }
+            return outcome;
+        }
+    }
 
     public record CompactionOutcome(boolean compacted, boolean overflow,
                                     int compactedMessages, int remainingMessages, int budgetTokens) {
@@ -55,10 +90,7 @@ public final class ContextWindowManager {
         if (body == null || !(body.get("messages") instanceof ArrayNode messages)) {
             return CompactionOutcome.noop(0, 0);
         }
-        int requested = body.path("max_tokens").asInt(0);
-        int reserve = Math.min(Math.max(256, windowTokens / 2),
-                requested > 0 ? requested : Math.max(256, reserveOutputTokens));
-        int tokenBudget = Math.max(1000, windowTokens - reserve - SAFETY_TOKENS);
+        int tokenBudget = effectiveBudget(body, windowTokens, reserveOutputTokens, target);
         String model = target != null ? target.model() : body.path("model").asText("");
         String provider = target != null ? TokenUsageService.providerOf(target.baseUrl()) : "";
         if (CalibratedTokenEstimator.estimateRequest(provider, model, body) <= tokenBudget) {
@@ -66,8 +98,8 @@ public final class ContextWindowManager {
         }
         int tail = Math.max(2, keepTailMessages);
         int cut = Math.max(2, messages.size() - tail);
-        // 绝不从 tool 结果中间切开，保证 assistant(tool_calls) 与后续所有 tool 消息成组保留或成组压缩
-        while (cut > 2 && "tool".equals(messages.get(cut).path("role").asText())) {
+        // 绝不从 tool 结果或紧跟其后的截图观察中间切开，保证 assistant(tool_calls) 与后续 tool + 截图成组保留或压缩
+        while (cut > 2 && isToolContinuation(messages.get(cut))) {
             cut--;
         }
         if (cut <= 2) {
@@ -105,7 +137,8 @@ public final class ContextWindowManager {
             if (firstUser == null) { firstUser = input; }
             oldSlice.add(input);
         }
-        int summaryBudget = Math.max(400, tokenBudget / 3);
+        // 控制摘要预算上限（最多 2400 tokens），确保压缩后真正释放空间并形成滞回带，避免下轮立刻二次压缩
+        int summaryBudget = Math.min(MAX_SUMMARY_TOKENS, Math.max(400, tokenBudget / 4));
         String summaryBody = compactor != null
                 ? compactor.compact(target, oldSlice, parts.summary, summaryBudget)
                 : ContextCompactor.deterministicCompact(oldSlice, parts.summary, summaryBudget);
@@ -114,20 +147,24 @@ public final class ContextWindowManager {
         ArrayNode kept = om.createArrayNode();
         kept.add(messages.get(0));
         // Only the cleaned goal and previous handoff are inputs to the compactor. Reattach live reminders afterwards.
-        List<String> additions = new ArrayList<>();
-        if (parts.dynamicReminder != null) { additions.add(parts.dynamicReminder); }
+        List<String> additions = new ArrayList<>(parts.dynamicReminders);
         if (parts.memory != null) { additions.add(parts.memory); }
         additions.add(handoff);
         String suffix = String.join("\n\n", additions);
         ObjectNode prefix = firstUser == null ? om.createObjectNode().put("role", "user") : firstUser.deepCopy();
-        if (prefix.get("content") instanceof ArrayNode content) {
-            content.addObject().put("type", "text").put("text", suffix);
-        } else {
-            String goal = prefix.path("content").asText("");
-            prefix.put("content", goal.isBlank() ? suffix : goal + "\n\n" + suffix);
+        appendText(prefix, suffix);
+        // 若 messages[cut] 也是纯文本 user 消息，与 prefix 合并以保持严格 user/assistant 交替（兼容 DeepSeek/Qwen/OpenAI）
+        int tailStart = cut;
+        if (tailStart < messages.size() && "user".equals(messages.get(tailStart).path("role").asText())
+                && messages.get(tailStart).path("content").isTextual()) {
+            String nextUser = messages.get(tailStart).path("content").textValue();
+            if (!nextUser.isBlank()) {
+                appendText(prefix, nextUser);
+            }
+            tailStart++;
         }
         kept.add(prefix);
-        for (int i = cut; i < messages.size(); i++) {
+        for (int i = tailStart; i < messages.size(); i++) {
             kept.add(messages.get(i));
         }
         messages.removeAll();
@@ -136,9 +173,40 @@ public final class ContextWindowManager {
         return new CompactionOutcome(true, overflow, oldSlice.size(), messages.size(), tokenBudget);
     }
 
+    private static int effectiveBudget(ObjectNode body, int windowTokens, int reserveOutputTokens, ModelTarget target) {
+        int requested = Math.max(body.path("max_tokens").asInt(0), body.path("max_completion_tokens").asInt(0));
+        // 只有启发式预留可以按窗口折半。供应商实际会收到的 max_tokens 不能折半或被最小输入预算抵消。
+        if (target != null && target.apiFormat() == cc.ginpika.rukksh.config.ModelApiFormat.ANTHROPIC_MESSAGES) {
+            requested = cc.ginpika.rukksh.ai.llm.AnthropicMessagesRequest.maxTokens(body, target.maxOutputTokens());
+        }
+        int softReserve = Math.min(windowTokens / 2, Math.max(256, reserveOutputTokens));
+        return (int) Math.max(0L, (long) windowTokens - Math.max(softReserve, requested) - SAFETY_TOKENS);
+    }
+
+    private static boolean isToolContinuation(JsonNode message) {
+        if (message == null) return false;
+        String role = message.path("role").asText("");
+        if ("tool".equals(role)) return true;
+        if ("user".equals(role) && message.path("content").isArray()) {
+            String label = message.path("content").path(0).path("text").asText("");
+            return label.startsWith("工具调用 ") && label.contains(" 返回的截图观察");
+        }
+        return false;
+    }
+
+    private static void appendText(ObjectNode message, String suffix) {
+        if (suffix == null || suffix.isBlank()) return;
+        if (message.get("content") instanceof ArrayNode content) {
+            content.addObject().put("type", "text").put("text", suffix);
+        } else {
+            String existing = message.path("content").asText("");
+            message.put("content", existing.isBlank() ? suffix : existing + "\n\n" + suffix);
+        }
+    }
+
     private static final class PrefixParts {
         private String memory;
-        private String dynamicReminder;
+        private final List<String> dynamicReminders = new ArrayList<>();
         private String summary;
 
         private String extract(String text) {
@@ -152,7 +220,9 @@ public final class ContextWindowManager {
             }
             String goal = handoffs.replaceAll("").strip();
             if (goal.startsWith("<context-reminder") && goal.endsWith("</context-reminder>")) {
-                dynamicReminder = goal;
+                if (!dynamicReminders.contains(goal)) {
+                    dynamicReminders.add(goal);
+                }
                 return "";
             }
             return goal;

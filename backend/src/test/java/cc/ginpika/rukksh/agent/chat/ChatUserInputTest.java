@@ -59,9 +59,11 @@ class ChatUserInputTest {
         });
         var recorder = mock(ToolExecutionRecorder.class);
         when(recorder.record(any(), any(), any(), any(), any())).thenAnswer(inv -> inv.<Supplier<String>>getArgument(4).get());
+        when(recorder.recordResult(any(), any(), any(), any(), any())).thenAnswer(inv ->
+                inv.<Supplier<cc.ginpika.rukksh.ai.core.tool.ToolResult>>getArgument(4).get().content());
         return new ChatTurnRunner(new AgentRuntime(client), recorder, settings, sessions, messages, om, tools,
                 mock(SubagentToolPort.class), mock(MemoryWriter.class), mock(ProjectStore.class), mock(ChatTaskRunner.class),
-                mock(TurnStore.class), mock(SessionTodoService.class), context, dispatcher, mock(ChatTurnCompletion.class));
+                mock(TurnStore.class), mock(SessionTodoService.class), context, dispatcher, mock(ChatTurnCompletion.class), new ChatLiveStore());
     }
     private void responses(ObjectNode... responses) {
         org.mockito.stubbing.Answer<OpenAiChatClient.RawResult> reply = inv -> {

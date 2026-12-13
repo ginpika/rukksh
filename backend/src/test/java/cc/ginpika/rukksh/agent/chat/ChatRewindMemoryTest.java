@@ -234,4 +234,52 @@ class ChatRewindMemoryTest {
             assertEquals(2, f.messages.listBySession("s").size());
         }
     }
+
+    @Test void revokingAShareAndClosingWorkInvalidateTheNextAttemptWithoutRevision() throws Exception {
+        try (var f = new Fixture()) {
+            var scope = MemoryExec.chat("peer", null, "s", "turn", false);
+            var shares = new MemoryShareStore(f.jdbc);
+            long item = f.item("other", "临时共享", null);
+            long grant = shares.publish(item, "AGENT", "builtin", null, "agent", "peer", null);
+            long work = f.works.add("s", null, "peer", null, "progress", null, "旧状态", null, null, null);
+            var store = new MemorySnapshotStore(f.jdbc);
+            var live = new MemoryLiveContext(f.items, f.works);
+            var initial = new MemorySnapshot("turn", scope, store.watermark(),
+                    List.of(f.items.visibleById(scope, item).orElseThrow()),
+                    List.of(f.works.findById(work).orElseThrow()), 1, 0);
+            assertTrue(initial.watermark() > 0);
+            assertEquals(1, live.revalidate(initial, scope).items().size());
+            assertEquals(1, live.revalidate(initial, scope).work().size());
+            shares.revoke(grant);
+            f.works.setStatus(work, "archived");
+            assertEquals(initial.watermark(), store.watermark());
+            var refreshed = live.revalidate(initial, scope);
+            assertTrue(refreshed.items().isEmpty() && refreshed.work().isEmpty());
+        }
+    }
+
+    @Test void legacyEventLookupMustMatchGraphProjectAndIdentity() throws Exception {
+        try (var f = new Fixture()) {
+            var origin = f.scope("s", null);
+            f.events.append(origin, "chat_message:7", "chat", "user", null, "私有", "chat_message", 7);
+            var project = MemoryExec.chat("builtin", "project", "s", null, false);
+            assertTrue(f.events.window(project, null, null, null, null, List.of(), 10).isEmpty());
+            f.jdbc.update("UPDATE memory_event SET identity=NULL");
+            assertTrue(f.events.window(origin, null, null, null, null, List.of(), 10).isEmpty());
+        }
+    }
+
+    @Test void heartbeatCannotReuseTemporaryOrGroupConversationByTitleOrId() throws Exception {
+        try (var f = new Fixture()) {
+            var threads = new ChatThreads(f.sessions, f.messages, f.turns);
+            f.sessions.setMemoryOff("s", true);
+            f.jdbc.update("UPDATE hub_session SET mode='group', title='测试' WHERE id='other'");
+            String target = threads.openOrCreate("测试");
+            assertFalse(List.of("s", "other").contains(target));
+            assertEquals(target, threads.openOrCreate("测试"));
+            assertTrue(threads.appendAssistantMessage("s", "通知").isEmpty());
+            assertTrue(threads.appendAssistantMessage("other", "通知").isEmpty());
+            assertTrue(threads.appendAssistantMessage(target, "通知").isPresent());
+        }
+    }
 }

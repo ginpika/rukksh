@@ -9,13 +9,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import org.jsoup.Jsoup;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /** All Playwright objects live on one dedicated thread; HTTP and Agent threads never touch them. */
 @Service
 public class WebBrowserService {
+    private static final Logger log = LoggerFactory.getLogger(WebBrowserService.class);
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "web-browser"); t.setDaemon(true); return t;
     });
@@ -30,6 +35,9 @@ public class WebBrowserService {
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private long selectionOrder;
     private final Map<String, OwnedCapture> captures = new LinkedHashMap<>();
+    private record Subscription(String userOwner, Consumer<WebDtos.BrowserEvent> listener) {}
+    private final CopyOnWriteArrayList<Subscription> eventListeners = new CopyOnWriteArrayList<>();
+    private final AtomicLong eventSeq = new AtomicLong();
     private Playwright playwright;
     private Browser browser;
     private final String readability;
@@ -37,18 +45,53 @@ public class WebBrowserService {
 
     private static class Session {
         final String id = UUID.randomUUID().toString();
-        final String owner, chat;
+        final String owner;
+        String chat;
+        boolean shared;
         final BrowserContext context;
-        final boolean interactive;
         final Page page;
         int status;
         long touched = System.currentTimeMillis();
         long selected;
-        Session(String owner, String chat, BrowserContext context, boolean interactive) {
-            this.owner = owner; this.chat = chat; this.context = context; this.interactive = interactive; this.page = context.newPage();
+        String lastAction;
+        String lastDetail;
+        String lastActor;
+        Double lastX;
+        Double lastY;
+        long updatedAt = System.currentTimeMillis();
+        Session(String owner, String chat, boolean shared, BrowserContext context) {
+            this.owner = owner; this.chat = chat; this.shared = shared; this.context = context; this.page = context.newPage();
+        }
+        String ownerKind() { return owner != null && owner.startsWith("human:") ? "user" : "agent"; }
+        String agentId() {
+            if (owner == null || !owner.startsWith("agent:")) return null;
+            int second = owner.indexOf(':', 6);
+            return second > 6 ? owner.substring(6, second) : owner.substring(6);
         }
     }
     private record OwnedCapture(String owner, WebDtos.Capture capture) {}
+
+    public Runnable subscribe(Consumer<WebDtos.BrowserEvent> listener) {
+        return subscribe(null, listener);
+    }
+
+    public Runnable subscribe(String userOwner, Consumer<WebDtos.BrowserEvent> listener) {
+        Subscription sub = new Subscription(userOwner, listener);
+        eventListeners.add(sub);
+        return () -> eventListeners.remove(sub);
+    }
+
+    private boolean hasListeners() {
+        return !eventListeners.isEmpty();
+    }
+
+    private void publish(Session s, WebDtos.BrowserEvent event) {
+        for (var sub : eventListeners) {
+            if (sub.userOwner() != null && !isHumanAccessible(s, sub.userOwner())) continue;
+            try { sub.listener().accept(event); }
+            catch (Exception e) { log.debug("忽略浏览器事件订阅者异常：{}", e.getMessage()); }
+        }
+    }
 
     public WebBrowserService(WebUrlPolicy policy, ObjectMapper om,
             @Value("${rukksh.web.executable-path:}") String executable,
@@ -89,16 +132,31 @@ public class WebBrowserService {
         if (playwright != null) playwright.close();
         playwright = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
         BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(headless)
-                .setChannel("chromium").setTimeout(30_000).setChromiumSandbox(true)
+                .setTimeout(30_000).setChromiumSandbox(true)
                 .setIgnoreDefaultArgs(List.of("--enable-automation"))
                 .setArgs(List.of("--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled", "--window-size=1280,800"));
         if (!proxyServer.isBlank()) options.setProxy(proxyServer);
-        if (!executable.isBlank()) options.setExecutablePath(Path.of(executable));
-        else if (System.getProperty("os.name").toLowerCase().contains("win")) {
-            for (String path : List.of("C:/Program Files/Google/Chrome/Application/chrome.exe",
-                    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")) {
-                if (Files.isRegularFile(Path.of(path))) { options.setExecutablePath(Path.of(path)); break; }
+        Path resolvedExecutable = null;
+        if (!executable.isBlank()) {
+            resolvedExecutable = Path.of(executable);
+        } else {
+            String os = System.getProperty("os.name", "").toLowerCase();
+            List<String> candidates = os.contains("win")
+                    ? List.of("C:/Program Files/Google/Chrome/Application/chrome.exe",
+                            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
+                    : os.contains("mac")
+                            ? List.of("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                                    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                                    "/Applications/Chromium.app/Contents/MacOS/Chromium")
+                            : List.of("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser");
+            for (String path : candidates) {
+                if (Files.isRegularFile(Path.of(path))) { resolvedExecutable = Path.of(path); break; }
             }
+        }
+        if (resolvedExecutable != null) {
+            options.setExecutablePath(resolvedExecutable);
+        } else {
+            options.setChannel("chromium");
         }
         try {
             browser = playwright.chromium().launch(options);
@@ -112,7 +170,7 @@ public class WebBrowserService {
         }
     }
 
-    private Session newSession(String owner, String chat, boolean interactive) {
+    private Session newSession(String owner, String chat, boolean shared) {
         launch();
         if (sessions.size() >= 8) throw new IllegalStateException("浏览器会话已达 8 个，请先关闭不用的浏览器");
         BrowserContext context = browser.newContext(new Browser.NewContextOptions()
@@ -123,22 +181,17 @@ public class WebBrowserService {
         context.route("**/*", route -> {
             try {
                 String method = route.request().method();
-                if (!interactive && !Set.of("GET", "HEAD", "OPTIONS").contains(method)) { route.abort(); return; }
+                if (!Set.of("GET", "HEAD", "OPTIONS").contains(method)) { route.abort(); return; }
                 policy.validate(route.request().url());
                 route.resume();
             } catch (Exception e) { route.abort(); }
         });
-        context.routeWebSocket("**/*", socket -> {
-            try {
-                if (!interactive) { socket.close(new WebSocketRoute.CloseOptions().setCode(1008).setReason("Read-only browser")); return; }
-                policy.validate(socket.url().replaceFirst("(?i)^wss:","https:").replaceFirst("(?i)^ws:","http:"));
-                socket.connectToServer();
-            } catch (Exception e) { socket.close(new WebSocketRoute.CloseOptions().setCode(1008).setReason("Public connections only")); }
-        });
+        context.routeWebSocket("**/*", socket ->
+                socket.close(new WebSocketRoute.CloseOptions().setCode(1008).setReason("Read-only browser")));
         context.addInitScript("window.RTCPeerConnection = undefined;");
         context.setDefaultTimeout(8_000);
         context.setDefaultNavigationTimeout(25_000);
-        Session session = new Session(owner, chat, context, interactive);
+        Session session = new Session(owner, chat, shared, context);
         session.page.onResponse(response -> {
             if (response.request().isNavigationRequest() && response.request().frame() == session.page.mainFrame()) session.status = response.status();
         });
@@ -154,9 +207,20 @@ public class WebBrowserService {
         session.selected = ++selectionOrder;
     }
 
+    private boolean isVisibleTo(Session s, String owner, String chat) {
+        if (s.owner.equals(owner) && Objects.equals(chat, s.chat)) return true;
+        // User-opened co-browsing tabs explicitly shared with AI are readable & operable by the Agent.
+        return owner != null && owner.startsWith("agent:") && s.shared && s.owner.startsWith("human:")
+                && (s.chat == null || Objects.equals(chat, s.chat));
+    }
+
+    private boolean isHumanAccessible(Session s, String userOwner) {
+        return s.owner.equals(userOwner) || (userOwner != null && userOwner.startsWith("human:") && s.owner.startsWith("agent:"));
+    }
+
     private Session session(String id, String owner) {
         Session session = sessions.get(id);
-        if (session == null || !session.owner.equals(owner)) throw new IllegalArgumentException("浏览器会话不存在或不属于当前执行，请重新打开");
+        if (session == null || !isHumanAccessible(session, owner)) throw new IllegalArgumentException("浏览器会话不存在或不属于当前执行，请重新打开");
         touch(session);
         return session;
     }
@@ -164,16 +228,17 @@ public class WebBrowserService {
     private Session currentSession(String owner, String chat) {
         if (chat == null || chat.isBlank()) return null;
         return sessions.values().stream()
-                .filter(s -> s.owner.equals(owner) && chat.equals(s.chat))
+                .filter(s -> isVisibleTo(s, owner, chat))
                 .max(Comparator.comparingLong(s -> s.selected)).orElse(null);
     }
 
     private Session resolveSession(String id, String owner, String chat) {
         if (id != null && !id.isBlank()) {
             Session s = sessions.get(id);
-            if (s == null || !s.owner.equals(owner) || !Objects.equals(s.chat, chat))
+            if (s == null || !isVisibleTo(s, owner, chat))
                 throw new IllegalArgumentException("浏览器会话不存在或不属于当前会话，请先 list 查看已有页面");
-            return session(id, owner);
+            touch(s);
+            return s;
         }
         Session s = currentSession(owner, chat);
         if (s == null) throw new IllegalArgumentException("当前没有打开的网页，请先 open 一个网页");
@@ -185,23 +250,13 @@ public class WebBrowserService {
         return execute(() -> {
             Session current = currentSession(owner, chat);
             return sessions.values().stream()
-                    .filter(s -> s.owner.equals(owner) && Objects.equals(chat, s.chat))
-                    .map(s -> new WebDtos.BrowserTab(s.id, s.page.url(), s.page.title(), s == current))
+                    .filter(s -> isVisibleTo(s, owner, chat))
+                    .map(s -> new WebDtos.BrowserTab(s.id, s.page.url(), s.page.title(), s == current, s.ownerKind()))
                     .toList();
         });
     }
 
     public WebDtos.BrowserView command(String owner, String chat, WebDtos.Command command, boolean screenshot) {
-        return command(owner,chat,command,screenshot,false);
-    }
-
-    /** Only an authenticated human controller can create or operate an interactive economic browser. */
-    public WebDtos.BrowserView interactiveCommand(String owner, WebDtos.Command command) {
-        if (!owner.startsWith("human:")) throw new IllegalArgumentException("交互浏览器仅向用户开放");
-        return command(owner,null,command,true,true);
-    }
-
-    private WebDtos.BrowserView command(String owner, String chat, WebDtos.Command command, boolean screenshot, boolean interactive) {
         if (command == null || command.action() == null) throw new IllegalArgumentException("缺少浏览器 action");
         return execute(() -> {
             boolean implicit = command.browserId() == null || command.browserId().isBlank();
@@ -211,15 +266,99 @@ public class WebBrowserService {
                     || ("open".equals(command.action()) && implicit && currentSession(owner, chat) == null);
             if ("new_tab".equals(command.action()) && !implicit)
                 throw new IllegalArgumentException("new_tab 不接受 browser_id；导航已有页面请使用 open");
-            Session s = creating ? newSession(owner, chat, interactive) : resolveSession(command.browserId(), owner, chat);
-            if (s.interactive != interactive && !"read".equals(command.action())) throw new IllegalArgumentException("浏览器用途不匹配，请重新打开");
-            Page page = s.page;
-            try {
+            Session s = creating ? newSession(owner, chat, false) : resolveSession(command.browserId(), owner, chat);
+            String actor = owner != null && owner.startsWith("human:") ? "user" : "agent";
+            String actorAgent = s.agentId() != null ? s.agentId() : parseAgentId(owner);
+            return performAction(s, command, url, creating, actor, actorAgent, screenshot);
+        });
+    }
+
+    public List<WebDtos.LiveBrowserView> liveViews(String userOwner) {
+        return execute(() -> {
+            List<WebDtos.LiveBrowserView> result = new ArrayList<>();
+            for (Session s : sessions.values()) {
+                if (!isHumanAccessible(s, userOwner) || s.page.isClosed()) continue;
+                result.add(passiveLiveView(s, true));
+            }
+            return result;
+        });
+    }
+
+    public WebDtos.LiveBrowserView openForUser(String userOwner, WebDtos.OpenBrowserRequest request) {
+        if (request == null || request.url() == null || request.url().isBlank())
+            throw new IllegalArgumentException("请输入要打开的网页地址");
+        return execute(() -> {
+            String url = policy.validate(request.url());
+            boolean hasId = request.browserId() != null && !request.browserId().isBlank();
+            boolean shared = request.shared() == null || request.shared();
+            String chat = request.chatSessionId() != null && !request.chatSessionId().isBlank() ? request.chatSessionId() : null;
+            Session s;
+            boolean creating;
+            if (hasId && sessions.containsKey(request.browserId())) {
+                s = session(request.browserId(), userOwner);
+                if (request.shared() != null && s.owner.equals(userOwner)) s.shared = shared;
+                creating = false;
+            } else {
+                s = newSession(userOwner, chat, shared);
+                creating = true;
+            }
+            WebDtos.Command cmd = new WebDtos.Command(s.id, "open", url, null, null, 0, null, null);
+            WebDtos.BrowserView view = performAction(s, cmd, url, creating, "user", s.agentId(), true);
+            return toLiveView(s, view);
+        });
+    }
+
+    public WebDtos.LiveBrowserView interactAsUser(String userOwner, String browserId, WebDtos.Command command) {
+        if (command == null || command.action() == null) throw new IllegalArgumentException("缺少浏览器 action");
+        return execute(() -> {
+            Session s = session(browserId, userOwner);
+            boolean opening = "open".equals(command.action());
+            String url = opening ? policy.validate(command.url()) : null;
+            WebDtos.BrowserView view = performAction(s, command, url, false, "user", s.agentId(), true);
+            return view == null ? null : toLiveView(s, view);
+        });
+    }
+
+    public WebDtos.LiveBrowserView updateSharing(String userOwner, String browserId, boolean shared, String chatSessionId) {
+        return execute(() -> {
+            Session s = session(browserId, userOwner);
+            s.shared = shared;
+            if (chatSessionId != null) s.chat = chatSessionId.isBlank() ? null : chatSessionId;
+            s.lastAction = "sharing";
+            s.lastDetail = shared ? "已开启 AI 随行协作" : "已切换为仅自己可见";
+            s.lastActor = "user";
+            s.lastX = null;
+            s.lastY = null;
+            s.updatedAt = System.currentTimeMillis();
+            WebDtos.LiveBrowserView view = passiveLiveView(s, hasListeners());
+            if (hasListeners()) {
+                publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "sharing", s.id, s.chat,
+                        s.ownerKind(), "user", s.agentId(), "sharing", s.lastDetail,
+                        null, null, view.url(), view.title(), s.shared, view.blocked(), view.screenshot(), s.updatedAt));
+            }
+            return view;
+        });
+    }
+
+    private static String parseAgentId(String owner) {
+        if (owner == null || !owner.startsWith("agent:")) return null;
+        int second = owner.indexOf(':', 6);
+        return second > 6 ? owner.substring(6, second) : owner.substring(6);
+    }
+
+    private WebDtos.BrowserView performAction(Session s, WebDtos.Command command, String validatedUrl,
+            boolean creating, String actor, String actorAgent, boolean requestScreenshot) {
+        Page page = s.page;
+        Double actionX = command.x() == null ? null : command.x().doubleValue();
+        Double actionY = command.y() == null ? null : command.y().doubleValue();
+        String detail = describeAction(command, validatedUrl, null);
+        try {
             switch (command.action()) {
                 case "open", "new_tab" -> {
+                    boolean implicit = command.browserId() == null || command.browserId().isBlank();
                     // A model may repeat open after losing tool history. Preserve the live DOM and scroll position.
-                    if (!creating && implicit && url.equals(page.url())) break;
-                    Response response = page.navigate(url, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+                    if (!creating && implicit && validatedUrl.equals(page.url())) break;
+                    Response response = page.navigate(validatedUrl, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
                     policy.validate(page.url());
                     if (response != null && response.status() >= 400 && response.status() != 403 && response.status() != 429)
                         throw new IllegalStateException("网页返回 HTTP " + response.status());
@@ -232,48 +371,152 @@ public class WebBrowserService {
                         break;
                     }
                     Locator target = target(page, command.ref());
+                    var meta = inspectLocator(target);
+                    if (meta != null) {
+                        actionX = meta.x(); actionY = meta.y();
+                        detail = describeAction(command, validatedUrl, meta.label());
+                    }
                     target.evaluate("e => { if(e.tagName === 'A') e.target='_self'; }");
                     target.click();
                 }
-                case "fill" -> target(page, command.ref()).fill(command.text() == null ? "" : command.text());
+                case "fill" -> {
+                    Locator target = target(page, command.ref());
+                    var meta = inspectLocator(target);
+                    if (meta != null) {
+                        actionX = meta.x(); actionY = meta.y();
+                        detail = describeAction(command, validatedUrl, meta.label());
+                    }
+                    target.fill(command.text() == null ? "" : command.text());
+                }
                 case "press" -> {
                     String key = command.text() == null ? "Enter" : command.text();
                     if (!Set.of("Enter", "Tab", "Escape", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Backspace", "Delete", "ControlOrMeta+A", "+", "-").contains(key)) throw new IllegalArgumentException("不支持的按键");
                     if (command.ref() == null) page.keyboard().press(key);
-                    else target(page, command.ref()).press(key);
+                    else {
+                        Locator target = target(page, command.ref());
+                        var meta = inspectLocator(target);
+                        if (meta != null) { actionX = meta.x(); actionY = meta.y(); }
+                        target.press(key);
+                    }
                 }
                 case "type" -> {
                     if (command.text() == null || command.text().length() > 4000) throw new IllegalArgumentException("输入文字最多 4000 字符");
                     page.keyboard().insertText(command.text());
                 }
-                case "double_click" -> page.mouse().dblclick(coordinate(command.x(),1279), coordinate(command.y(),799));
+                case "double_click" -> page.mouse().dblclick(coordinate(command.x(), 1279), coordinate(command.y(), 799));
                 case "drag" -> {
-                    double x = coordinate(command.x(),1279), y = coordinate(command.y(),799);
+                    double x = coordinate(command.x(), 1279), y = coordinate(command.y(), 799);
                     if (command.deltaX() == null || command.deltaY() == null) throw new IllegalArgumentException("缺少拖动终点");
-                    double endX = coordinate(x + command.deltaX(),1279), endY = coordinate(y + command.deltaY(),799);
-                    page.mouse().move(x,y); page.mouse().down();
-                    try { page.mouse().move(endX,endY,new Mouse.MoveOptions().setSteps(12)); }
+                    double endX = coordinate(x + command.deltaX(), 1279), endY = coordinate(y + command.deltaY(), 799);
+                    page.mouse().move(x, y); page.mouse().down();
+                    try { page.mouse().move(endX, endY, new Mouse.MoveOptions().setSteps(12)); }
                     finally { page.mouse().up(); }
                 }
                 case "scroll" -> {
-                    if (command.x() != null && command.y() != null)
-                        page.mouse().move(Math.max(0, Math.min(1279, command.x())), Math.max(0, Math.min(799, command.y())));
-                    else page.mouse().move(640, 400);
+                    double sx = command.x() != null ? Math.max(0, Math.min(1279, command.x())) : 640;
+                    double sy = command.y() != null ? Math.max(0, Math.min(799, command.y())) : 400;
+                    actionX = sx; actionY = sy;
+                    page.mouse().move(sx, sy);
                     double dx = wheelDelta(command.deltaX() == null ? 0 : command.deltaX());
                     double dy = wheelDelta(command.deltaY() == null ? ("up".equals(command.text()) ? -650 : 650) : command.deltaY());
                     page.mouse().wheel(dx, dy);
                 }
                 case "back" -> page.goBack(new Page.GoBackOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
-                case "close" -> { s.context.close(); sessions.remove(s.id); return null; }
+                case "forward" -> page.goForward(new Page.GoForwardOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+                case "reload" -> page.reload(new Page.ReloadOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+                case "close" -> {
+                    String lastUrl = page.isClosed() ? "" : page.url();
+                    String lastTitle = page.isClosed() ? "" : page.title();
+                    s.context.close();
+                    sessions.remove(s.id);
+                    if (hasListeners()) {
+                        publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "closed", s.id, s.chat,
+                                s.ownerKind(), actor, actorAgent, "close", "关闭网页标签",
+                                null, null, lastUrl, lastTitle, s.shared, false, null, System.currentTimeMillis()));
+                    }
+                    return null;
+                }
                 default -> throw new IllegalArgumentException("不支持的浏览器 action");
             }
             if (!page.url().equals("about:blank")) policy.validate(page.url());
-            return observe(s, command.offset() == null ? 0 : command.offset(), screenshot);
-            } catch (Exception e) {
-                if (creating) { s.context.close(); sessions.remove(s.id); }
-                throw e;
+            boolean needScreen = requestScreenshot || hasListeners();
+            WebDtos.BrowserView view = observe(s, command.offset() == null ? 0 : command.offset(), needScreen);
+            long now = System.currentTimeMillis();
+            s.lastAction = command.action();
+            s.lastDetail = detail;
+            s.lastActor = actor;
+            s.lastX = actionX;
+            s.lastY = actionY;
+            s.updatedAt = now;
+            if (hasListeners()) {
+                publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), creating ? "opened" : "action",
+                        s.id, s.chat, s.ownerKind(), actor, actorAgent, command.action(), detail,
+                        actionX, actionY, view.url(), view.title(), s.shared, view.blocked(), view.screenshot(), now));
             }
-        });
+            return requestScreenshot ? view : new WebDtos.BrowserView(view.browserId(), view.chatSessionId(),
+                    view.url(), view.title(), view.text(), view.totalChars(), view.offset(),
+                    view.elements(), view.blocked(), null);
+        } catch (Exception e) {
+            if (creating) { s.context.close(); sessions.remove(s.id); }
+            throw e;
+        }
+    }
+
+    private record LocatorMeta(Double x, Double y, String label) {}
+
+    private LocatorMeta inspectLocator(Locator locator) {
+        try {
+            BoundingBox box = locator.boundingBox();
+            Double x = box != null ? Math.max(0, Math.min(1279, box.x + box.width / 2.0)) : null;
+            Double y = box != null ? Math.max(0, Math.min(799, box.y + box.height / 2.0)) : null;
+            Object rawLabel = locator.evaluate("e => (e.getAttribute('aria-label') || e.innerText || e.placeholder || e.name || '').trim().slice(0, 48)");
+            String label = rawLabel == null ? "" : String.valueOf(rawLabel).replaceAll("\\s+", " ").trim();
+            return new LocatorMeta(x, y, label);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String describeAction(WebDtos.Command command, String url, String elementLabel) {
+        String label = elementLabel != null && !elementLabel.isBlank() ? "「" + elementLabel + "」" : "";
+        return switch (command.action()) {
+            case "open", "new_tab" -> "打开 " + (url != null ? url : "");
+            case "read" -> "阅读当前网页";
+            case "click" -> label.isEmpty() ? "点击页面位置" : "点击 " + label;
+            case "double_click" -> "双击页面位置";
+            case "fill" -> {
+                String text = command.text() == null ? "" : command.text().trim();
+                String snippet = text.length() > 24 ? text.substring(0, 24) + "…" : text;
+                yield "填写" + label + (snippet.isEmpty() ? "" : "：" + snippet);
+            }
+            case "type" -> "输入文字";
+            case "press" -> "按键 " + (command.text() == null ? "Enter" : command.text());
+            case "scroll" -> {
+                boolean up = "up".equals(command.text()) || (command.deltaY() != null && command.deltaY() < 0);
+                yield up ? "向上滚动网页" : "向下滚动网页";
+            }
+            case "drag" -> "拖动页面";
+            case "back" -> "返回上一页";
+            case "forward" -> "前进下一页";
+            case "reload" -> "刷新网页";
+            case "close" -> "关闭网页";
+            default -> command.action();
+        };
+    }
+
+    private WebDtos.LiveBrowserView passiveLiveView(Session s, boolean withScreenshot) {
+        String text = s.page.locator("body").innerText();
+        String screen = withScreenshot ? Base64.getEncoder().encodeToString(
+                s.page.screenshot(new Page.ScreenshotOptions().setType(ScreenshotType.JPEG).setQuality(65).setTimeout(8_000))) : null;
+        return new WebDtos.LiveBrowserView(s.id, s.chat, s.ownerKind(), s.agentId(), s.shared,
+                s.page.url(), s.page.title(), List.of(), isBlocked(s, text), screen,
+                s.lastAction, s.lastDetail, s.lastActor, s.lastX, s.lastY, s.updatedAt);
+    }
+
+    private WebDtos.LiveBrowserView toLiveView(Session s, WebDtos.BrowserView view) {
+        return new WebDtos.LiveBrowserView(s.id, s.chat, s.ownerKind(), s.agentId(), s.shared,
+                view.url(), view.title(), view.elements(), view.blocked(), view.screenshot(),
+                s.lastAction, s.lastDetail, s.lastActor, s.lastX, s.lastY, s.updatedAt);
     }
 
     private Locator target(Page page, String ref) {
@@ -445,7 +688,19 @@ public class WebBrowserService {
 
     private void expire() {
         long threshold = System.currentTimeMillis() - 30 * 60_000;
-        sessions.values().removeIf(s -> { if (s.touched < threshold || s.page.isClosed()) { s.context.close(); return true; } return false; });
+        var it = sessions.values().iterator();
+        while (it.hasNext()) {
+            Session s = it.next();
+            if (s.touched < threshold || s.page.isClosed()) {
+                it.remove();
+                try { s.context.close(); } catch (Exception ignored) { }
+                if (hasListeners()) {
+                    publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "closed", s.id, s.chat,
+                            s.ownerKind(), "system", s.agentId(), "close", "会话超时已关闭",
+                            null, null, "", "", s.shared, false, null, System.currentTimeMillis()));
+                }
+            }
+        }
         captures.values().removeIf(c -> c.capture().capturedAt() < threshold);
     }
 

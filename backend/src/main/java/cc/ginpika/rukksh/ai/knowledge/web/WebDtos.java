@@ -14,10 +14,26 @@ public final class WebDtos {
     }
     public record Element(String ref, String tag, String label, String href) {}
     /** Lightweight session metadata; listing never refreshes element references or takes screenshots. */
-    public record BrowserTab(String browserId, String url, String title, boolean current) {}
+    public record BrowserTab(String browserId, String url, String title, boolean current, String openedBy) {
+        public BrowserTab(String browserId, String url, String title, boolean current) {
+            this(browserId, url, title, current, "agent");
+        }
+    }
     public record BrowserView(String browserId, String chatSessionId, String url, String title,
                               String text, int totalChars, int offset, List<Element> elements,
                               boolean blocked, String screenshot) {}
+    /** Rich live co-browsing view returned to the built-in Dashboard browser window. */
+    public record LiveBrowserView(String browserId, String chatSessionId, String ownerKind, String agentId,
+                                  boolean shared, String url, String title, List<Element> elements,
+                                  boolean blocked, String screenshot, String lastAction, String lastDetail,
+                                  String lastActor, Double lastX, Double lastY, long updatedAt) {}
+    /** Real-time SSE event pushed whenever either Agent or User operates a Playwright tab. */
+    public record BrowserEvent(long seq, String kind, String browserId, String chatSessionId,
+                               String ownerKind, String actor, String agentId, String action,
+                               String detail, Double x, Double y, String url, String title,
+                               boolean shared, boolean blocked, String screenshot, long at) {}
+    public record OpenBrowserRequest(String browserId, String url, String chatSessionId, Boolean shared) {}
+    public record SharingRequest(Boolean shared, String chatSessionId) {}
     public record Paragraph(String id, String text) {}
     public record MediaOptions(Boolean images, Boolean audio, Boolean video) {
         public boolean includeImages() { return images == null || images; }

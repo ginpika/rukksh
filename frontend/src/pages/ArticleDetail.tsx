@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { articleDetail, loginUrlOf, type ArticleDetail } from '../api/client'
 import Toast from '../components/Toast'
 import TocRail, { type TocItem } from '../components/TocRail'
+import { useDashboardTabTitle } from './dashboard/dashboardContext'
 import './knowledge.css'
 
 /** 渲染前预处理：剥离 hexo/hugo front-matter 头部块与 <!--more--> 摘要分割标记（原文存储不动） */
@@ -84,6 +85,7 @@ const MD = {
 /** 文档详情页：渲染 markdown 原文（data/article/{url}.md），左侧悬浮目录 */
 export default function ArticleDetailPage({ url }: { url: string }) {
   const [doc, setDoc] = useState<ArticleDetail | null>(null)
+  useDashboardTabTitle(doc?.title)
   const [loading, setLoading] = useState(true)
   /** 加载失败/文章缺失（err 有值时以错误 message box 提示，页内仅保留返回入口） */
   const [err, setErr] = useState<string | null>(null)

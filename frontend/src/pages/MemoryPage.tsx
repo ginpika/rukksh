@@ -15,12 +15,13 @@ import {
 import { AppIcon } from '../components/AppIcon'
 import type { GalaxyCluster } from './memory/MemoryGalaxy'
 import MemoryInspector from './memory/MemoryInspector'
-import { errorText, expiring, status, time } from './memory/model'
+import { errorText, expiring, ownerNames, status, time } from './memory/model'
 import './memory/memory.css'
 import './memory/memoryGalaxy.css'
 
 const MemoryGalaxy = lazy(() => import('./memory/MemoryGalaxy'))
 
+const clusterId = (item: MemoryItem) => item.agentId || 'shared'
 const MAX_PER_CLUSTER = 40
 const PAGE_SIZE = 20
 const DAY = 86_400_000
@@ -102,9 +103,9 @@ export default function MemoryPage() {
     if (data) {
       const now = data.fetchedAt
       for (const item of data.items) {
-        if (!item.agentId || status(item, now) !== '有效') continue
-        const id = item.agentId
-        if (!agentNames.has(id)) agentNames.set(id, `未登记 Agent · ${id}`)
+        if (status(item, now) !== '有效') continue
+        const id = clusterId(item)
+        if (item.agentId && !agentNames.has(id)) agentNames.set(id, `未登记 Agent · ${id}`)
         const group = grouped.get(id)
         if (group) group.push(item)
         else grouped.set(id, [item])
@@ -118,7 +119,7 @@ export default function MemoryPage() {
     const avatars = new Map(data?.peers.map(peer => [peer.id, peer.avatar]))
     const clusters: GalaxyCluster[] = Array.from(grouped, ([id, items], order) => ({
       id,
-      name: agentNames.get(id) ?? id,
+      name: id === 'shared' ? '未绑定 Agent' : agentNames.get(id) ?? id,
       avatar: avatars.get(id),
       order,
       items: items.sort(newestFirst).slice(0, MAX_PER_CLUSTER),
@@ -130,8 +131,8 @@ export default function MemoryPage() {
   const focusId = focusedCluster?.id ?? null
   const query = search.trim().toLowerCase()
   const scoped = useMemo(() => active.filter(item => (
-    (!focusId || item.agentId === focusId)
-    && (!query || `${item.title ?? ''} ${item.body} ${agentNames.get(item.agentId ?? '') ?? ''}`.toLowerCase().includes(query))
+    (!focusId || clusterId(item) === focusId)
+    && (!query || `${item.title ?? ''} ${item.body} ${agentNames.get(item.agentId ?? '') ?? ownerNames[item.owner ?? ''] ?? ''}`.toLowerCase().includes(query))
   )), [active, focusId, query, agentNames])
   const due = useMemo(() => scoped.filter(item => dueIds.has(item.id)), [scoped, dueIds])
   const results = attentionOnly ? due : scoped
@@ -169,7 +170,7 @@ export default function MemoryPage() {
         <div className="mem-galaxy-heading">
           <h2>记忆星云</h2>
           <dl className="mem-galaxy-stats">
-            <div><dt>Agent 星系</dt><dd>{data ? clusters.length.toLocaleString() : '—'}</dd></div>
+            <div><dt>记忆星系</dt><dd>{data ? clusters.length.toLocaleString() : '—'}</dd></div>
             <div><dt>有效记忆</dt><dd>{data ? active.length.toLocaleString() : '—'}</dd></div>
             <div><dt>近 7 天新增</dt><dd>{data ? recent.toLocaleString() : '—'}</dd></div>
           </dl>
@@ -234,7 +235,7 @@ export default function MemoryPage() {
             <div className="mem-galaxy-scope">
               <AppIcon name="agent" />
               <select aria-label="筛选 Agent" value={focusId ?? ''} onChange={event => changeFocus(event.target.value || null)}>
-                <option value="">全部 Agent</option>
+                <option value="">全部星系</option>
                 {clusters.map(cluster => <option key={cluster.id} value={cluster.id}>{cluster.name}</option>)}
               </select>
               <AppIcon name="chevron-down" size={15} />
@@ -255,7 +256,7 @@ export default function MemoryPage() {
                         <strong>{item.title || item.body || '未命名记忆'}</strong>
                         {item.title && item.body && <span className="mem-galaxy-excerpt">{item.body}</span>}
                         <span className="mem-galaxy-row-meta">
-                          <span className="mem-galaxy-owner">{agentNames.get(item.agentId ?? '')}</span>
+                          <span className="mem-galaxy-owner">{agentNames.get(item.agentId ?? '') ?? ownerNames[item.owner ?? ''] ?? '未绑定 Agent'}</span>
                           <time dateTime={new Date(item.createdAt).toISOString()} title={time(item.createdAt)}>{dateLabel.format(item.createdAt)}</time>
                           {item.pinned && <span>已固定</span>}
                           {dueIds.has(item.id) && <span className="mem-galaxy-due">即将到期</span>}

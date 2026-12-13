@@ -73,7 +73,13 @@ public class MemoryHealthService {
     }
 
     public Report report() {
-        List<MemoryItemStore.ItemRow> all = items.listAll();
+        // 个人记忆体检严格隔离文档知识图谱（owner=KNOWLEDGE）与系统内部锚点/项目文档正本，杜绝跨界误报拥挤度
+        List<MemoryItemStore.ItemRow> all = items.listAll().stream()
+                .filter(it -> !"KNOWLEDGE".equals(it.owner())
+                        && !"project_document".equals(it.sourceKind())
+                        && !"system_anchor".equals(it.sourceKind())
+                        && !"graph_metadata".equals(it.sourceKind()))
+                .toList();
 
         /* ---------- 污染 ---------- */
         int fictionInProfile = 0;

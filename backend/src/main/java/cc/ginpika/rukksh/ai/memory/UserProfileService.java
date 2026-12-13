@@ -95,6 +95,13 @@ public class UserProfileService {
     /** Learn a short-lived observation from a verified user quote in personal mode. */
     @org.springframework.transaction.annotation.Transactional
     public Long learnPreference(MemoryExec exec, String title, String body, String evidenceRefs, Long validUntil) {
+        return learnPreference(exec, title, body, evidenceRefs, validUntil, null, null);
+    }
+
+    /** Learn or renew a soft preference with temporal anchoring, graph triples, salience boost, and repeated promotion. */
+    @org.springframework.transaction.annotation.Transactional
+    public Long learnPreference(MemoryExec exec, String title, String body, String evidenceRefs, Long validUntil,
+                                MemoryTime.Frame time, com.fasterxml.jackson.databind.JsonNode relations) {
         if (exec == null || exec.identityOrInferred() != MemoryIdentity.REAL || body == null || body.isBlank()
                 || !MemoryEvidence.hasUserQuote(evidenceRefs)) {
             return null;
@@ -113,9 +120,25 @@ public class UserProfileService {
         return MemoryScopeCtx.run(exec, () -> {
             var existing = items.findByFingerprint(fingerprint).orElse(null);
             if (existing != null) {
-                if (!MemoryItemStore.SOURCE_AUTO.equals(existing.source())
-                        || !MemoryVocabulary.SRC_INFERRED.equals(existing.sourceKind())
-                        || existing.validUntil() == null || existing.validUntil() > now) {
+                boolean softAuto = MemoryItemStore.SOURCE_AUTO.equals(existing.source())
+                        && MemoryVocabulary.SRC_INFERRED.equals(existing.sourceKind());
+                if (!softAuto) {
+                    return existing.id();
+                }
+                if (existing.validUntil() == null || existing.validUntil() > now) {
+                    // 重复提及同一软偏好：续期 30 天、挂接新证据与三元组、抬升显著性，并在多次印证后提交正式画像候选
+                    long renewed = Math.max(existing.validUntil() == null ? expires : existing.validUntil(), expires);
+                    double boosted = Math.min(0.95d, Math.max(existing.salience(), 0.55d) + 0.12d);
+                    items.renewPreference(existing.id(), renewed, boosted);
+                    items.attachEvidence(existing.id(), evidenceRefs);
+                    if (relations != null && relations.isArray() && !relations.isEmpty()) {
+                        items.attachTriples(existing.id(), relations);
+                    }
+                    String mergedRefs = MemoryEvidence.merge(existing.sourceRefs(), evidenceRefs);
+                    if (MemoryEvidence.count(mergedRefs) >= 2) {
+                        submit(exec, scope, title == null || title.isBlank() ? existing.title() : title,
+                                body, MemoryVocabulary.EVIDENCE_REPEATED, mergedRefs, null);
+                    }
                     return existing.id();
                 }
                 items.setStatus(existing.id(), MemoryVocabulary.STATUS_EXPIRED);
@@ -127,6 +150,13 @@ public class UserProfileService {
                     new MemoryItemStore.Governance(exec.agentOrBuiltin(), MemoryVocabulary.SRC_INFERRED,
                             MemoryVocabulary.EVIDENCE_INFERRED, MemoryVocabulary.RETENTION_NORMAL, MemoryIdentity.REAL),
                     scope, title, body, 0.9, MemoryItemStore.SOURCE_AUTO, expires, evidenceRefs);
+            items.updateSalience(id, 0.65d);
+            if (time != null) {
+                items.setTemporal(id, time);
+            }
+            if (relations != null && relations.isArray() && !relations.isEmpty()) {
+                items.attachTriples(id, relations);
+            }
             embeddings.complementAsync(id);
             return id;
         });

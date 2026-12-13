@@ -12,6 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 /** 来源撤回与派生记忆失效；不写内容指纹墓碑，重新发送仍可学习。 */
 @Repository
 public class MemoryRetractionStore {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore evolution;
     private final JdbcTemplate jdbc;
     private final MemoryItemStore items;
     private final MemoryCandidateStore candidates;
@@ -125,18 +127,29 @@ public class MemoryRetractionStore {
             jdbc.update("INSERT OR IGNORE INTO memory_retracted_source(ref, retracted_at) VALUES(?,?)",
                     ref, System.currentTimeMillis());
         }
-        // Delegated extraction can be linked only by a task reference. Fence queued and leased jobs here.
-        var jobs = jdbc.query("SELECT id, source_refs FROM graph_ingest_job WHERE state IN ('pending','running')",
-                (rs, n) -> new IngestSource(rs.getString(1), rs.getString(2)));
+        // Delegated extraction can be linked only by a task reference. Fence queued/leased jobs and retract their ingest/window episodes too.
+        var jobs = jdbc.query("SELECT id, episode_id, source_refs FROM graph_ingest_job",
+                (rs, n) -> new IngestSource(rs.getString(1), rs.getString(2), rs.getString(3)));
         for (IngestSource job : jobs) {
             if (intersects(job.refs(), refs)) {
-                jdbc.update("UPDATE graph_ingest_job SET state='retracted', lease_token=NULL, lease_until=NULL WHERE id=?",
+                jdbc.update("UPDATE graph_ingest_job SET state='retracted', lease_token=NULL, lease_until=NULL WHERE id=? AND state IN ('pending','running')",
                         job.id());
+                if (job.episodeId() != null && !job.episodeId().isBlank()) {
+                    jdbc.update("UPDATE graph_episode SET status='retracted' WHERE id=?", job.episodeId());
+                }
+                for (String r : MemoryEvidence.references(job.refs())) {
+                    if (r.startsWith("graph_episode:")) {
+                        jdbc.update("UPDATE graph_episode SET status='retracted' WHERE id=?",
+                                r.substring("graph_episode:".length()));
+                    }
+                }
             }
         }
         if(graph!=null) graph.retractSources(refs);
+        if(evolution!=null) evolution.retractBySources(refs);
         for (String turn : turnIds) {
             jdbc.update("DELETE FROM memory_snapshot WHERE turn_id = ?", turn);
+            if (turn.matches("[0-9]+")) jdbc.update("DELETE FROM lesson_delivery WHERE turn_id=?",turn);
         }
         for (Long id : revoked) {
             jdbc.update("UPDATE memory_snapshot SET content_json = NULL "
@@ -160,5 +173,5 @@ public class MemoryRetractionStore {
 
     private record Source(long id, String ref) { }
     private record Work(long id, long task, String ref, long createdAt) { }
-    private record IngestSource(String id, String refs) { }
+    private record IngestSource(String id, String episodeId, String refs) { }
 }

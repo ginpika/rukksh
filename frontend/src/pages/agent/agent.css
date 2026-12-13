@@ -389,3 +389,12 @@
 @media (prefers-reduced-motion: reduce) {
   .sl-chat__reader { animation: none; }
 }
+
+.sl-memory-switch, .sl-history-actions { display:flex; align-items:center; gap:.45rem; font-size:.8rem; color:var(--sl-muted); white-space:nowrap; }
+.sl-history-actions button, .sl-evidence a { cursor:pointer; border-radius:.45rem; padding:.25rem .4rem; }
+.sl-history-actions button:hover, .sl-evidence { background:var(--sl-hover); color:var(--sl-fg); }
+.sl-evidence { border-radius:.8rem; padding:.8rem; font-size:.85rem; }
+.sl-evidence pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:.6rem 0; }
+.sl-evidence a { color:var(--sl-accent); }
+.sl-chat__turn--user .sl-history-actions { justify-content:flex-end; }
+.sl-chat__turn--user { flex-direction:column; align-items:flex-end; }

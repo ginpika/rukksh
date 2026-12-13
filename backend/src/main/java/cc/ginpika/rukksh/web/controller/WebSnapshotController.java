@@ -5,21 +5,33 @@ import cc.ginpika.rukksh.web.sso.SsoInterceptor;
 import cc.ginpika.rukksh.web.sso.SsoUser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 @RestController
 @RequestMapping("/api/web")
 public class WebSnapshotController {
+    private static final long STREAM_TIMEOUT_MS = 300_000L;
     private final WebBrowserService browser;
     private final WebSnapshotService snapshots;
     private final WebSnapshotStore store;
     private final ObjectMapper om;
+    private final ScheduledExecutorService sseExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "web-browser-sse"); t.setDaemon(true); return t;
+    });
     public WebSnapshotController(WebBrowserService browser,WebSnapshotService snapshots,WebSnapshotStore store,ObjectMapper om){this.browser=browser;this.snapshots=snapshots;this.store=store;this.om=om;}
+    @PreDestroy void shutdownSse(){sseExecutor.shutdownNow();}
     private String owner(HttpServletRequest request){
         SsoUser user=(SsoUser)request.getAttribute(SsoInterceptor.ATTR);
         if(user==null)throw new IllegalStateException("缺少用户身份");
@@ -32,6 +44,43 @@ public class WebSnapshotController {
     @GetMapping("/browser") public List<WebDtos.BrowserView> views(HttpServletRequest request,@RequestParam(required=false) String chatSessionId){
         // Chat is an existing shared workspace in Rukksh; this endpoint is observation-only.
         return browser.views(owner(request),chatSessionId);
+    }
+    @GetMapping("/browser/live") public List<WebDtos.LiveBrowserView> liveViews(HttpServletRequest request){
+        return browser.liveViews(owner(request));
+    }
+    @PostMapping("/browser/open") public WebDtos.LiveBrowserView openLive(HttpServletRequest request,@RequestBody WebDtos.OpenBrowserRequest body){
+        return browser.openForUser(owner(request),body);
+    }
+    @PostMapping("/browser/{id}/interact") public JsonNode interactLive(HttpServletRequest request,@PathVariable String id,@RequestBody WebDtos.Command command){
+        return om.valueToTree(browser.interactAsUser(owner(request),id,command));
+    }
+    @PatchMapping("/browser/{id}/sharing") public WebDtos.LiveBrowserView updateSharing(HttpServletRequest request,@PathVariable String id,@RequestBody WebDtos.SharingRequest body){
+        if(body==null||body.shared()==null)throw new IllegalArgumentException("缺少共享状态 shared");
+        return browser.updateSharing(owner(request),id,body.shared(),body.chatSessionId());
+    }
+    @GetMapping(value="/browser/stream",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(HttpServletRequest request){
+        String userOwner=owner(request);
+        SseEmitter emitter=new SseEmitter(STREAM_TIMEOUT_MS);
+        AtomicBoolean alive=new AtomicBoolean(true);
+        Runnable unsubscribe=browser.subscribe(userOwner,event->sseExecutor.execute(()->{
+            if(!alive.get())return;
+            try{
+                emitter.send(SseEmitter.event().id(Long.toString(event.seq())).name("browser").data(om.writeValueAsString(event)));
+            }catch(Exception e){
+                alive.set(false);
+            }
+        }));
+        ScheduledFuture<?> ping=sseExecutor.scheduleAtFixedRate(()->{
+            if(!alive.get())return;
+            try{emitter.send(SseEmitter.event().comment("keepalive"));}
+            catch(Exception e){alive.set(false);}
+        },20,20,TimeUnit.SECONDS);
+        Runnable cleanup=()->{alive.set(false);ping.cancel(false);unsubscribe.run();};
+        emitter.onCompletion(cleanup);
+        emitter.onTimeout(()->{cleanup.run();emitter.complete();});
+        emitter.onError(e->cleanup.run());
+        return emitter;
     }
     @PostMapping("/browser/{id}/capture") public WebDtos.Capture capture(HttpServletRequest request,@PathVariable String id,@RequestBody(required=false) WebDtos.MediaOptions media){return browser.capture(owner(request),id,media);}
     @PostMapping("/distill") public WebDtos.SaveRequest distill(HttpServletRequest request,@RequestBody WebDtos.DistillRequest input){return snapshots.distill(owner(request),input);}

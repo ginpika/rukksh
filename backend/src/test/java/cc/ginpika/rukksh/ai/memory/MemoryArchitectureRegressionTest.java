@@ -87,6 +87,81 @@ class MemoryArchitectureRegressionTest {
             assertEquals(2, recall.visible(exec("a", "p", "s1"), 1).size());
         }
     }
+    @Test void unrankedTailCannotDisplaceRerankedEvidenceInSnapshot() throws Exception {
+        try (var f = new Fixture()) {
+            var props = new MemoryProps();
+            props.setMinScore(0.01);
+            props.setTopK(1);
+            for (int i = 1; i <= 25; i++) {
+                f.item("PROJECT", "L1", "p", null, null, "fact", "数据库连接池方案 " + i, "normal");
+            }
+            var recall = new MemoryItemRecall(f.items, f.vectors, mock(EmbeddingClient.class), props);
+            var winner = new java.util.concurrent.atomic.AtomicReference<String>();
+            recall.setRerank((query, docs) -> {
+                assertEquals(20, docs.size());
+                winner.set(docs.getLast());
+                double[] scores = new double[docs.size()];
+                scores[19] = 0.16;
+                return java.util.Optional.of(scores);
+            });
+            var builder = new MemorySnapshotBuilder(recall, new MemorySnapshotStore(f.jdbc),
+                    mock(WorkingSetService.class), props);
+            var snap = builder.build(exec("a", "p", "s"), "数据库连接池", "rank", true);
+            assertEquals(1, snap.items().size());
+            assertTrue(winner.get().contains("[id=" + snap.itemIds().getFirst() + "]"));
+        }
+    }
+
+    @Test void learnedPreferencesNeedRelevanceWhileManualProfilesRemainAvailable() throws Exception {
+        try (var f = new Fixture()) {
+            var scope = exec("a", null, "s");
+            long manual = f.item("USER", "L1", null, null, null, "profile", "名字小林", "normal");
+            long soft = MemoryScopeCtx.run(scope, () -> f.items.insertPersonal(
+                    new MemoryItemStore.Ownership(null, "USER", "USER_PROFILE", "L1", null, null, null, null),
+                    new MemoryItemStore.Governance("a", "inferred", "inferred", "normal", MemoryIdentity.REAL),
+                    "profile", "饮品口味", "拿铁咖啡不要糖", 0.9, "auto", System.currentTimeMillis() + 60000, "[]"));
+            var recall = new MemoryItemRecall(f.items, f.vectors, mock(EmbeddingClient.class), new MemoryProps());
+            assertEquals(List.of(manual), recall.visible(scope, 10).stream().map(MemoryItemStore.ItemRow::id).toList());
+            assertFalse(recall.recall(scope, "数据库连接池", null, 6).stream().anyMatch(h -> h.item().id() == soft));
+            assertTrue(recall.recall(scope, "拿铁咖啡", null, 6).stream().anyMatch(h -> h.item().id() == soft));
+        }
+    }
+
+    @Test void disabledEventWriterSkipsGraphAndLegacyProjections() throws Exception {
+        try (var f = new Fixture()) {
+            var props = new MemoryProps();
+            props.setEnabled(false);
+            props.setLegacyEventStore(true);
+            var writer = new MemoryWriter(new MemoryEventStore(f.jdbc), mock(MemoryEmbeddingWriter.class));
+            var graph = new cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore(f.jdbc);
+            org.springframework.test.util.ReflectionTestUtils.setField(writer, "graph", graph);
+            org.springframework.test.util.ReflectionTestUtils.setField(writer, "memoryProps", props);
+            writer.onChatMessage(exec("a", null, "s"), 1, "user", "会话", "临时消息");
+            props.setEnabled(true);
+            writer.onChatMessage(exec("a", null, "s"), 2, "user", "会话", "可保留消息");
+            assertEquals(List.of("可保留消息"), f.jdbc.queryForList("SELECT payload FROM graph_episode", String.class));
+            assertEquals(List.of("可保留消息"), f.jdbc.queryForList("SELECT payload FROM memory_event", String.class));
+        }
+    }
+
+    @Test void missingEmbeddingsKeepLexicalHitsAndMalformedRerankFallsBackToFusion() throws Exception {
+        try (var f = new Fixture()) {
+            var session = exec("a", "p", "s");
+            f.item("PROJECT", "L1", "p", null, null, "fact", "数据库一号", "normal");
+            f.item("PROJECT", "L1", "p", null, null, "fact", "数据库二号", "normal");
+            var embedding = mock(EmbeddingClient.class);
+            when(embedding.configured()).thenReturn(true);
+            when(embedding.model()).thenReturn("fixture");
+            when(embedding.embed("数据库")).thenReturn(java.util.Optional.of(new float[]{1, 0}));
+            var recall = new MemoryItemRecall(f.items, f.vectors, embedding, new MemoryProps());
+            var baseline = recall.recall(session, "数据库", null, 5);
+            assertEquals(2, baseline.size());
+            recall.setRerank((query, docs) -> java.util.Optional.of(new double[]{0.95, Double.NaN}));
+            assertEquals(baseline.stream().map(h -> h.item().id()).toList(),
+                    recall.recall(session, "数据库", null, 5).stream().map(h -> h.item().id()).toList());
+        }
+    }
+
     @Test void episodeRetentionIsIndependentAndLongRetentionIsRespected() throws Exception {
         try (var f = new Fixture()) {
             long other = f.item("AGENT", "L2", null, "b", null, "episode", "重要旧事件", "normal");

@@ -9,7 +9,10 @@ import java.util.regex.Pattern;
 /** Source-anchored time semantics. Unknown event time is never replaced with ingestion time. */
 public final class MemoryTime {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Pattern RELATIVE = Pattern.compile("大前天|前天|昨天|今天|明天|后天|今晚|今早|昨晚|刚才|现在|上周|本周|下周|去年|今年|明年");
+    private static final Pattern RELATIVE = Pattern.compile(
+            "大前天|前天|昨天|今天|明天|后天|今晚|今早|昨晚|刚才|现在|上周|本周|下周|上个月|上月|本月|下个月|下月|去年|今年|明年|\\d+天前|yesterday|today|tomorrow|last week|this week|next week",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern DAYS_AGO = Pattern.compile("(\\d{1,3})\\s*天前");
     public record Frame(String kind, Long start, Long end, String precision, String partOfDay,
                         String zone, Long anchorAt, String sourceRef, String expression, String attribution) {}
     private MemoryTime() {}
@@ -69,22 +72,62 @@ public final class MemoryTime {
             if (expression.contains("今早")) part = "早上";
             if (expression.contains("今晚") || expression.contains("昨晚")) part = "晚上";
             LocalDate date = null;
+            LocalDate rangeEndDate = null;
             var absolute = Pattern.compile("\\d{4}-\\d{2}-\\d{2}").matcher(expression);
+            String lowerExpr = expression.toLowerCase(java.util.Locale.ROOT);
             try {
-                if (absolute.find()) date = LocalDate.parse(absolute.group());
-                else if (anchor != null && zone != null) {
+                if (absolute.find()) {
+                    date = LocalDate.parse(absolute.group());
+                } else if (anchor != null && zone != null) {
                     LocalDate base = Instant.ofEpochMilli(anchor).atZone(zone(zone)).toLocalDate();
-                    if (expression.contains("大前天")) date = base.minusDays(3);
+                    var ago = DAYS_AGO.matcher(expression);
+                    if (ago.find()) {
+                        date = base.minusDays(Long.parseLong(ago.group(1)));
+                    } else if (expression.contains("大前天")) date = base.minusDays(3);
                     else if (expression.contains("前天")) date = base.minusDays(2);
-                    else if (expression.contains("昨天") || expression.contains("昨晚")) date = base.minusDays(1);
-                    else if (expression.contains("今天") || expression.contains("今早") || expression.contains("今晚")) date = base;
-                    else if (expression.contains("明天")) date = base.plusDays(1);
+                    else if (expression.contains("昨天") || expression.contains("昨晚") || lowerExpr.contains("yesterday")) date = base.minusDays(1);
+                    else if (expression.contains("今天") || expression.contains("今早") || expression.contains("今晚")
+                            || expression.contains("刚才") || expression.contains("现在") || lowerExpr.contains("today")) date = base;
+                    else if (expression.contains("明天") || lowerExpr.contains("tomorrow")) date = base.plusDays(1);
                     else if (expression.contains("后天")) date = base.plusDays(2);
+                    else if (expression.contains("上周") || lowerExpr.contains("last week")) {
+                        date = base.with(DayOfWeek.MONDAY).minusWeeks(1);
+                        rangeEndDate = date.plusWeeks(1);
+                    } else if (expression.contains("本周") || lowerExpr.contains("this week")) {
+                        date = base.with(DayOfWeek.MONDAY);
+                        rangeEndDate = date.plusWeeks(1);
+                    } else if (expression.contains("下周") || lowerExpr.contains("next week")) {
+                        date = base.with(DayOfWeek.MONDAY).plusWeeks(1);
+                        rangeEndDate = date.plusWeeks(1);
+                    } else if (expression.contains("上个月") || expression.contains("上月")) {
+                        date = base.withDayOfMonth(1).minusMonths(1);
+                        rangeEndDate = date.plusMonths(1);
+                    } else if (expression.contains("本月")) {
+                        date = base.withDayOfMonth(1);
+                        rangeEndDate = date.plusMonths(1);
+                    } else if (expression.contains("下个月") || expression.contains("下月")) {
+                        date = base.withDayOfMonth(1).plusMonths(1);
+                        rangeEndDate = date.plusMonths(1);
+                    } else if (expression.contains("去年")) {
+                        date = LocalDate.of(base.getYear() - 1, 1, 1);
+                        rangeEndDate = date.plusYears(1);
+                    } else if (expression.contains("今年")) {
+                        date = LocalDate.of(base.getYear(), 1, 1);
+                        rangeEndDate = date.plusYears(1);
+                    } else if (expression.contains("明年")) {
+                        date = LocalDate.of(base.getYear() + 1, 1, 1);
+                        rangeEndDate = date.plusYears(1);
+                    }
                 }
-                if (date != null && zone != null) {
-                    start = date.atStartOfDay(zone(zone)).toInstant().toEpochMilli();
-                    end = date.plusDays(1).atStartOfDay(zone(zone)).toInstant().toEpochMilli();
-                    precision = part.isBlank() ? "day" : "part_of_day";
+                if (date != null) {
+                    ZoneId effectiveZone = zone != null ? zone(zone) : ZoneId.systemDefault();
+                    if (zone == null) {
+                        zone = effectiveZone.getId();
+                    }
+                    start = date.atStartOfDay(effectiveZone).toInstant().toEpochMilli();
+                    end = (rangeEndDate != null ? rangeEndDate : date.plusDays(1))
+                            .atStartOfDay(effectiveZone).toInstant().toEpochMilli();
+                    precision = rangeEndDate != null ? "range" : (part.isBlank() ? "day" : "part_of_day");
                 }
                 // A persistent state that starts today does not automatically end tonight.
                 if ("state".equals(kind)) end = null;

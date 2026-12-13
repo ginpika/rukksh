@@ -38,6 +38,7 @@ public class SchemaColumnPatches {
      * <p>只允许「可空、无默认值」的加列：这样老行不必回填，语句也不会锁表太久。
      */
     private static final List<ColumnPatch> PATCHES = List.of(
+            new ColumnPatch("tool_execution", "agent_id", "TEXT"),
             new ColumnPatch("graph_claim", "temporal_json", "TEXT"),
             new ColumnPatch("project_document", "graph_claim_id", "INTEGER"),
             new ColumnPatch("term_target", "host_workdir", "TEXT"),
@@ -108,7 +109,16 @@ public class SchemaColumnPatches {
             new ColumnPatch("hub_session", "loaded_tools_json", "TEXT"),
             new ColumnPatch("hub_session", "routing_mode", "TEXT"),
             new ColumnPatch("token_usage", "cache_creation_tokens", "INTEGER"),
-            new ColumnPatch("token_price", "cache_write_per_million", "TEXT"));
+            new ColumnPatch("token_price", "cache_write_per_million", "TEXT"),
+            /* Round 7 Memory v8：统一 graph_episode 事件回读列（与 memory_event 语义对齐，可空向后兼容） */
+            new ColumnPatch("graph_episode", "kind", "TEXT"),
+            new ColumnPatch("graph_episode", "actor", "TEXT"),
+            new ColumnPatch("graph_episode", "title", "TEXT"),
+            new ColumnPatch("graph_episode", "agent_id", "TEXT"),
+            new ColumnPatch("graph_episode", "project_id", "TEXT"),
+            new ColumnPatch("graph_episode", "session_id", "TEXT"),
+            new ColumnPatch("graph_episode", "task_id", "INTEGER"),
+            new ColumnPatch("graph_episode", "identity", "TEXT"));
 
     /** 一条补列声明：{表, 列, 类型} */
     private record ColumnPatch(String table, String column, String type) {

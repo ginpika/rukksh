@@ -27,6 +27,8 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class MemoryWriter {
+    @org.springframework.beans.factory.annotation.Autowired
+    private cc.ginpika.rukksh.ai.core.MemoryAccess access;
 
     private static final Logger log = LoggerFactory.getLogger(MemoryWriter.class);
 
@@ -78,8 +80,13 @@ public class MemoryWriter {
     private void push(String eventKey, String kind, String actor, String title, String payload,
                       String refType, long refId) {
         try {
-            if(!events.sourceAllowed(refType,refId)) return;
-            if(graph!=null) graph.episode(eventKey,payload,cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get(),System.currentTimeMillis());
+            if (memoryProps != null && !memoryProps.isEnabled()) return;
+            if (access != null && !access.traceAllowed()) return;
+            if (!events.sourceAllowed(refType, refId)) return;
+            if (graph != null) {
+                graph.episode(eventKey, kind, actor, trim(title), truncate(payload),
+                        cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get(), System.currentTimeMillis());
+            }
             // 默认关闭旧版 memory_event + memory_event_embedding 双写，消除每轮额外 DB 写放大与重复 Embedding API 调用
             if (memoryProps != null && !memoryProps.isLegacyEventStore()) {
                 return;

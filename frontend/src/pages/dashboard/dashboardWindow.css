@@ -1,0 +1,520 @@
+/* Dashboard multi-tab chrome and active page viewport inside InternalWindow. */
+.dash-tabs {
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: 0;
+  height: 100%;
+  padding-top: 6px;
+}
+
+.dash-tabs__sep {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 18px;
+  margin-inline: 3px;
+  background: var(--sl-line);
+}
+
+.dash-tabs__strip {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.dash-tabs__strip::-webkit-scrollbar {
+  display: none;
+}
+
+.dash-tab {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+  max-width: 210px;
+  height: 36px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
+  background: transparent;
+  color: var(--sl-muted);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dash-tab:not(.is-active):hover {
+  background: var(--sl-hover);
+  color: var(--sl-fg);
+}
+
+.dash-tab.is-active {
+  z-index: 2;
+  height: 39px;
+  margin-bottom: -1px;
+  border-color: var(--sl-line);
+  border-bottom: 1px solid var(--sl-bg);
+  background: var(--sl-bg);
+  color: var(--sl-fg);
+  font-weight: 600;
+}
+
+.dash-tab.is-active::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 10px;
+  right: 10px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--sl-accent);
+}
+
+.dash-tab--pinned {
+  gap: 6px;
+  padding: 0 11px;
+  cursor: pointer;
+}
+
+.dash-tab--pinned > svg {
+  flex: none;
+  color: var(--sl-muted);
+}
+
+.dash-tab--pinned.is-active > svg {
+  color: var(--sl-accent);
+}
+
+.dash-tab__select {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 11px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.dash-tab__select > svg {
+  flex: none;
+  color: var(--sl-muted);
+}
+
+.dash-tab.is-active .dash-tab__select > svg {
+  color: var(--sl-accent);
+}
+
+.dash-tab__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-tab__live {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sl-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sl-accent) 24%, transparent);
+  animation: dash-tab-pulse 1.6s ease-in-out infinite;
+}
+
+.dash-tab__live.is-shared {
+  background: #22c55e;
+  box-shadow: none;
+  animation: none;
+}
+
+@keyframes dash-tab-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.8); }
+}
+
+.dash-tab__close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sl-muted);
+  cursor: pointer;
+  opacity: .55;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.dash-tab:is(:hover, :focus-within, .is-active) .dash-tab__close {
+  opacity: 1;
+}
+
+.dash-tab__close:hover {
+  background: var(--sl-hover);
+  color: var(--sl-fg);
+}
+
+.dash-tabs__add {
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: 3px;
+  margin-bottom: 3px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sl-muted);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dash-tabs__add:hover,
+.dash-tabs__add.is-open {
+  border-color: var(--sl-line);
+  background: var(--sl-panel);
+  color: var(--sl-fg);
+}
+
+.dash-tabs__more {
+  margin-left: 1px;
+}
+
+/* Floating live AI browsing pill over AgentHome when Dashboard window is closed. */
+.live-browser-pill {
+  position: absolute;
+  top: 56px;
+  right: 18px;
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, calc(100% - 36px));
+  padding: 6px 8px 6px 11px;
+  border: 1px solid color-mix(in srgb, var(--sl-accent) 42%, var(--sl-line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sl-panel) 92%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: var(--sl-fg);
+  font-size: 12.5px;
+  box-shadow: 0 10px 28px rgb(0 0 0 / .16);
+  text-decoration: none;
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.live-browser-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--sl-accent);
+  box-shadow: 0 12px 32px rgb(0 0 0 / .22);
+}
+
+.live-browser-pill__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sl-accent);
+  animation: dash-tab-pulse 1.5s ease-in-out infinite;
+}
+
+.live-browser-pill__dot.is-shared {
+  background: #22c55e;
+  animation: none;
+}
+
+.live-browser-pill__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-browser-pill__cta {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--sl-accent);
+  color: var(--sl-on-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Quick open menu anchored under the "+" tab button. */
+.dash-quickmenu {
+  position: fixed;
+  z-index: 160;
+  display: flex;
+  flex-direction: column;
+  width: min(280px, calc(100vw - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--sl-line);
+  border-radius: 12px;
+  background: var(--sl-panel);
+  color: var(--sl-fg);
+  box-shadow: 0 16px 40px rgb(15 23 34 / .18);
+}
+
+:root[data-scheme='dark'] .dash-quickmenu {
+  box-shadow: 0 20px 48px rgb(0 0 0 / .6);
+}
+
+.dash-quickmenu__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 7px;
+  border-bottom: 1px solid var(--sl-line);
+  color: var(--sl-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dash-quickmenu__home {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sl-link);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.dash-quickmenu__home:hover {
+  background: var(--sl-hover);
+}
+
+.dash-quickmenu__group {
+  padding: 6px 0 2px;
+}
+
+.dash-quickmenu__label {
+  margin: 0 0 3px;
+  padding: 0 8px;
+  color: var(--sl-muted);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.dash-quickmenu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sl-fg);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.dash-quickmenu__item > svg {
+  flex: none;
+  color: var(--sl-muted);
+}
+
+.dash-quickmenu__item:hover {
+  background: var(--sl-hover);
+}
+
+.dash-quickmenu__item.is-open > svg {
+  color: var(--sl-accent);
+}
+
+.dash-quickmenu__dot {
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--sl-accent);
+}
+
+.dash-quickmenu__footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--sl-line);
+}
+
+.dash-quickmenu__footer button {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sl-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dash-quickmenu__footer button:hover {
+  background: var(--sl-hover);
+  color: var(--sl-fg);
+}
+
+.dash-quickmenu__footer button.is-danger:hover {
+  background: var(--sl-danger-soft);
+  color: var(--sl-danger);
+}
+
+/* Compact breadcrumb strip for nested sub-pages. */
+.dash-win__crumbbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 5px clamp(1rem, 3vw, 1.75rem);
+  border-bottom: 1px solid var(--sl-line);
+  background: color-mix(in srgb, var(--sl-side) 65%, var(--sl-bg));
+  color: var(--sl-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dash-win__crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dash-win__crumb a {
+  color: var(--sl-muted);
+  text-decoration: none;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.dash-win__crumb a:hover {
+  background: var(--sl-hover);
+  color: var(--sl-fg);
+}
+
+.dash-win__crumb > span {
+  padding: 1px 4px;
+  color: var(--sl-fg);
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 24rem;
+}
+
+/* Active tab page viewport. */
+.dash-win__pane {
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.dash-win__pane.is-bleed {
+  overflow: hidden;
+}
+
+.dash-win__ops {
+  width: 100%;
+  padding: 1.25rem clamp(1rem, 3vw, 2rem) 2.5rem;
+}
+
+/* Seamless sizing & chrome deduplication for embedded full-height modules inside Dashboard tabs. */
+.dash-win__pane > .coding-page {
+  height: 100%;
+  padding: 0;
+}
+
+.dash-win__pane .coding-toolbar > .coding-toolbar-icon:first-child,
+.dash-win__pane .coding-toolbar .sl-appearance {
+  display: none;
+}
+
+.dash-win__pane .mem-galaxy-layout {
+  height: clamp(22rem, calc(80dvh - 13rem), 48rem);
+}
+
+.dash-win.is-maximized .dash-win__pane .mem-galaxy-layout {
+  height: clamp(26rem, calc(100dvh - 13rem), 56rem);
+}
+
+.dash-win__pane .kn-import {
+  min-height: clamp(18rem, calc(80dvh - 16rem), 40rem);
+}
+
+@media (max-width: 760px) {
+  .dash-tabs {
+    padding-top: 4px;
+  }
+
+  .dash-tab {
+    max-width: 156px;
+    height: 36px;
+    font-size: 12.5px;
+  }
+
+  .dash-tab.is-active {
+    height: 38px;
+  }
+
+  .dash-tab--pinned {
+    padding: 0 9px;
+  }
+
+  .dash-tab__close {
+    width: 26px;
+    height: 26px;
+    opacity: .9;
+  }
+
+  .dash-tabs__add {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@media (max-width: 440px) {
+  .dash-tab--pinned .dash-tab__title {
+    display: none;
+  }
+}
