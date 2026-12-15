@@ -4,6 +4,7 @@ import StatsTrendChart from '../components/StatsTrendChart'
 import { AppIcon } from '../components/AppIcon'
 import { LoadState } from '../components/LoadState'
 import { Button } from '../components/ui'
+import { DatePicker } from '../components/DatePicker'
 import { Select } from '../components/Select'
 import { PortalAppearanceContext } from '../components/portalAppearance'
 import { PriceEditor } from './stats/PriceEditor'
@@ -249,11 +250,11 @@ export default function Stats() {
             <form id="usage-custom-range" className="usage-custom-range" onSubmit={applyRange}>
               <label className="usage-field">
                 <span>开始日期</span>
-                <input type="date" required min="1970-01-01" max={data?.today} value={from} onChange={e => { setFrom(e.target.value); setRangeError(null) }} />
+                <DatePicker required min="1970-01-01" max={data?.today} today={data?.today} value={from} onChange={v => { setFrom(v); setRangeError(null) }} />
               </label>
               <label className="usage-field">
                 <span>结束日期</span>
-                <input type="date" required min={from || '1970-01-01'} max={data?.today} value={to} onChange={e => { setTo(e.target.value); setRangeError(null) }} />
+                <DatePicker required min={from || '1970-01-01'} max={data?.today} today={data?.today} value={to} onChange={v => { setTo(v); setRangeError(null) }} />
               </label>
               <Button type="submit">应用日期</Button>
               <span className="usage-secondary">最多 366 天，以统计时区为准。</span>
@@ -381,8 +382,8 @@ export default function Stats() {
                   <StatsTrendChart buckets={data.daily} />
                 </div>
               )}
-              <details>
-                <summary>查看每日数据表</summary>
+              <details className="sl-disclosure">
+                <summary><AppIcon name="chevron-right" size={14} className="sl-disclosure__chevron" /><span>查看每日数据表</span></summary>
                 <div className="usage-table-wrap scrollbar-slim" role="region" aria-label="每日数据，可横向滚动" tabIndex={0}>
                   <table className="usage-table">
                     <thead><tr><th>日期</th><th>输入</th><th>输出</th><th>总 Token</th><th>调用</th><th>未计价</th><th>估算费用</th></tr></thead>
@@ -423,8 +424,8 @@ export default function Stats() {
                           {c.reasoningTokens > 0 && <small>推理输出 {fmtNum(c.reasoningTokens)}</small>}
                         </td>
                         <td>{fmtNum(c.totalTokens)}</td>
-                        <td>{qualityLabel(c.quality)}</td>
-                        <td>{statusLabel(c.status)}</td>
+                        <td><span className={`usage-pill usage-pill--${c.quality === 'reported' ? 'ok' : c.quality === 'estimated' ? 'warn' : 'muted'}`}>{qualityLabel(c.quality)}</span></td>
+                        <td><span className={`usage-pill usage-pill--${c.status === 'success' ? 'ok' : c.status === 'interrupted' ? 'warn' : 'danger'}`}>{statusLabel(c.status)}</span></td>
                         <td>{c.cost === null ? '未计价' : c.currency + ' ' + amount(c.cost)}</td>
                       </tr>
                     ))}</tbody>

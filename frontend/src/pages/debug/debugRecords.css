@@ -25,17 +25,6 @@
   color: var(--sl-muted);
   font-size: .8125rem;
 }
-.debug-manifest-picker > select {
-  width: 100%;
-  min-width: 0;
-  min-height: 2.5rem;
-  padding: .375rem .625rem;
-  border: 1px solid var(--sl-line);
-  border-radius: 6px;
-  background: var(--sl-panel);
-  color: var(--sl-fg);
-  font-size: 1rem;
-}
 
 .debug-record-header {
   display: flex;
@@ -90,7 +79,7 @@
   text-align: start;
 }
 
-.debug-manifest-index__list > button:hover { background: var(--sl-side); }
+.debug-manifest-index__list > button:hover { background: var(--sl-hover); }
 
 .debug-manifest-index__list > button[aria-selected='true'] {
   background: var(--sl-active);
@@ -221,7 +210,7 @@
   list-style: none;
 }
 .debug-manifest-json > summary::-webkit-details-marker { display: none; }
-.debug-manifest-json > summary:hover { background: var(--sl-side); }
+.debug-manifest-json > summary:hover { background: var(--sl-hover); }
 .debug-manifest-json[open] > summary > svg { transform: rotate(90deg); }
 .debug-manifest-json__body {
   margin: 0 .75rem .75rem;
@@ -264,7 +253,7 @@
 }
 .debug-scene-list code { color: var(--sl-muted); font-size: .8125rem; }
 
-@media (min-width: 50rem) {
+@container (min-width: 50rem) {
   .debug-manifest { grid-template-columns: minmax(13rem, 15.5rem) minmax(0, 1fr); }
   .debug-manifest-index { display: block; position: sticky; top: calc(var(--ctx-debug-toolbar-height) + .75rem); }
   .debug-manifest-picker { display: none; }

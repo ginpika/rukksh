@@ -6,21 +6,21 @@ import WebSearchResults from '../../components/WebSearchResults'
 import './homeSearch.css'
 
 type SearchState = { query: string } & (
-  { status: 'loading' | 'error' } | { status: 'ready'; response: SearchResponse }
+  { status: 'loading' }
+  | { status: 'error'; message?: string }
+  | { status: 'ready'; response: SearchResponse }
 )
 
-function SearchMatches({ query, response }: { query: string; response: SearchResponse }) {
+function SearchMatches({ query, response, rag }: { query: string; response: SearchResponse; rag: boolean }) {
   const { hits, web } = response
-  const showWeb = web?.enabled && Boolean(web.results.length || web.error || web.warnings?.length)
-
-  return <>
-    {!hits.length && !showWeb && <p className="sl-search__message">未找到与「{query}」匹配的结果。</p>}
-    {hits.length > 0 && <section aria-label="知识库结果">
-      <h2>知识库</h2>
-      {hits.map((hit, i) => <ResultCard key={`${hit.kind}-${hit.chunkId ?? hit.entityId ?? i}`} hit={hit} compact />)}
-    </section>}
-    {showWeb && <WebSearchResults web={web} compact />}
-  </>
+  if (!rag) return web?.enabled
+    ? <WebSearchResults web={web} compact />
+    : <p className="sl-search__message">网页搜索未开启。请在「系统设置 → DeepSeek Search」中开启首页网页搜索。</p>
+  if (!hits.length) return <p className="sl-search__message">知识库中没有与「{query}」匹配的片段。</p>
+  return <section aria-label="知识库结果">
+    <h2>知识库片段</h2>
+    {hits.map((hit, i) => <ResultCard key={hit.chunkId ?? i} hit={hit} compact />)}
+  </section>
 }
 
 export default function HomeSearch({ onClose }: { onClose: () => void }) {
@@ -51,13 +51,17 @@ export default function HomeSearch({ onClose }: { onClose: () => void }) {
     setState({ status: 'loading', query })
     resultsRef.current?.scrollTo(0, 0)
     try {
-      const response = await search(query, rag, controller.signal)
+      const response = await search(query, rag ? 'RAG' : 'WEB', controller.signal)
       if (!controller.signal.aborted) setState({ status: 'ready', query, response })
     } catch (error) {
       if (controller.signal.aborted) return
       const loginUrl = loginUrlOf(error)
       if (loginUrl) window.location.assign(loginUrl)
-      else setState({ status: 'error', query })
+      else setState({
+        status: 'error',
+        query,
+        message: error instanceof Error && error.message ? error.message : undefined,
+      })
     }
   }
 
@@ -73,12 +77,12 @@ export default function HomeSearch({ onClose }: { onClose: () => void }) {
 
   const loading = state?.status === 'loading'
   const canSubmit = Boolean(text) && !(loading && state.query === text)
-  const count = state?.status === 'ready' ? state.response.hits.length + (state.response.web?.results.length ?? 0) : null
+  const count = state?.status === 'ready' ? (rag ? state.response.hits.length : state.response.web?.results.length ?? 0) : null
 
   return <dialog
     ref={dialogRef}
     id="rukksh-home-search"
-    className="sl-search"
+    className="rukksh-surface sl-search"
     aria-label="知识库与网页搜索"
     onCancel={event => { event.preventDefault(); onClose() }}
     onPointerDown={event => { backdropPress.current = event.target === event.currentTarget }}
@@ -99,7 +103,7 @@ export default function HomeSearch({ onClose }: { onClose: () => void }) {
         </label>
         <label>
           <input className="sr-only" type="radio" name="home-search-mode" checked={rag} onChange={() => selectMode(true)} />
-          <span>RAG 片段</span>
+          <span>内部 RAG</span>
         </label>
       </div>
       <form role="search" className="sl-search__field" onSubmit={event => {
@@ -112,11 +116,27 @@ export default function HomeSearch({ onClose }: { onClose: () => void }) {
           type="search"
           enterKeyHint="search"
           aria-label="搜索关键词"
-          placeholder={rag ? '搜索知识库片段…' : '搜索知识库和网页…'}
+          placeholder={rag ? '搜索知识库片段…' : '搜索网页…'}
           value={query}
           autoComplete="off"
           onChange={event => setQuery(event.target.value)}
         />
+        {query && (
+          <button
+            type="button"
+            className="sl-search__clear"
+            aria-label="清空搜索"
+            title="清空"
+            onClick={() => {
+              requestRef.current?.abort()
+              setQuery('')
+              setState(null)
+              inputRef.current?.focus({ preventScroll: true })
+            }}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        )}
         <button type="submit" aria-label="提交搜索" title="搜索（Enter）" disabled={!canSubmit}>
           <CornerDownLeft size={18} aria-hidden="true" />
         </button>
@@ -127,10 +147,10 @@ export default function HomeSearch({ onClose }: { onClose: () => void }) {
       {state && <div ref={resultsRef} className="sl-search__results scrollbar-slim" aria-busy={loading}>
         {state.status === 'loading' && <p className="sl-search__message">正在搜索…</p>}
         {state.status === 'error' && <div className="sl-search__message">
-          <span role="alert">搜索失败。</span>
+          <span role="alert" className="sl-search__error">{state.message ? `搜索失败：${state.message}` : '搜索失败。'}</span>
           <button type="button" onClick={() => void runSearch(state.query, rag)}>重试</button>
         </div>}
-        {state.status === 'ready' && <SearchMatches query={state.query} response={state.response} />}
+        {state.status === 'ready' && <SearchMatches rag={rag} query={state.query} response={state.response} />}
       </div>}
     </div>
     <button type="button" className="sl-search__close" aria-label="关闭搜索" title="关闭搜索（Esc）" onClick={onClose}>

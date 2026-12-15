@@ -31,6 +31,7 @@ import { chatAttachmentInfo } from './chatAttachments'
 
 /** 一条会话消息（与页面渲染态一致）：reasoning 为思维链、trace 为结构化分段 */
 export type ChatMsg = {
+  stopped?: boolean
   id?: number
   role: 'user' | 'assistant'
   content: string
@@ -62,6 +63,7 @@ export type LiveChat = {
   /** 是否仍在生成 */
   running: boolean
   stopping?: boolean
+  stopped?: boolean
   /** 生成失败的原因（null=没失败）：失败时半截输出要贴回会话，别让用户白等一场 */
   error: string | null
 }
@@ -311,8 +313,11 @@ export function startChat(o: StartArgs): void {
       )
       /* 用落库正本覆盖流式累积（与历史回放一致），并结束流式态 */
       buffer.flushNow()
-      patch(o.sessionId, (cur) => ({ ...cur, running: false, activeTools: [], content: reply.message }))
-      emitSettled(o.sessionId)
+      patch(o.sessionId, cur => ({
+        ...cur, running: false, activeTools: [], content: reply.message,
+        stopped: reply.stopped ?? cur.stopping, stopping: false,
+      }))
+      if (!getLive(o.sessionId)?.stopped) emitSettled(o.sessionId)
       o.onSettled?.(o.sessionId)
     } catch (e) {
       /* 丢弃在途增量，避免收尾后仍有残留帧触发渲染 */
@@ -363,6 +368,7 @@ function fromSnapshot(snap: LiveRun): LiveChat {
     trace: snap.trace ?? [],
     activeTools: snap.running ? (snap.activeTools ?? []) : [],
     running: snap.running,
+    stopped: snap.stopped,
     error: snap.error,
   }
 }
@@ -436,7 +442,7 @@ async function resumeStream(sessionId: string, signal: AbortSignal): Promise<boo
           buffer.discard()
           live.set(sessionId, fromSnapshot(run))
           emit()
-          if (!failed) emitSettled(sessionId)
+          if (!failed && !run.stopped) emitSettled(sessionId)
         },
       },
       signal,

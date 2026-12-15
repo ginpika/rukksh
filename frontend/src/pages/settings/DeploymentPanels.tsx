@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError, type ModelView } from '../../api/client'
 import { loadDeploymentSettings, saveDeploymentSettings, type DeploymentChanges, type DeploymentSetting } from '../../api/deploymentSettings'
 import { LoadState } from '../../components/LoadState'
+import { Select } from '../../components/Select'
+import { Switch } from '../../components/Switch'
 import { btnPrimary, btnQuiet } from '../../components/ui'
 import { settingsKit as kit } from './SettingsKit'
 import { SettingsTabPanel } from './SettingsTabs'
@@ -53,17 +55,30 @@ function SettingField({ field, models, edit, onEdit }: {
       <code className="sl-deploy__env">{field.key}</code>
       {field.editable ? (
         field.type === 'boolean' ? (
-          <label className="sl-deploy__toggle">
-            <input id={inputId} type="checkbox" checked={value === 'true'} aria-describedby={hintId}
-              onChange={event => onEdit(String(event.target.checked))} />
-            {value === 'true' ? '开启' : '关闭'}
-          </label>
+          <Switch
+            id={inputId}
+            size="sm"
+            checked={value === 'true'}
+            label={value === 'true' ? '开启' : '关闭'}
+            className="sl-deploy__toggle"
+            onChange={checked => onEdit(String(checked))}
+          />
         ) : field.type === 'choice' || modelChoices ? (
-          <select id={inputId} value={value} aria-describedby={hintId} onChange={event => onEdit(event.target.value)}>
-            {modelChoices && <option value="">默认聊天模型</option>}
-            {value && !choices.some(choice => choice.value === value) && <option value={value}>{value}</option>}
-            {choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-          </select>
+          <Select
+            id={inputId}
+            label={field.label}
+            ariaDescribedBy={hintId}
+            size="sm"
+            searchable={modelChoices && choices.length > 6}
+            searchPlaceholder="搜索模型…"
+            value={value}
+            onChange={next => onEdit(next)}
+            options={[
+              ...(modelChoices ? [{ value: '', label: '默认聊天模型' }] : []),
+              ...(value && !choices.some(choice => choice.value === value) ? [{ value, label: value }] : []),
+              ...choices,
+            ]}
+          />
         ) : (
           <input id={inputId} type={numeric ? 'number' : 'text'}
             min={field.min ?? undefined} max={field.max ?? undefined} step={field.type === 'decimal' ? 'any' : numeric ? 1 : undefined}

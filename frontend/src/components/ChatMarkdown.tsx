@@ -45,37 +45,40 @@ const makeMdComponents = (onBubble: boolean): Components => ({
   ),
   blockquote: (p: object) => (
     <blockquote
-      className={`my-1.5 border-l pl-3 first:mt-0 last:mb-0 ${
-        onBubble ? 'border-primary-fg/30' : 'border-line'
+      className={`my-2 rounded-r-md border-l-[3px] py-1 pl-3.5 pr-2 first:mt-0 last:mb-0 ${
+        onBubble
+          ? 'border-primary-fg/35 bg-primary-fg/5 text-primary-fg/90'
+          : 'border-line-strong bg-fg/[0.025] text-fg-2'
       }`}
       {...p}
     />
   ),
-  code: ({ className, children, ...rest }: { className?: string; children?: React.ReactNode }) =>
-    className?.includes('language-') ? (
-      <code className="font-mono text-sm leading-6" {...rest}>
-        {children}
-      </code>
-    ) : (
-      <code
-        className={`rounded px-1 py-0.5 font-mono text-sm ${
-          onBubble ? 'bg-primary-fg/15' : 'bg-fg/5'
-        }`}
-        {...rest}
-      >
-        {children}
-      </code>
-    ),
+  code: ({ className, children, ...rest }: { className?: string; children?: React.ReactNode }) => (
+    <code
+      className={
+        className?.includes('language-')
+          ? 'font-mono text-sm leading-6'
+          : `chat-md-inline-code rounded px-1.5 py-0.5 font-mono text-[0.875em] ${
+              onBubble ? 'bg-primary-fg/15' : 'bg-fg/[0.06]'
+            }`
+      }
+      {...rest}
+    >
+      {children}
+    </code>
+  ),
   pre: (p: object) => (
     <pre
-      className={`scrollbar-slim my-2 overflow-x-auto rounded-lg border p-3 font-mono text-sm leading-6 first:mt-0 last:mb-0 ${
+      className={`chat-md-pre scrollbar-slim my-2 overflow-x-auto rounded-lg border p-3 font-mono text-sm leading-6 first:mt-0 last:mb-0 [&_.chat-md-inline-code]:bg-transparent [&_.chat-md-inline-code]:p-0 [&_.chat-md-inline-code]:text-inherit ${
         onBubble ? 'border-primary-fg/20 bg-primary-fg/5' : 'border-line bg-fg/[0.03]'
       }`}
       {...p}
     />
   ),
   table: (p: object) => (
-    <table className="my-2 w-full border-collapse text-base first:mt-0 last:mb-0" {...p} />
+    <div className="scrollbar-slim my-2 max-w-full overflow-x-auto first:mt-0 last:mb-0">
+      <table className="w-full border-collapse text-sm" {...p} />
+    </div>
   ),
   th: (p: object) => (
     <th

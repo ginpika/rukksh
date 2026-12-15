@@ -57,9 +57,10 @@ public class TokenUsageStore {
                        long total, boolean estimated, String quality, String status,
                        long cached, long reasoning, long cacheCreation) {
         jdbc.update("INSERT INTO token_usage(source,provider,model,prompt_tokens,completion_tokens,"
-                + "total_tokens,estimated,quality,status,cached_tokens,cache_creation_tokens,reasoning_tokens,created_at)"
-                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", source, provider, model, prompt, completion,
-                total, estimated ? 1 : 0, quality, status, cached, cacheCreation, reasoning, System.currentTimeMillis());
+                + "total_tokens,estimated,quality,status,cached_tokens,cache_creation_tokens,reasoning_tokens,created_at,coding_run_id)"
+                + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", source, provider, model, prompt, completion,
+                total, estimated ? 1 : 0, quality, status, cached, cacheCreation, reasoning, System.currentTimeMillis(),
+                cc.ginpika.rukksh.stats.CodingUsageScope.current());
     }
 
     private static final String QUALITY = "COALESCE(u.quality,CASE WHEN u.estimated=1 THEN 'estimated' "
@@ -82,20 +83,40 @@ public class TokenUsageStore {
         dayCase.append("END");
         args.add(from.atStartOfDay(zone).toInstant().toEpochMilli());
         args.add(to.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli());
+        return aggregate(dayCase.toString(), "u.created_at>=? AND u.created_at<?", args.toArray());
+    }
+
+    public List<Aggregate> codingUsage(String owner, String session) {
+        // 只读取该用户在此编程会话内的调用。旧预算事件只取单次增量，不能累加 totalTokens。
+        String runs = "SELECT r.id FROM coding_session_run l JOIN coding_run r ON r.id=l.run_id"
+                + " JOIN coding_session s ON s.id=l.session_id WHERE s.id=? AND r.owner_id=? AND s.owner_id=r.owner_id";
+        var result = new ArrayList<>(aggregate("''", "u.coding_run_id IN (" + runs + ")", session, owner));
+        jdbc.query("SELECT SUM(json_extract(payload,'$.promptTokens')),SUM(json_extract(payload,'$.completionTokens')),COUNT(*)"
+                + " FROM coding_event WHERE type='budget.updated' AND run_id IN (" + runs + ")"
+                + " AND json_valid(payload) AND json_extract(payload,'$.usageLinked') IS NULL HAVING COUNT(*)>0",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    long in = rs.getLong(1), out = rs.getLong(2);
+                    result.add(new Aggregate("", "coding", "", "历史记录", "partial", "success",
+                            in, out, in + out, rs.getLong(3), 0, 0, null));
+                }, session, owner);
+        return result;
+    }
+
+    private List<Aggregate> aggregate(String dayCase, String where, Object... args) {
         return jdbc.query("SELECT " + dayCase + " day,u.source,COALESCE(u.provider,'') provider,u.model,"
                 + QUALITY + " quality," + STATUS + " status,SUM(u.prompt_tokens) prompt,"
                 + "SUM(u.completion_tokens) completion,SUM(u.total_tokens) total,COUNT(*) calls,"
                 + "SUM(COALESCE(u.cached_tokens,0)) cached,SUM(COALESCE(u.reasoning_tokens,0)) reasoning,"
                 + "SUM(COALESCE(u.cache_creation_tokens,0)) cache_write,"
                 + PRICE_COLUMNS + " FROM token_usage u " + PRICE_JOIN
-                + "WHERE u.created_at>=? AND u.created_at<? "
+                + "WHERE " + where + " "
                 + "GROUP BY day,u.source,COALESCE(u.provider,''),u.model," + QUALITY + "," + STATUS + ",p.id,"
                 + "CASE WHEN COALESCE(u.cached_tokens,0)>0 THEN 1 ELSE 0 END "
                 + "ORDER BY day,u.source,u.model", (rs, n) -> new Aggregate(rs.getString("day"),
                 rs.getString("source"), rs.getString("provider"), rs.getString("model"),
                 rs.getString("quality"), rs.getString("status"), rs.getLong("prompt"),
                 rs.getLong("completion"), rs.getLong("total"), rs.getLong("calls"),
-                rs.getLong("cached"), rs.getLong("reasoning"), rs.getLong("cache_write"), price(rs)), args.toArray());
+                rs.getLong("cached"), rs.getLong("reasoning"), rs.getLong("cache_write"), price(rs)), args);
     }
 
     public List<UsageRow> recent(long from, long until, String source, String provider, String model) {

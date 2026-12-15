@@ -143,9 +143,11 @@ final class ChatContextRun {
                         readbacks.add(call.path("id").asText());
                     }
                 }
-                if (message instanceof ObjectNode obj && obj.has("_anthropic_content")) {
+                if (message instanceof ObjectNode obj
+                        && (obj.has("_anthropic_content") || obj.has("_google_content"))) {
                     ObjectNode cleaned = obj.deepCopy();
                     cleaned.remove("_anthropic_content");
+                    cleaned.remove("_google_content");
                     replay.add(cleaned);
                     continue;
                 }

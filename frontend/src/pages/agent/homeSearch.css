@@ -26,7 +26,7 @@
 }
 :root[data-scheme='dark'] .sl-search::backdrop { background: rgb(0 0 0 / .52); }
 .sl-search:focus,
-.rukksh-surface .sl-search :is(input, button, a, .sl-search__results):focus { outline: none; }
+.rukksh-surface .sl-search :is(input, .sl-search__results):focus { outline: none; }
 
 .sl-search__stack {
   position: absolute;
@@ -101,9 +101,13 @@
   border: 1px solid var(--sl-line);
   border-radius: 999px;
   background: var(--sl-panel);
-  box-shadow: 0 8px 28px rgb(0 0 0 / .12);
+  box-shadow: var(--sl-shadow-popover);
   color: var(--sl-muted);
   pointer-events: auto;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.sl-search__field:focus-within {
+  border-color: var(--sl-focus-line);
 }
 .sl-search__field > svg { flex: none; }
 .sl-search__field input {
@@ -132,6 +136,16 @@
 }
 .sl-search__field button:is(:hover, :focus-visible):not(:disabled),
 .sl-search__close:is(:hover, :focus-visible) { background: var(--sl-hover); color: var(--sl-fg); }
+.sl-search__field .sl-search__clear {
+  width: 30px;
+  height: 30px;
+  border-color: transparent;
+  background: transparent;
+}
+.sl-search__field .sl-search__clear:is(:hover, :focus-visible) {
+  background: var(--sl-hover);
+  color: var(--sl-fg);
+}
 .sl-search__field button:disabled { opacity: .5; }
 .sl-search__close {
   position: absolute;
@@ -147,7 +161,7 @@
   border: 1px solid var(--sl-line);
   border-radius: 16px;
   background: var(--sl-panel);
-  box-shadow: 0 12px 36px rgb(0 0 0 / .16);
+  box-shadow: var(--sl-shadow-popover);
   pointer-events: auto;
   animation: sl-search-results-in 220ms ease-out var(--search-move-duration) both;
 }
@@ -175,6 +189,7 @@
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.sl-search__error { color: var(--sl-danger); }
 .sl-search__message button {
   margin-left: 8px;
   padding: 0 2px;
@@ -193,7 +208,7 @@
   border-radius: 6px;
 }
 .sl-search .search-result--compact:hover,
-.sl-search .search-result--compact:focus-within { background: var(--sl-side); }
+.sl-search .search-result--compact:focus-within { background: var(--sl-hover); }
 .sl-search .search-result__title {
   order: -1;
   margin: 0;

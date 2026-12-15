@@ -113,9 +113,13 @@ public class CodingSubagents {
     private Child require(Run root,String id){Child child=executions.child(root.id(),id);if(child==null){throw new IllegalArgumentException("子 Agent 不属于当前编程会话");}return child;}
     private void launch(Run root,Repository repo,Child child,AtomicBoolean parent,String input,CodingBudget budget){
         Job job=new Job(root,parent,budget);if(active.putIfAbsent(child.id(),job)!=null){throw new IllegalStateException("子任务已启动");}
-        try{pool.execute(()->AgentScope.run(BuiltinAgents.CORE,()->{
-            try(var actor=UserScope.bind(root.ownerId());var scope=CodingExecutionScope.bind(new CodingExecutionScope.Identity(child.id(),child.role(),root.attempt(),child.attempt()))){execute(job,repo,child,input);}
-            finally{active.remove(child.id(),job);job.done.complete(null);}return null;
+        String beat=cc.ginpika.rukksh.stats.TokenUsageService.currentBeat();
+        try{pool.execute(()->AgentScope.run(root.agentId(),()->{
+            if(beat!=null) cc.ginpika.rukksh.stats.TokenUsageService.startBeat(beat);
+            try(var actor=UserScope.bind(root.ownerId());
+                var usage=cc.ginpika.rukksh.stats.CodingUsageScope.bind(root.id());
+                var scope=CodingExecutionScope.bind(new CodingExecutionScope.Identity(child.id(),child.role(),root.attempt(),child.attempt()))){execute(job,repo,child,input);}
+            finally{if(beat!=null) cc.ginpika.rukksh.stats.TokenUsageService.endBeat();active.remove(child.id(),job);job.done.complete(null);}return null;
         }));}catch(RuntimeException error){active.remove(child.id(),job);executions.phase(child.id(),"FAILED",error.getMessage());job.done.complete(null);throw error;}
     }
     private void execute(Job job,Repository repo,Child child,String input){
@@ -172,7 +176,7 @@ public class CodingSubagents {
         if(input!=null){messages.addObject().put("role","user").put("content",input);}ModelLoop.ensureReasoning(messages);return messages;
     }
     private String hash(String id){synchronized(files.mutex(id)){return files.treeHash(id);}}
-    private static Run readonly(Run r){return new Run(r.id(),r.taskId(),r.ownerId(),r.repositoryId(),r.prompt(),r.modelId(),Mode.PLAN,r.runner(),r.status(),r.attempt(),r.round(),r.answer(),r.error(),r.validationStatus(),r.artifactHash(),r.createdAt(),r.updatedAt());}
+    private static Run readonly(Run r){return new Run(r.id(),r.taskId(),r.ownerId(),r.repositoryId(),r.prompt(),r.modelId(),Mode.PLAN,r.runner(),r.status(),r.attempt(),r.round(),r.answer(),r.error(),r.validationStatus(),r.artifactHash(),r.createdAt(),r.updatedAt(),r.sessionId(),r.agentId(),r.chatSessionId());}
     private static void check(Job job){if(job.stopped.get() || job.parentStopped.get() || Thread.currentThread().isInterrupted()){job.control.cancel();throw new CancellationException("子 Agent 已停止");}}
     private void waitFor(String id,AtomicBoolean parent,int seconds){
         if(seconds==0){checkParent(parent);return;}

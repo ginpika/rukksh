@@ -3,6 +3,7 @@ package cc.ginpika.rukksh.agent.chat;
 import static cc.ginpika.rukksh.todo.TodoDtos.*;
 
 import cc.ginpika.rukksh.ai.core.UserScope;
+import cc.ginpika.rukksh.ai.core.MemoryScopeCtx;
 import cc.ginpika.rukksh.ai.core.tool.todo.ManagePersonalTodosTool;
 import cc.ginpika.rukksh.ai.core.tool.todo.ReadPersonalTodosTool;
 import cc.ginpika.rukksh.shared.error.DomainException;
@@ -22,7 +23,10 @@ public class PersonalTodoTools {
     private final TodoService todos;
     private final ObjectMapper json;
 
-    public PersonalTodoTools(TodoService todos, ObjectMapper json) {
+    private final SessionTasks sessions;
+
+    public PersonalTodoTools(TodoService todos, ObjectMapper json, SessionTasks sessions) {
+        this.sessions = sessions;
         this.todos = todos;
         this.json = json;
     }
@@ -39,10 +43,7 @@ public class PersonalTodoTools {
             String action = requiredText(args, "action");
             Object result = switch (name) {
                 case ReadPersonalTodosTool.NAME -> read(owner, action, args);
-                case ManagePersonalTodosTool.NAME -> {
-                    requiredText(args, "basis");
-                    yield write(owner, action, args);
-                }
+                case ManagePersonalTodosTool.NAME -> write(owner, action, args);
                 default -> throw invalid("未知的个人待办工具");
             };
             return json.valueToTree(result).toString();
@@ -58,6 +59,7 @@ public class PersonalTodoTools {
         int limit = integer(args, "limit", 10, 1, 50);
         String project = text(args, "project_id", false);
         return switch (action) {
+            case "session" -> page(todos.sessionItems(owner,currentSession()),offset,limit,offset,this::itemSummary);
             case "overview" -> overview(todos.overview(owner, zone(args), project), offset, limit);
             case "list" -> {
                 String query = text(args, "query", false);
@@ -77,10 +79,23 @@ public class PersonalTodoTools {
         };
     }
 
+    private static String currentSession() {
+        var scope=MemoryScopeCtx.get();
+        if (scope==null || scope.sessionId()==null) throw invalid("本次操作需要会话");
+        return scope.sessionId();
+    }
+
     private Object write(String owner, String action, JsonNode args) {
         return switch (action) {
-            case "create" -> todos.create(owner, new ItemRequest(requiredText(args, "title"), text(args, "note", false),
-                    text(args, "project_id", true), text(args, "planned_on", true), time(args, "due_at", true), null));
+            case "link" -> sessions.attach(owner,currentSession(),requiredText(args,"todo_id"));
+            case "create" -> {
+                var input=new ItemRequest(requiredText(args, "title"), text(args, "note", false),
+                    text(args, "project_id", true), text(args, "planned_on", true), time(args, "due_at", true), null);
+                var scope=MemoryScopeCtx.get();
+                yield scope!=null && scope.sessionId()!=null && scope.surface()==cc.ginpika.rukksh.ai.core.MemorySurface.CHAT
+                        && (scope.projectId()==null || !args.has("project_id") || java.util.Objects.equals(scope.projectId(),input.projectId()))
+                        ? sessions.create(owner,scope.sessionId(),input) : todos.create(owner,input);
+            }
             case "update" -> {
                 requireAny(args, "title", "note", "project_id", "planned_on", "due_at");
                 yield todos.patch(owner, requiredText(args, "todo_id"), new ItemPatch(text(args, "title", false),

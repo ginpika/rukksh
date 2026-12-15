@@ -1,3 +1,4 @@
+import { useDashboardRoute } from './dashboard/dashboardContext'
 import { useEffect, useState } from 'react'
 import {
   ApiError,
@@ -19,6 +20,7 @@ import FloatWindow from '../components/FloatWindow'
 import { Field, INPUT } from '../components/formKit'
 import { PortalAppearanceContext } from '../components/portalAppearance'
 import Toast from '../components/Toast'
+import { useConfirmDialog } from '../components/useConfirmDialog'
 import ComputerConnection from './ComputerConnection'
 import WorkspaceDialog from './WorkspaceDialog'
 import WorkspaceShell from './WorkspaceShell'
@@ -89,6 +91,16 @@ function EnvironmentList({
             aria-label="搜索环境"
             onChange={event => setQuery(event.target.value)}
           />
+          {query && (
+            <button
+              type="button"
+              className="workspace-environments__clear"
+              aria-label="清空搜索"
+              onClick={() => setQuery('')}
+            >
+              <AppIcon name="close" size={13} />
+            </button>
+          )}
         </label>
       )}
       <ul className="workspace-environments__list scrollbar-slim">
@@ -159,12 +171,12 @@ function LocalCommand({ target, onClose }: { target: TerminalTarget; onClose: ()
         <button type="submit" className="workspace-button workspace-button--primary" disabled={running || !command.trim()}>
           <AppIcon name="play" />{running ? '执行中…' : '执行'}
         </button>
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert" className="workspace-command__error">{error}</p>}
         {result && (
-          <div role="status">
+          <div role="status" className="workspace-command__output">
             <p>{result.ok ? '执行成功' : result.timedOut ? '执行超时' : '执行失败'}{result.exitCode != null ? ` · 退出码 ${result.exitCode}` : ''}{result.truncated ? ' · 输出已截断' : ''}</p>
-            {result.stdout && <pre tabIndex={0} aria-label="标准输出">{result.stdout}</pre>}
-            {result.stderr && <pre tabIndex={0} aria-label="错误输出">{result.stderr}</pre>}
+            {result.stdout && <pre className="scrollbar-slim" tabIndex={0} aria-label="标准输出">{result.stdout}</pre>}
+            {result.stderr && <pre className="scrollbar-slim workspace-command__stderr" tabIndex={0} aria-label="错误输出">{result.stderr}</pre>}
           </div>
         )}
       </form>
@@ -179,11 +191,10 @@ export default function Workspace() {
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; msg: string } | null>(null)
   const [dialog, setDialog] = useState<{ editing: TerminalTarget | null } | null>(null)
-  const [deleteId, setDeleteId] = useState<string | null>(null)
+  const { confirm: confirmDeleteWorkspace, dialog: deleteWorkspaceDialog } = useConfirmDialog()
   const [probing, setProbing] = useState<string | null>(null)
-  const [selectedId, setSelectedId] = useState(() =>
-    new URLSearchParams(window.location.hash.split('?')[1] || '').get('target') ?? '',
-  )
+  const { params } = useDashboardRoute()
+  const [selectedId, setSelectedId] = useState(() => params.get('target') ?? '')
   const [filesRevision, setFilesRevision] = useState(0)
   const [shellTarget, setShellTarget] = useState<string | null>(null)
   const [commandTargetId, setCommandTargetId] = useState<string | null>(null)
@@ -202,7 +213,6 @@ export default function Workspace() {
 
   const targets = view?.targets ?? []
   const selected = targets.find(target => target.id === selectedId)
-  const deleteTarget = targets.find(target => target.id === deleteId)
   const localAvailable = view?.localAvailable === true
   const localManageable = localAvailable && view?.localManageable !== false
   const localUnavailableReason = view?.localUnavailableReason ?? (
@@ -344,7 +354,7 @@ export default function Workspace() {
           <div className="workspace-state">
             <span className="workspace-state__icon"><AppIcon name="workspace" size={24} /></span>
             <h2>还没有工作空间</h2>
-            <p>添加{view.localAvailable ? '本机环境、Docker 容器或 SSH 服务器' : 'Docker 容器或 SSH 服务器'}，为 Agent 提供运行环境。</p>
+            <p>添加 {view.localAvailable ? '本机环境、Docker 容器或 SSH 服务器' : 'Docker 容器或 SSH 服务器'}，为 Agent 提供运行环境。</p>
           </div>
         ) : (
           <div className="workspace-layout">
@@ -367,8 +377,8 @@ export default function Workspace() {
                     <p className="workspace-detail__address">{environmentAddress(selected)}</p>
                     {selected.kind === 'local' && (
                       selected.writePaths?.length ? (
-                        <details className="workspace-detail__allowlist">
-                          <summary>写入白名单（{selected.writePaths.length} 个目录）</summary>
+                        <details className="workspace-detail__allowlist sl-disclosure">
+                          <summary><AppIcon name="chevron-right" size={14} className="sl-disclosure__chevron" /><span>写入白名单（{selected.writePaths.length} 个目录）</span></summary>
                           <ul>{selected.writePaths.map(path => <li key={path}><code>{path}</code></li>)}</ul>
                         </details>
                       ) : <p className="workspace-detail__note">只读访问</p>
@@ -402,7 +412,16 @@ export default function Workspace() {
                       aria-label={`删除工作空间 ${selected.name}`}
                       title="删除工作空间"
                       disabled={busy || (selected.kind === 'local' && view.localManageable === false)}
-                      onClick={() => setDeleteId(selected.id)}
+                      onClick={async () => {
+                        const ok = await confirmDeleteWorkspace({
+                          title: `删除工作空间「${selected.name}」？`,
+                          description: '删除后该运行环境配置将被永久移除，不会删除宿主磁盘上的实际文件。',
+                          confirmLabel: '删除工作空间',
+                          danger: true,
+                        })
+                        if (!ok) return
+                        void updateView(() => deleteTerminalTarget(selected.id), '工作空间已删除')
+                      }}
                     >
                       <AppIcon name="trash" />
                     </button>
@@ -449,27 +468,7 @@ export default function Workspace() {
             onSubmit={request => void submitTarget(request)}
           />
         )}
-        {deleteTarget && (
-          <FloatWindow title="删除工作空间" width={420} onClose={() => setDeleteId(null)}>
-            <div className="workspace-confirm">
-              <p>确定删除工作空间「<strong>{deleteTarget.name}</strong>」？</p>
-              <div className="workspace-confirm__actions">
-                <button type="button" className="workspace-button" onClick={() => setDeleteId(null)}>取消</button>
-                <button
-                  type="button"
-                  className="workspace-button workspace-button--destructive"
-                  disabled={busy}
-                  onClick={() => {
-                    setDeleteId(null)
-                    void updateView(() => deleteTerminalTarget(deleteTarget.id), '工作空间已删除')
-                  }}
-                >
-                  删除工作空间
-                </button>
-              </div>
-            </div>
-          </FloatWindow>
-        )}
+        {deleteWorkspaceDialog}
         <Toast kind={toast?.kind} message={toast?.msg ?? null} onClose={() => setToast(null)} />
       </div>
     </PortalAppearanceContext>

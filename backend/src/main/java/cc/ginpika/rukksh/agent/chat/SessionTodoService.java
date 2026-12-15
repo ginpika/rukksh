@@ -1,6 +1,5 @@
 package cc.ginpika.rukksh.agent.chat;
 
-import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import cc.ginpika.rukksh.agent.chat.store.HubSessionStore;
 import cc.ginpika.rukksh.agent.runtime.SessionTodoStore;
 import cc.ginpika.rukksh.ai.core.tool.plan.WriteTodosTool;
@@ -12,16 +11,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 
-/**
- * 待办清单的落点（STEP 4）：把 {@link WriteTodosTool} 的一次调用写进 {@code chat_todo}，回一句可读回显。
- *
- * <p>为什么执行不放在工具定义里：工具定义在 {@code ai.core.tool}（最底层），只表达「长什么样」；
- * 落库要碰会话与存储，属编排层的事——所以像计划 / 子代理那样由 {@code ChatToolDispatcher} 分发时转交过来，
- * 底层不必反向依赖会话存储（见 {@code LayeringTest}）。
- *
- * <p>首页会话的清单落库后额外推一条会话事件，供会话页 TODO 卡片即时刷新；圆桌会话（成员各自的
- * 个人清单）不推。归属判断按会话模式（{@code mode='ai'} 为首页），与 owner 是谁无关。
- */
+/** 临时执行步骤。覆盖式写入仅替换当前 Agent 的执行计划。 */
 @Service
 public class SessionTodoService {
 
@@ -68,13 +58,6 @@ public class SessionTodoService {
             events.publish(new SessionEventBus.Event(hubId, SessionEventBus.KIND_TODO, false, null));
         }
         return echo(items, dropped(before, items));
-    }
-
-    /** 读取某会话、某归属 Agent 的个人清单（首页会话 TODO 卡片用）：转成界面 DTO */
-    public List<ChatDtos.TodoItem> list(String hubId, String owner) {
-        return todos.list(hubId, owner).stream()
-                .map(i -> new ChatDtos.TodoItem(i.seq(), i.content(), i.status(), i.note()))
-                .toList();
     }
 
     /** 删除会话时一并清掉它的清单（所有 owner）——会话没了，清单不该留成孤儿行 */
@@ -142,7 +125,7 @@ public class SessionTodoService {
     private static String echo(List<SessionTodoStore.TodoItem> items, List<String> dropped) {
         long failed = items.stream().filter(i -> SessionTodoStore.ST_FAILED.equals(i.status())).count();
         long done = items.stream().filter(i -> SessionTodoStore.ST_DONE.equals(i.status())).count();
-        StringBuilder sb = new StringBuilder("清单已更新：共 ").append(items.size()).append(" 步")
+        StringBuilder sb = new StringBuilder("临时执行步骤已更新，共 ").append(items.size()).append(" 步")
                 .append("，已完成 ").append(done).append(" 步");
         if (failed > 0) {
             sb.append("，失败 ").append(failed).append(" 步");

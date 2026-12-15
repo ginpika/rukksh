@@ -19,6 +19,7 @@ public class ChatMessageStore {
     public static final String KIND_SUBAGENT = "subagent";
     public static final String KIND_SUBAGENT_BATCH = "subagent_batch";
     public static final String KIND_AGENT_MESSAGE = "agent_message";
+    public static final String KIND_PROJECT_WORK = "project_work";
     public static final String KIND_AGENT_MESSAGE_SENT = "agent_message_sent";
     public static final String KIND_STEER = "steer";
     public static final String KIND_STEER_REPLY = "steer_reply";

@@ -25,6 +25,7 @@
 
 mod backend;
 mod computer;
+mod client_info;
 mod config;
 mod hostid;
 mod window_capture;
@@ -705,6 +706,8 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             desktop_state,
+            client_info::desktop_client_sharing,
+            client_info::desktop_client_info,
             desktop_users,
             desktop_switch_user,
             desktop_save_local_user,

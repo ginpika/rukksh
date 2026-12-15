@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type MouseEvent } from 'react'
 import { getPreviousPageHash, replacePageHash } from '../shell/pageHistory'
+import { useDashboardWindow } from '../pages/dashboard/dashboardContext'
 import { AppIcon } from './AppIcon'
 
 function subscribe(onChange: () => void) {
@@ -13,12 +14,18 @@ export default function PageBackLink({ backHref, backLabel, className, onBack }:
   className: string
   onBack?: (href: string) => void
 }) {
-  const previousPage = useSyncExternalStore(subscribe, getPreviousPageHash, () => null)
+  const dashboard = useDashboardWindow()
+  const previousHash = useSyncExternalStore(subscribe, getPreviousPageHash, () => null)
+  const previousPage = dashboard ? null : previousHash
   const label = previousPage ? '返回上一页' : backLabel
 
   const goBack = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
+    if (dashboard) {
+      dashboard.openHref(backHref)
+      return
+    }
     const previous = getPreviousPageHash()
     onBack?.(previous ?? backHref)
     if (previous) window.history.back()

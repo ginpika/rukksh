@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS coding_session_run (
  run_id TEXT PRIMARY KEY REFERENCES coding_run(id), session_id TEXT NOT NULL REFERENCES coding_session(id)
 );
 CREATE INDEX IF NOT EXISTS idx_coding_session_owner ON coding_session(owner_id,updated_at);
+CREATE INDEX IF NOT EXISTS idx_coding_session_runs ON coding_session_run(session_id);
+CREATE INDEX IF NOT EXISTS idx_coding_meter_events ON coding_event(run_id,type,id) WHERE type='budget.updated' OR type='model.selected';
 CREATE TABLE IF NOT EXISTS coding_role_config (
  owner_id TEXT NOT NULL, role TEXT NOT NULL, model_id TEXT, instructions TEXT NOT NULL,
  version INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(owner_id,role)

@@ -15,6 +15,19 @@ public class TodoStore {
     private final JdbcTemplate jdbc;
     public TodoStore(JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
+    public record Changed(String sessionId) {}
+    private org.springframework.context.ApplicationEventPublisher events;
+    @org.springframework.beans.factory.annotation.Autowired
+    void events(org.springframework.context.ApplicationEventPublisher publisher) { events = publisher; }
+
+    void changed(String id) {
+        if (events == null) return;
+        for (String session : jdbc.queryForList("""
+                SELECT l.session_id FROM todo_session l JOIN hub_session s ON s.id=l.session_id
+                WHERE l.todo_id=? AND COALESCE(s.context_scope_revision,0)=l.scope AND s.memory_off=0
+                """,String.class,id)) events.publishEvent(new Changed(session));
+    }
+
     /** First statement in every mutation: acquire SQLite's writer lock before reading state. */
     void lock(String owner) {
         jdbc.update("INSERT INTO personal_todo_owner(owner_id) VALUES(?) ON CONFLICT(owner_id) "
@@ -22,7 +35,8 @@ public class TodoStore {
     }
 
     private static final String ITEM_SELECT = """
-            SELECT t.*, COALESCE(p.name,t.project_name) resolved_project_name,
+            SELECT t.*, (SELECT w.goal_id FROM todo_work w WHERE w.todo_id=t.id AND w.active=1) active_goal,
+              COALESCE(p.name,t.project_name) resolved_project_name,
               CASE WHEN t.project_id IS NULL THEN NULL ELSE COALESCE(p.status,'deleted') END project_status,
               (SELECT MIN(f.started_at) FROM personal_focus f WHERE f.todo_id=t.id) first_started,
               COALESCE((SELECT SUM(MAX(0,COALESCE(f.ended_at,?)-f.started_at)) FROM personal_focus f WHERE f.todo_id=t.id),0) spent
@@ -31,6 +45,32 @@ public class TodoStore {
 
     Optional<Item> find(String owner, String id, long now) {
         return jdbc.query(ITEM_SELECT + " AND t.id=?", (r,n) -> item(r), now, owner, id).stream().findFirst();
+    }
+
+    private static final String LINK_SCOPE = """
+            JOIN todo_session l ON l.todo_id=t.id JOIN hub_session s ON s.id=l.session_id
+            WHERE s.mode='ai' AND s.memory_off=0
+              AND l.scope=COALESCE(s.context_scope_revision,0) AND (s.project_id IS NULL OR s.project_id=t.project_id)
+            """;
+
+    List<SessionRef> linkedSessions(String owner,String id) {
+        return jdbc.query("SELECT s.id,s.title FROM personal_todo t " + LINK_SCOPE
+                + " AND t.owner_id=? AND t.id=? ORDER BY s.updated_at DESC",
+                (r,n)->new SessionRef(r.getString(1),r.getString(2)),owner,id);
+    }
+
+    List<Item> sessionItems(String owner, String session, long now) {
+        return jdbc.query(ITEM_SELECT + " AND t.id IN (SELECT t.id FROM personal_todo t " + LINK_SCOPE + """
+                AND s.id=? AND t.owner_id=?) ORDER BY t.state IN ('done','dropped'), t.created_at DESC,t.id
+                """,(r,n)->item(r),now,owner,session,owner);
+    }
+
+    List<Item> projectSources(String owner, String project, String goal, long now) {
+        return jdbc.query(ITEM_SELECT + """
+                AND t.project_id=? AND NOT EXISTS
+                  (SELECT 1 FROM todo_work w WHERE w.todo_id=t.id AND w.goal_id=?)
+                ORDER BY t.created_at DESC,t.id LIMIT 12
+                """,(r,n)->item(r),now,owner,project,goal);
     }
 
     List<Item> current(String owner, long from, long to, String project, long now) {
@@ -99,6 +139,7 @@ public class TodoStore {
 
     void event(String owner, String todo, String kind, String detail, long at) {
         jdbc.update("INSERT INTO personal_todo_event(owner_id,todo_id,kind,detail,occurred_at) VALUES(?,?,?,?,?)",owner,todo,kind,detail,at);
+        changed(todo);
     }
 
     List<Event> events(String owner, String todo) {
@@ -214,7 +255,7 @@ public class TodoStore {
     private static Item item(ResultSet r) throws SQLException {
         return new Item(r.getString("id"),r.getString("title"),r.getString("note"),r.getString("project_id"),r.getString("resolved_project_name"),
                 r.getString("project_status"),r.getString("state"),r.getString("planned_on"),nullable(r,"due_at"),r.getLong("created_at"),
-                r.getLong("updated_at"),nullable(r,"first_started"),nullable(r,"completed_at"),nullable(r,"closed_at"),r.getLong("version"),r.getLong("spent"));
+                r.getLong("updated_at"),nullable(r,"first_started"),nullable(r,"completed_at"),nullable(r,"closed_at"),r.getLong("version"),r.getLong("spent"),r.getString("active_goal"));
     }
     private static Focus focus(ResultSet r) throws SQLException {
         return new Focus(r.getString("id"),r.getString("todo_id"),r.getString("title"),r.getString("project_id"),r.getString("resolved_project_name"),

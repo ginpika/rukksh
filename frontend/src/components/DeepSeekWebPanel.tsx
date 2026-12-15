@@ -6,6 +6,7 @@ import { useDraftState } from './windowState'
 import { DraftNotice } from './DraftNotice'
 import './deepseekWeb.css'
 import DeepSeekBalance from './DeepSeekBalance'
+import { Switch } from './Switch'
 import { isOfficialDeepSeek } from '../api/deepseekBalance'
 
 type View = {
@@ -83,15 +84,20 @@ export default function DeepSeekWebPanel() {
     finally { setBusy(false) }
   }
   function toggle(key: 'fastEnabled' | 'ragEnabled' | 'fetchEnabled', label: string, hint: string) {
-    return <label className="flex items-start gap-3 py-2 text-base">
-      <input className="mt-1 h-4 w-4 shrink-0 accent-accent" type="checkbox" checked={draft[key]}
-        disabled={busy || !view} onChange={e => setDraft({ ...draft, [key]: e.target.checked })} />
-      <span><span className="block">{label}</span><span className="mt-1 block text-sm leading-6 text-muted">{hint}</span></span>
+    return <label className="flex cursor-pointer items-start gap-3 py-2.5 text-sm">
+      <Switch
+        size="sm"
+        checked={draft[key]}
+        disabled={busy || !view}
+        className="mt-0.5"
+        onChange={checked => setDraft({ ...draft, [key]: checked })}
+      />
+      <span className="min-w-0 flex-1"><span className="block font-medium text-fg">{label}</span><span className="mt-1 block text-xs leading-5 text-muted">{hint}</span></span>
     </label>
   }
-  return <kit.Panel title="Deepseek Search">
+  return <kit.Panel title="DeepSeek Search">
     <div className="deepseek-web-panel space-y-4">
-    <p className="text-sm leading-6 text-muted">为首页搜索和 RAG 提供实时网页资料，独立于聊天模型。查询会发送给所配置的服务；网页资料不会自动写入知识库。
+    <p className="text-sm leading-6 text-muted">为首页网页搜索和对话提供实时资料。网页查询会发送给所配置的服务，结果不会自动写入知识库。
       {' '}<a className="underline hover:text-accent" href="https://api-docs.deepseek.com/zh-cn/guides/search/" target="_blank" rel="noreferrer">接口说明</a></p>
     {loadError && <div role="alert" className="text-sm text-danger">加载失败：{loadError} <button className={btnQuiet()} onClick={() => { setLoadError(null); setRetry(v => v + 1) }}>重试加载</button></div>}
     {!view && !loadError && <p role="status" className="text-sm text-muted">正在加载联网检索配置…</p>}
@@ -110,15 +116,15 @@ export default function DeepSeekWebPanel() {
           {draft.clearApiKey ? '保存后将清除密钥并关闭联网检索' : '清除已保存密钥'}
         </button>}
         <div className="border-y border-line py-2">
-          {toggle('fastEnabled', '在首页 FAST 搜索中使用', '保留本地文档和实体结果，另外展示网页标题、链接和短摘要。')}
-          {toggle('ragEnabled', '在 RAG 中启用', '对话前自动搜索网页补充上下文，并允许智能体按授权调用 search_web / fetch_web；独立于本地知识库自动召回。')}
+          {toggle('fastEnabled', '开启首页网页搜索', '启用侧边栏的网页搜索。内部 RAG 只检索知识库，不发起网页搜索。')}
+          {toggle('ragEnabled', '在 RAG 中启用', '对话前可自动检索网页，智能体也可按授权调用 search_web 和 fetch_web。此开关不影响侧边栏的内部 RAG。')}
           {toggle('fetchEnabled', '允许 Fetch 正文抓取', 'RAG 首条结果缺少正文时补抓取一次，也允许模型按需读取网页。关闭后仍可使用 Search 返回的摘要和正文。')}
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <kit.Field label="搜索结果条数" hint="1–50；RAG 自动召回最多使用 6 条。"><input type="number" min={1} max={50} required value={draft.count} onChange={e => setDraft({ ...draft, count: Number(e.target.value) })} /></kit.Field>
           <kit.Field label="单接口超时（秒）" hint="2–60 秒，重试包含在该接口的超时预算内。"><input type="number" min={2} max={60} required value={draft.timeoutSeconds} onChange={e => setDraft({ ...draft, timeoutSeconds: Number(e.target.value) })} /></kit.Field>
         </div>
-        <p className="text-sm leading-6 text-muted">Search / Fetch 按请求次数计费。短时间重复搜索会复用结果；接口失败时保留本地检索。测试使用当前表单草稿，会发送真实请求。</p>
+        <p className="text-sm leading-6 text-muted">Search / Fetch 按请求次数计费。短时间重复搜索会复用结果；网页搜索失败不影响内部 RAG。测试使用当前表单草稿，会发送真实请求。</p>
         <div className="grid gap-4 sm:grid-cols-2">
           <kit.Field label="Search 测试词"><input value={query} onChange={e => setQuery(e.target.value)} maxLength={128} /></kit.Field>
           <kit.Field label="Fetch 测试网址"><input type="url" value={url} onChange={e => setUrl(e.target.value)} /></kit.Field>

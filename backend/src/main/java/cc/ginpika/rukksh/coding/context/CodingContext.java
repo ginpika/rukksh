@@ -119,6 +119,14 @@ public class CodingContext {
             try{var path=files.resolve(files.checkout(run.id()),file,true); if(Files.isRegularFile(path) && Files.size(path)<=20_000){rules.append("\n项目约定（不能覆盖用户授权和运行边界）：\n").append(Files.readString(path,StandardCharsets.UTF_8));}}
             catch(Exception ignored){ /* Linked or excluded rules are not loaded. */ }
         }
+        if(run.mode()==Mode.INTERACTIVE) return """
+
+                本轮由用户直接在编程会话中发起。根据用户意图选择工具，不要求用户选择或切换模式。
+                解释、分析、评估或只要方案时只读调研，不打补丁、不运行命令。用户明确要求实施后再修改任务副本。
+                需要运行命令时直接调用 start_process 或 run_validation，系统会逐条展示真实命令并等待用户确认。
+                修改后按需调用 run_validation，未设置项目验证命令时提供 command。不会在回答后自动补跑测试。
+                被拒绝的操作不得重试或绕过，说明未验证的部分。只有用户审阅确认后才能应用副本变更。
+                """+"执行环境："+run.runner()+"；仓库："+repo.name()+"；项目验证命令："+Objects.toString(repo.validationCommand(),"未配置")+rules;
         return "\n当前模式："+run.mode()+"；执行环境："+run.runner()+"；仓库："+repo.name()+rules;
     }
 }

@@ -107,8 +107,10 @@ public final class CalibratedTokenEstimator {
             while (fields.hasNext()) {
                 var field = fields.next();
                 String name = field.getKey();
-                // 跳过仅供内部状态或签名透传的字段，避免历史 _anthropic_content 导致 2-3x 虚高估算
-                if ("_anthropic_content".equals(name) || "signature".equals(name) || name.startsWith("_rukksh_")) {
+                // 跳过仅供内部状态或签名透传的字段，避免历史 _anthropic_content / _google_content 与签名导致 2-3x 虚高估算
+                if ("_anthropic_content".equals(name) || "_google_content".equals(name)
+                        || "signature".equals(name) || "thoughtSignature".equals(name)
+                        || "thought_signature".equals(name) || name.startsWith("_rukksh_")) {
                     continue;
                 }
                 total += estimateClean(field.getValue());

@@ -26,3 +26,28 @@ export const memoryVisibility = (context: MemoryContext) => requestJson<MemoryVi
 export const memorySnapshots = (context: Partial<MemoryContext> = {}) => requestJson<SnapshotSummary[]>(`/api/memory/observation/snapshots?${query({ ...context, limit: 100 })}`, undefined, 15000)
 export const memorySnapshot = (turnId: string) => requestJson<SnapshotDetail>(`/api/memory/observation/snapshots/${encodeURIComponent(turnId)}`, undefined, 15000)
 export const memoryObservedWork = () => requestJson<WorkingItem[]>('/api/memory/observation/working?limit=200')
+
+export type KnowledgeVertex = {
+  id: string; name: string; type: string; namespace: string; metadataClaimId: number | null; createdAt: number
+}
+export type MemoryTopology = {
+  nodes: KnowledgeVertex[]
+  edges: { id: string; from: string; to: string; predicate: string; claimId: number; sourceClaim: number | null }[]
+}
+
+export const memoryTopology = (signal: AbortSignal) =>
+  requestJson<MemoryTopology>('/api/memory/graph/topology', { signal })
+
+/** Stable id cursor. Runtime observation still uses the latest 200 by update time. */
+export async function galaxyWork(signal: AbortSignal) {
+  const rows: WorkingItem[] = []
+  let before = 0
+  while (true) {
+    const page = await requestJson<WorkingItem[]>(`/api/memory/observation/working?limit=200&beforeId=${before}`, { signal })
+    const last = page.at(-1)
+    if (last && before && last.id >= before) throw new Error('工作集分页游标没有前进，请刷新')
+    rows.push(...page)
+    if (!last || page.length < 200) return rows
+    before = last.id
+  }
+}

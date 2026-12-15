@@ -141,16 +141,6 @@
   color: var(--sl-muted);
   font-size: .8125rem;
 }
-.debug-assembly-picker > select {
-  width: 100%;
-  min-height: 2.5rem;
-  padding: .375rem .625rem;
-  border: 1px solid var(--sl-line);
-  border-radius: 6px;
-  background: var(--sl-panel);
-  color: var(--sl-fg);
-  font-size: 1rem;
-}
 
 .debug-assembly-reader {
   display: grid;
@@ -181,7 +171,7 @@
 }
 .debug-assembly-empty { color: var(--sl-muted); }
 
-@media (min-width: 48rem) {
+@container (min-width: 48rem) {
   .debug-assembly-browser { grid-template-columns: minmax(10rem, 13.5rem) minmax(0, 1fr); }
   .debug-assembly-index { display: block; position: sticky; top: calc(var(--ctx-debug-toolbar-height) + .75rem); }
   .debug-assembly-picker { display: none; }

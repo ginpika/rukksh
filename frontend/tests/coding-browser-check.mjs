@@ -23,6 +23,15 @@ const models = [{ id: 'm1', name: '开发模型', baseUrl: 'http://fixture.inval
 const settingsView = () => ({ models, defaultModelId: 'm1', embedding: { mode: 'llm', llmModelId: 'm1', baseUrl: null, apiKey: null, model: 'embedding' }, rerank: { mode: 'off', llmModelId: null, baseUrl: null, apiKey: null, model: '' } })
 const makeRun = (id, extra = {}) => ({ id, taskId: 1, repositoryId: 'p1', prompt: '为项目实现任务列表', mode: 'EDIT', runner: 'WORKSPACE', status: 'REVIEWABLE', attempt: 1, round: 2, answer: '已完成任务列表修改。尚未运行项目验证。', error: null, validationStatus: 'NOT_RUN', artifactHash: 'reviewed-hash', modelId: 'm1', createdAt: 0, updatedAt: 1, ...extra })
 const checks = []
+let compactions = 0
+const usageFixture = {
+  runId: 'r1', revision: 123, model: 'coding-model', windowTokens: 100000, inputBudget: 90784,
+  usedTokens: 82000, systemTokens: 11000, dialogueTokens: 25000, resultTokens: 39000, toolTokens: 7000,
+  toolsKnown: true, messages: 48, reclaimableTokens: 50000, readOnlyReason: null,
+  usage: { totals: { calls: 12, promptTokens: 134200, completionTokens: 3200, unpricedCalls: 0, cachedTokens: 7200,
+    costs: [{ currency: 'CNY', amount: 0.1826 }] }, models: [{ key: 'coding-model', model: 'coding-model',
+      promptTokens: 134200, completionTokens: 3200, calls: 12, unpricedCalls: 0, costs: [{ currency: 'CNY', amount: 0.1826 }] }] },
+}
 let phase = 'REVIEWABLE', secondPhase = 'CANCELLING', recovering = false, started = false, diffFails = false, settingsFails = false, capsFail = false, diffHash = 'reviewed-hash', accepted, createBody, modelBody
 let traceEvents = [], workflowWorking = false
 let composition = false, rootMode = 'EDIT', rootAttempt = 1, sessionLatest = 'r1', followupRun = null, roleBody, resumeBody, childFixtures = []
@@ -94,7 +103,7 @@ await context.route('**/*', async route => {
     else if (projectsFail) { await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: '项目列表暂时不可用' }) }); return }
     else value = listedProjects
   } else if (url.pathname === '/api/coding/runs') {
-    if (method === 'POST') { started = true; const request = route.request().postDataJSON(); assert.equal(request.runner, 'WORKSPACE'); assert.equal(request.mode, 'EDIT'); if (composition && request.sessionId) { assert.equal(request.sessionId, 's1'); sessionLatest = 'r3'; followupRun = makeRun('r3', { status: 'RUNNING', prompt: request.prompt, mode: request.mode, answer: null, artifactHash: null, sessionId: 's1', createdAt: 3, updatedAt: 4 }); value = followupRun } else value = makeRun('r1', { status: phase, modelId: request.modelId || codingAgent.modelId }) }
+    if (method === 'POST') { started = true; const request = route.request().postDataJSON(); assert.equal(request.runner, 'WORKSPACE'); assert.equal(request.mode, 'INTERACTIVE'); if (composition && request.sessionId) { assert.equal(request.sessionId, 's1'); sessionLatest = 'r3'; followupRun = makeRun('r3', { status: 'RUNNING', prompt: request.prompt, mode: request.mode, answer: null, artifactHash: null, sessionId: 's1', createdAt: 3, updatedAt: 4 }); value = followupRun } else value = makeRun('r1', { status: phase, modelId: request.modelId || codingAgent.modelId }) }
     else value = [makeRun('r2', { prompt: '另一个正在停止的分析任务', mode: 'PLAN', status: secondPhase, artifactHash: null, answer: null }), ...(started ? [makeRun('r1', { status: phase, mode: composition ? rootMode : 'EDIT', sessionId: composition ? 's1' : null })] : []), ...(followupRun ? [followupRun] : [])]
   } else if (url.pathname.endsWith('/events/stream') || url.pathname === '/api/events/stream') { await route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' }); return }
   else if (url.pathname.endsWith('/events')) value = url.pathname.includes('/coding/') ? (traceEvents.length ? traceEvents.filter(event => event.id > Number(url.searchParams.get('after') || 0)) : recovering ? [{ id: 1, runId: 'r1', type: 'response.truncated', payload: JSON.stringify({ attempt: 1, round: 0, automatic: true, continuation: 1, discardedToolCalls: 1 }), createdAt: 0 }] : []) : []
@@ -102,6 +111,16 @@ await context.route('**/*', async route => {
     if (diffFails) { await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: '差异暂时不可用' }) }); return }
     value = { artifactHash: diffHash, changes: [{ path: 'src/App.tsx', kind: 'modified', size: 100, binary: false }], patch: 'diff --git a/src/App.tsx b/src/App.tsx\n@@ -1 +1 @@\n-return null\n+return <TaskList />', truncated: false }
   } else if (url.pathname.endsWith('/accept')) { accepted = route.request().postDataJSON(); phase = 'COMPLETED'; value = makeRun('r1', { status: phase }) }
+  else if (url.pathname === '/api/coding/projects/p1/git') value = { state: 'OK', branch: 'main', commit: 'a12b34cd', upstream: 'origin/main' }
+  else if (url.pathname === '/api/coding/runs/r1/context/compact') {
+    assert.equal(method, 'POST')
+    assert.deepEqual(route.request().postDataJSON(), { revision: 123 })
+    compactions++
+    Object.assign(usageFixture, { revision: 124, usedTokens: 32000, resultTokens: 4000, dialogueTokens: 10000,
+      reclaimableTokens: 0, readOnlyReason: '目前没有可压缩的早期内容。' })
+    value = usageFixture
+  }
+  else if (url.pathname === '/api/coding/runs/r1/context') value = usageFixture
   else if (url.pathname === '/api/coding/runs/r1') value = makeRun('r1', { status: phase, mode: composition ? rootMode : 'EDIT', attempt: composition ? rootAttempt : 1, sessionId: composition ? 's1' : null, ...(recovering || traceEvents.length ? { answer: null, artifactHash: null } : {}) })
   else if (url.pathname === '/api/coding/runs/r3') value = followupRun
   else if (url.pathname === '/api/coding/runs/r2') value = makeRun('r2', { prompt: '另一个正在停止的分析任务', mode: 'PLAN', status: secondPhase, artifactHash: null, answer: null })
@@ -114,7 +133,7 @@ async function check(name, work) {
   if (process.env.RUKKSH_BROWSER_CHECK_ONLY && !name.includes(process.env.RUKKSH_BROWSER_CHECK_ONLY)) return
   await work(); checks.push(name); console.log(`PASS ${name}`)
 }
-async function no404() { assert.equal(await page.getByText('404 —— 没有这个页面。', { exact: true }).count(), 0) }
+async function no404() { assert.equal(await page.getByText('页面不存在', { exact: true }).count(), 0) }
 async function chooseOption(label, name) { await page.getByRole('combobox', { name: label, exact: true }).click(); await page.getByRole('listbox', { name: label, exact: true }).getByRole('option', { name, exact: true }).click() }
 async function openFile() {
   await page.getByRole('button', { name: 'src', exact: true }).click()
@@ -124,7 +143,7 @@ async function openFile() {
 try {
   await check('full App coding route renders landing without 404', async () => {
     await page.goto('http://coding.test/#/coding')
-    await page.getByRole('heading', { name: '从一个项目开始' }).waitFor(); await no404()
+    await page.getByRole('heading', { name: '打开文件夹' }).waitFor(); await no404()
     await page.screenshot({ path: path.join(output, 'landing.png') })
   })
   await check('recent project removal handles failures, persists and restores when reopened', async () => {
@@ -135,30 +154,31 @@ try {
     removeRecentFails = true
     await remove.click()
     await page.getByRole('alert').filter({ hasText: '移除失败：暂时无法移除' }).waitFor()
-    assert.equal(await page.locator('.coding-project-row').count(), 1)
-    assert.equal(await page.locator('.coding-studio').count(), 0)
+    assert.equal(await page.locator('.coding-picker-projects > li').count(), 1)
+    assert.equal(await page.locator('.coding-agent').count(), 0)
     removeRecentFails = false
     await remove.click()
-    await page.locator('.coding-recent-empty').waitFor()
-    assert.equal(await page.locator('.coding-project-row').count(), 0)
+    await page.getByText('暂无最近项目').waitFor()
+    assert.equal(await page.locator('.coding-picker-projects > li').count(), 0)
     assert.equal((await page.evaluate(() => document.cookie)).includes('rukksh.coding.project='), false)
-    await page.reload(); await page.locator('.coding-recent-empty').waitFor()
-    await page.goto('http://coding.test/#/coding?project=p1'); await page.locator('.coding-studio').waitFor()
+    await page.reload(); await page.getByText('暂无最近项目').waitFor()
+    await page.goto('http://coding.test/#/coding?project=p1'); await page.locator('.coding-agent').waitFor()
     await page.goto('http://coding.test/#/coding?workspace=w1&directory=projects/assistant')
-    await page.getByRole('button', { name: '打开此目录 →', exact: true }).click()
-    await page.locator('.coding-studio').waitFor()
+    await page.getByRole('button', { name: '打开此目录', exact: true }).click()
+    await page.locator('.coding-agent').waitFor()
     await page.goto('http://coding.test/#/coding?start=1'); await remove.waitFor()
     await page.screenshot({ path: path.join(output, 'recent-remove.png') })
     const viewport = page.viewportSize()
     await page.setViewportSize({ width: 390, height: 844 })
-    assert.equal(await page.locator('.coding-project-row').evaluate(row => row.scrollWidth <= row.clientWidth), true)
-    assert.ok(await remove.evaluate(button => parseFloat(getComputedStyle(button).fontSize) >= 14))
+    assert.equal(await page.locator('.coding-picker-projects > li').evaluate(row => row.scrollWidth <= row.clientWidth), true)
+    assert.ok(await remove.evaluate(button => button.getBoundingClientRect().width >= 24))
     await page.screenshot({ path: path.join(output, 'recent-remove-mobile.png') })
     await page.setViewportSize(viewport)
   })
   await check('project opening, file preview and tab closing', async () => {
-    await page.getByRole('button', { name: /personal-assistant-with-a-long-project-name/ }).click()
+    await page.locator('.coding-picker-project').filter({ hasText: 'personal-assistant-with-a-long-project-name' }).click()
     await page.getByRole('heading', { name: '一起完成这个项目' }).waitFor(); await no404()
+    await page.getByRole('button', { name: '最大化窗口' }).click()
     await openFile(); await page.getByRole('button', { name: '关闭 src/App.tsx' }).click()
     assert.equal(await page.locator('.coding-file-tab').count(), 0)
   })
@@ -175,7 +195,7 @@ try {
     assert.equal(await page.locator('.coding-studio select').count(), 0)
     await page.getByRole('combobox', { name: '文件查看来源', exact: true }).click()
     const list = page.getByRole('listbox', { name: '文件查看来源', exact: true })
-    assert.equal(await list.getByRole('option', { name: '当前任务副本', exact: true }).getAttribute('aria-disabled'), 'true')
+    assert.equal(await list.getByRole('option', { name: '任务副本', exact: true }).getAttribute('aria-disabled'), 'true')
     await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter')
     assert.equal(await page.getByRole('combobox', { name: '文件查看来源', exact: true }).textContent(), '项目目录')
     await page.getByRole('combobox', { name: '编程模型', exact: true }).click()
@@ -185,18 +205,18 @@ try {
     const measurements = await page.evaluate(() => {
       const size = selector => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize)
       const icon = document.querySelector('[aria-label="运行设置"] svg').getBoundingClientRect(), button = document.querySelector('[aria-label="运行设置"]').getBoundingClientRect()
-      const actionIcon = document.querySelector('.coding-pane-heading .ui-btn svg').getBoundingClientRect(), action = document.querySelector('.coding-pane-heading .ui-btn').getBoundingClientRect()
-      return { input: size('.coding-composer textarea'), tree: size('.coding-tree-row'), heading: size('.coding-pane-heading > a'), scrollbar: getComputedStyle(document.querySelector('.coding-editor-content')).scrollbarWidth, dx: Math.abs(icon.x + icon.width / 2 - button.x - button.width / 2), dy: Math.abs(icon.y + icon.height / 2 - button.y - button.height / 2), actionContainsIcon: actionIcon.x >= action.x && actionIcon.right <= action.right, actionDy: Math.abs(actionIcon.y + actionIcon.height / 2 - action.y - action.height / 2) }
+      const actionIcon = document.querySelector('.coding-task-actions button svg').getBoundingClientRect(), action = document.querySelector('.coding-task-actions button').getBoundingClientRect()
+      return { input: size('.coding-composer textarea'), tree: size('.coding-tree-row'), model: size('.coding-model-select button'), scrollbar: getComputedStyle(document.querySelector('.coding-editor-content')).scrollbarWidth, dx: Math.abs(icon.x + icon.width / 2 - button.x - button.width / 2), dy: Math.abs(icon.y + icon.height / 2 - button.y - button.height / 2), actionContainsIcon: actionIcon.x >= action.x && actionIcon.right <= action.right, actionDy: Math.abs(actionIcon.y + actionIcon.height / 2 - action.y - action.height / 2) }
     })
-    assert.equal(measurements.input, 16); assert.ok(measurements.tree >= 14); assert.ok(measurements.heading >= 18); assert.equal(measurements.scrollbar, 'thin'); assert.ok(measurements.dx <= 1 && measurements.dy <= 1, JSON.stringify(measurements))
+    assert.equal(measurements.input, 16); assert.ok(measurements.tree >= 14); assert.ok(measurements.model >= 14); assert.equal(measurements.scrollbar, 'thin'); assert.ok(measurements.dx <= 1 && measurements.dy <= 1, JSON.stringify(measurements))
     assert.ok(measurements.actionContainsIcon && measurements.actionDy <= 1, JSON.stringify(measurements))
     await page.screenshot({ path: path.join(output, 'ide-polish-desktop.png') })
   })
-  await check('quick actions choose correct mode and create a workspace task', async () => {
+  await check('quick actions prepare the prompt and create a workspace task', async () => {
     await page.getByRole('button', { name: /梳理项目结构与启动方式/ }).click()
-    assert.equal(await page.getByRole('combobox', { name: '任务模式' }).textContent(), '分析 / 规划')
+    assert.equal(await page.getByRole('combobox', { name: '任务模式' }).count(), 0)
     await page.getByRole('button', { name: /为项目实现一个新功能/ }).click()
-    assert.equal(await page.getByRole('combobox', { name: '任务模式' }).textContent(), '修改')
+    assert.equal(await page.getByRole('combobox', { name: '任务模式' }).count(), 0)
     await page.getByRole('button', { name: '开始' }).click()
     await page.getByText('修改已准备好', { exact: true }).waitFor()
   })
@@ -227,29 +247,30 @@ try {
     await page.getByText('正在停止', { exact: true }).first().waitFor()
     assert.equal(await page.getByRole('textbox', { name: '编程任务或补充指令' }).inputValue(), '')
     assert.equal(await page.getByRole('button', { name: '发送' }).isDisabled(), true)
+    await page.locator('.coding-editor-tabs').getByRole('button', { name: '文件', exact: true }).click()
     await page.getByRole('button', { name: /梳理项目结构与启动方式/ }).click()
     await page.waitForFunction(() => document.querySelector('textarea[aria-label="编程任务或补充指令"]')?.value === '梳理项目结构与启动方式')
-    assert.equal(await page.getByRole('combobox', { name: '任务模式' }).textContent(), '分析 / 规划')
+    assert.equal(await page.getByRole('combobox', { name: '任务模式' }).count(), 0)
   })
   await check('narrow project title and composer remain inside the viewport', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     const bounds = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth, composer: document.querySelector('.coding-composer').getBoundingClientRect().right }))
     assert.ok(bounds.scroll <= bounds.width); assert.ok(bounds.composer <= bounds.width)
-    assert.ok(await page.locator('header nav > a').first().evaluate(el => el.getBoundingClientRect().height < 30), 'mobile navigation wraps characters vertically')
+    assert.ok(await page.locator('.coding-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'mobile toolbar overflows')
     await page.screenshot({ path: path.join(output, 'project-mobile.png') })
     await page.setViewportSize({ width: 1440, height: 900 }); await page.screenshot({ path: path.join(output, 'project.png') })
   })
   await check('new project carries selected workspace and true create flag', async () => {
-    await page.locator('.coding-back').click()
-    await page.getByRole('button', { name: /新建项目 在工作空间/ }).click()
+    await page.getByRole('button', { name: '切换项目' }).click()
+    await page.getByRole('button', { name: '新建项目', exact: true }).click()
     await page.getByPlaceholder('例如 my-next-app').fill('new-app')
-    await page.getByRole('button', { name: '创建并打开项目' }).click()
+    await page.getByRole('button', { name: '创建并打开' }).click()
     await page.getByRole('heading', { name: '一起完成这个项目' }).waitFor()
     assert.equal(createBody.workspaceId, 'w1'); assert.equal(createBody.directory, '.'); assert.equal(createBody.create, true)
   })
   await check('unknown routes retain 404 after coding navigation', async () => {
     await page.evaluate(() => { location.hash = '/missing-page' })
-    await page.getByText('404 —— 没有这个页面。', { exact: true }).waitFor()
+    await page.getByText('页面不存在', { exact: true }).waitFor()
   })
   await check('a settings outage preserves the project and can recover in place', async () => {
     settingsFails = true
@@ -264,7 +285,7 @@ try {
   await check('an unavailable capability endpoint shows the real error and disables creation', async () => {
     capsFail = true; await page.goto('http://coding.test/#/coding'); await page.reload()
     await page.getByText('模块状态加载失败：模块状态暂时不可用', { exact: false }).waitFor()
-    assert.equal(await page.getByRole('button', { name: /新建项目 在工作空间/ }).isDisabled(), true)
+    assert.equal(await page.getByRole('button', { name: '新建项目', exact: true }).isDisabled(), true)
     capsFail = false; await page.getByRole('button', { name: '重新加载', exact: true }).click()
     await page.waitForFunction(() => !document.querySelector('.coding-notice[role="alert"]'))
   })
@@ -283,7 +304,7 @@ try {
         assert.ok(bounds.studioBottom <= bounds.parentBottom + 1, `${theme}/${width} vertical overflow`)
         if (theme === 'old' && width === 390) {
           assert.ok(await page.locator('.coding-studio').evaluate(el => el.getBoundingClientRect().width > 300), 'mobile sidebar consumes the coding work area')
-          assert.equal(await page.getByRole('button', { name: '用户', exact: true }).isVisible(), true)
+          assert.equal(await page.getByRole('button', { name: '关闭 Dashboard 窗口', exact: true }).isVisible(), true)
         }
       }
     })
@@ -301,25 +322,26 @@ try {
     await page.getByRole('region', { name: '编码 Agent 的项目与任务' }).getByRole('link', { name: /另一个正在停止的分析任务/ }).getByText('已停止 ↗', { exact: true }).waitFor()
   })
   await check('agent tasks and coding studio navigate to the same run and identity', async () => {
+    const originalUrl = page.url()
     await page.getByRole('region', { name: '编码 Agent 的项目与任务' }).getByRole('link', { name: /为项目实现任务列表/ }).click()
     await page.locator('.coding-agent-state').getByText('变更已应用', { exact: true }).waitFor()
-    assert.ok(page.url().endsWith('#/coding?project=p1&run=r1'))
-    await page.locator('.coding-pane-heading a[href="#/multi-agent/builtin-coding"]').click()
+    assert.equal(page.url(), originalUrl)
+    await page.locator('.coding-task-actions a[href="#/multi-agent/builtin-coding"]').click()
     await page.getByRole('region', { name: '编码 Agent 的项目与任务' }).waitFor()
   })
   await check('saving agent model and name updates the coding entrance and new task default', async () => {
+    await page.getByRole('button', { name: '编辑资料', exact: true }).click()
     await page.getByPlaceholder('如：张三').fill('项目编码员')
-    await page.getByRole('combobox').first().click()
-    await page.getByRole('option', { name: '推理模型', exact: true }).click()
+    await chooseOption('模型', '推理模型')
     await page.getByRole('button', { name: '保存资料', exact: true }).click()
     await page.getByRole('heading', { name: '项目编码员', exact: true }).waitFor()
     await page.getByRole('region', { name: '编码 Agent 的项目与任务' }).getByRole('link', { name: '进入编程工作台 ↗', exact: true }).click()
     await page.locator('.coding-studio').waitFor()
-    await page.locator('.coding-back').click()
+    await page.getByRole('button', { name: '切换项目' }).click()
     await page.getByRole('link', { name: '项目编码员 ↗', exact: true }).waitFor()
-    await page.getByRole('button', { name: /personal-assistant-with-a-long-project-name/ }).click()
+    await page.locator('.coding-picker-project').filter({ hasText: 'personal-assistant-with-a-long-project-name' }).click()
     await page.getByRole('heading', { name: '一起完成这个项目' }).waitFor()
-    assert.equal(await page.getByRole('combobox', { name: '编程模型' }).textContent(), 'Agent · 推理模型')
+    assert.equal(await page.getByRole('combobox', { name: '编程模型' }).textContent(), '推理模型')
     await page.screenshot({ path: path.join(output, 'coding-agent-linked-studio.png') })
   })
   await check('a truncated model response is shown as automatic continuation rather than a paused task', async () => {
@@ -349,7 +371,7 @@ try {
     await page.locator('.coding-reasoning-event pre').getByText('先检查任务列表入口，再定位状态更新。', { exact: true }).waitFor()
     const read = page.locator('.coding-tool-event').filter({ hasText: '读取代码 · src/App.tsx' })
     await read.getByText('执行中', { exact: true }).waitFor(); await read.getByText('请求第 12–31 行', { exact: true }).waitFor()
-    await page.locator('.coding-budget-note').getByText('本次累计使用 280,000 tokens · 未限制累计额度', { exact: true }).waitFor()
+    assert.equal(await page.locator('.coding-budget-note').count(), 0)
     traceEvents.push(traceEvent(103, 'reasoning.finished', { attempt: 1, round: 0, text: '先检查任务列表入口，再定位状态更新。' }), traceEvent(104, 'tool.finished', { attempt: 1, operationId: 41, tool: 'read_file', status: 'DONE', result: 'file content' }), traceEvent(105, 'tool.started', { attempt: 1, operationId: 42, tool: 'search_text', args: JSON.stringify({ query: 'setTasks', glob: 'src/**' }) }))
     await read.getByText('完成 ✓', { exact: true }).waitFor()
     assert.equal(await page.locator('.coding-tool-event').filter({ hasText: '读取代码 · src/App.tsx' }).count(), 1)
@@ -413,18 +435,18 @@ try {
     assert.equal(roleBody.modelId, 'm1'); assert.match(roleBody.instructions, /只读/); assert.equal(roleFixtures[0].version, 2)
     await page.screenshot({ path: path.join(output, 'composition-role-settings.png') })
   })
-  await check('composition approves planning without creating another conversation', async () => {
+  await check('composition continues legacy planning without creating another conversation', async () => {
     composition = true; phase = 'REVIEWABLE'; rootMode = 'PLAN'; rootAttempt = 1; sessionLatest = 'r1'; followupRun = null
     await page.goto('http://coding.test/#/coding?project=p1&run=r1')
-    await page.getByText('分析与规划已完成', { exact: true }).waitFor()
-    await chooseOption('任务模式', '修改'); await page.getByRole('button', { name: '批准并实施', exact: true }).click()
+    await page.locator('.coding-agent-state').getByText('分析已完成').waitFor()
+    await page.getByLabel('编程任务或补充指令').fill('按方案实施'); await page.getByRole('button', { name: '继续', exact: true }).click()
     await page.locator('.coding-agent-state').getByText('Agent 工作中', { exact: true }).waitFor()
-    assert.equal(resumeBody.mode, 'EDIT'); assert.equal(rootAttempt, 2); assert.ok(page.url().endsWith('run=r1'))
+    assert.equal(resumeBody.mode, 'INTERACTIVE'); assert.equal(rootAttempt, 2); assert.ok(page.url().endsWith('run=r1'))
   })
   await check('composition continues an applied task with its session history and protects old turns', async () => {
     composition = true; phase = 'COMPLETED'; rootMode = 'EDIT'; rootAttempt = 1; sessionLatest = 'r1'; followupRun = null; traceEvents = []; childFixtures = []
     await page.goto('http://coding.test/#/coding?project=p1&run=r1')
-    await page.getByText('持续编程会话', { exact: true }).waitFor(); await page.getByRole('textbox', { name: '编程任务或补充指令' }).fill('继续优化筛选功能')
+    await page.getByRole('button', { name: '继续', exact: true }).waitFor(); await page.getByRole('textbox', { name: '编程任务或补充指令' }).fill('继续优化筛选功能')
     await page.getByRole('button', { name: '继续', exact: true }).click(); await page.locator('.coding-user-message').getByText('继续优化筛选功能', { exact: true }).waitFor()
     await page.locator('.coding-history').getByText('为项目实现任务列表', { exact: true }).waitFor(); assert.equal(followupRun.sessionId, 's1')
     await page.locator('.coding-history summary').click(); await page.screenshot({ path: path.join(output, 'composition-session.png') })
@@ -448,9 +470,9 @@ try {
     await page.getByRole('button', { name: 'Agent 对话', exact: true }).click(); await page.setViewportSize({ width: 1440, height: 900 })
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
     assert.equal(await page.locator('.coding-editor').isVisible(), false)
-    assert.equal(await page.getByRole('combobox', { name: '任务模式', exact: true }).evaluate(el => getComputedStyle(el).fontSize), '28px')
+    assert.equal(await page.getByRole('combobox', { name: '编程模型', exact: true }).evaluate(el => getComputedStyle(el).fontSize), '28px')
     const bounds = await page.getByRole('textbox', { name: '编程任务或补充指令' }).boundingBox()
-    assert.ok(bounds.height > 100 && bounds.y + bounds.height <= 900)
+    assert.ok(bounds.height >= 64 && bounds.y + bounds.height <= 900)
     assert.ok(await page.locator('.coding-agent-scroll').evaluate(el => el.clientHeight >= 100), 'enlarged text must leave room to read the conversation')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
     await page.screenshot({ path: path.join(output, 'ide-polish-enlarged-text.png') }); await page.evaluate(() => { document.documentElement.style.fontSize = '' })
@@ -459,8 +481,8 @@ try {
     composition = false
     await context.clearCookies()
     await page.goto('http://coding.test/#/coding')
-    await page.getByRole('heading', { name: '从一个项目开始', exact: true }).waitFor()
-    await page.getByRole('button', { name: /personal-assistant-with-a-long-project-name/ }).click()
+    await page.getByRole('heading', { name: '打开文件夹', exact: true }).waitFor()
+    await page.locator('.coding-picker-project').filter({ hasText: 'personal-assistant-with-a-long-project-name' }).click()
     await page.locator('.coding-studio').waitFor()
     await page.waitForFunction(() => document.cookie.includes('rukksh.coding.project=p1'))
     const cookie = (await context.cookies()).find(item => item.name === 'rukksh.coding.project')
@@ -475,13 +497,13 @@ try {
     finally { await tab.close() }
   })
   await check('project picker and workspace directory links bypass automatic restoration', async () => {
-    await page.locator('.coding-back').click()
-    await page.getByRole('heading', { name: '从一个项目开始', exact: true }).waitFor()
+    await page.getByRole('button', { name: '切换项目' }).click()
+    await page.getByRole('heading', { name: '打开文件夹', exact: true }).waitFor()
     await page.reload(); await page.locator('.coding-start').waitFor()
     assert.ok((await page.evaluate(() => document.cookie)).includes('rukksh.coding.project=p1'))
     await page.goto('http://coding.test/#/coding?workspace=w1&directory=src')
     await page.locator('.coding-picker').waitFor()
-    assert.equal(await page.locator('.coding-studio').count(), 0)
+    assert.equal(await page.locator('.coding-agent').count(), 0)
     await page.goto('http://coding.test/#/coding'); await page.locator('.coding-studio').waitFor()
   })
   await check('explicit project and task links take precedence and update the remembered project', async () => {
@@ -516,6 +538,131 @@ try {
     projectsFail = false
     await page.getByRole('button', { name: '重新加载', exact: true }).click()
     await page.locator('.coding-studio').waitFor()
+  })
+  await check('compact IDE conversation', async () => {
+    await page.setViewportSize({ width: 1516, height: 982 })
+    await page.goto('http://coding.test/#/coding?project=p1')
+    await page.reload()
+    const panel = page.locator('.coding-agent')
+    const input = panel.getByRole('textbox', { name: '编程任务或补充指令' })
+    const newTask = panel.getByRole('button', { name: '新任务' })
+    const checkLayout = async (width, rows, name = width) => {
+      await page.setViewportSize({ width, height: width === 1516 ? 982 : 720 })
+      await panel.screenshot({ path: path.join(output, 'conversation-' + name + '.png'), animations: 'disabled' })
+      const bounds = await panel.evaluate(el => {
+        const log = el.querySelector('.coding-agent-scroll')
+        const controls = el.querySelector('.coding-composer-controls')
+        const box = controls.getBoundingClientRect()
+        const visible = [...controls.querySelectorAll('button, a')].every(item => {
+          const rect = item.getBoundingClientRect()
+          return rect.width >= 24 && rect.left >= box.left - 1 && rect.right <= box.right + 1
+        })
+        return { visible, fixedHeight: el.clientHeight - log.clientHeight, controls: box.height, width: el.clientWidth }
+      })
+      assert.ok(bounds.visible && bounds.controls <= rows * 38, JSON.stringify(bounds))
+      assert.ok(bounds.fixedHeight <= (rows === 1 ? 120 : 160), JSON.stringify(bounds))
+      if (width === 1516) assert.ok(bounds.width >= 470 && bounds.width <= 480, JSON.stringify(bounds))
+    }
+    await input.waitFor()
+    await page.getByRole('button', { name: '最大化窗口' }).click()
+    assert.equal(await panel.locator('.coding-pane-heading').count(), 0)
+    assert.ok(await panel.locator('.coding-composer .coding-agent-profile').isVisible())
+    await checkLayout(1516, 1)
+    await page.evaluate(() => {
+      const theme = JSON.parse(localStorage.getItem('rukksh.theme.v4'))
+      localStorage.setItem('rukksh.theme.v4', JSON.stringify({ ...theme, schemeMode: 'light' }))
+    })
+    await page.reload()
+    await page.getByRole('button', { name: '最大化窗口' }).click()
+    await input.waitFor()
+    await panel.screenshot({ path: path.join(output, 'conversation-light.png'), animations: 'disabled' })
+    const initial = await input.boundingBox()
+    await input.fill('说明任务细节\\n'.repeat(20))
+    const expanded = await input.boundingBox()
+    assert.ok(expanded.height > initial.height && expanded.height <= 192)
+    await input.clear()
+    assert.equal((await input.boundingBox()).height, initial.height)
+    assert.equal(await panel.getByRole('combobox', { name: '任务模式' }).count(), 0)
+    assert.equal(await panel.getByRole('combobox', { name: '权限' }).count(), 0)
+    await chooseOption('编程模型', '推理模型')
+    await input.fill('为项目实现任务列表')
+    phase = 'REVIEWABLE'
+    await input.press('Meta+Enter')
+    await panel.getByText('修改已准备好').waitFor()
+    await chooseOption('过程展示', 'Normal · 摘要')
+    await panel.screenshot({ path: path.join(output, 'conversation-reply.png'), animations: 'disabled' })
+    for (const width of [390, 320]) await checkLayout(width, 2)
+    await newTask.click()
+    await panel.locator('.coding-agent-empty').waitFor()
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.coding-composer textarea'))
+    assert.equal(await input.inputValue(), '')
+    composition = true
+    rootMode = 'PLAN'
+    sessionLatest = 'r1'
+    await page.goto('http://coding.test/#/coding?project=p1&run=r1')
+    await panel.getByText('分析已完成').waitFor()
+    await input.fill('开始实施')
+    await checkLayout(1516, 1, 'continue')
+    await panel.getByRole('button', { name: '继续', exact: true }).click()
+    await panel.getByRole('button', { name: '停止' }).waitFor()
+    await checkLayout(1516, 1, 'running')
+  })
+  await check('IDE context status and management', async () => {
+    phase = 'REVIEWABLE'
+    await page.setViewportSize({ width: 1516, height: 982 })
+    await page.goto('http://coding.test/#/coding?project=p1&run=r1')
+    await page.reload()
+    await page.getByRole('button', { name: '最大化窗口' }).click()
+    const status = page.locator('.coding-statusbar')
+    const trigger = status.getByRole('button', { name: /管理上下文/ })
+    const panel = page.getByRole('dialog', { name: '上下文管理' })
+    await trigger.getByText('82%').waitFor()
+    assert.ok(await trigger.evaluate(el => el.classList.contains('is-high')))
+    assert.doesNotMatch(await status.innerText(), /项目已打开|项目目录/)
+    for (const label of ['134.2k','3.2k','¥0.18']) await trigger.getByText(label).waitFor()
+    await trigger.hover()
+    const tooltip = page.getByRole('tooltip')
+    await tooltip.getByText('工具结果').waitFor()
+    await tooltip.getByText('39,000').waitFor()
+    await page.locator('.coding-agent').screenshot({ path: path.join(output, 'context-hover.png') })
+    await page.screenshot({ path: path.join(output, 'context-studio.png') })
+    await trigger.click()
+    await panel.waitFor()
+    await panel.screenshot({ path: path.join(output, 'context-manage.png') })
+    await panel.getByRole('button', { name: '压缩上下文' }).click()
+    await panel.getByRole('button', { name: '取消' }).click()
+    assert.equal(compactions, 0)
+    await panel.getByRole('button', { name: '压缩上下文' }).click()
+    await panel.getByRole('button', { name: '确认压缩' }).click()
+    await panel.getByText(/已压缩，预计释放 50,000/).waitFor()
+    await page.keyboard.press('Escape')
+    await trigger.getByText('32%').waitFor()
+    assert.equal(compactions, 1)
+    await trigger.getByText('134.2k').waitFor()
+    usageFixture.usage.totals.costs = []
+    usageFixture.usage.totals.unpricedCalls = 12
+    usageFixture.usage.models = []
+    await page.evaluate(() => {
+      const theme = JSON.parse(localStorage.getItem('rukksh.theme.v4'))
+      localStorage.setItem('rukksh.theme.v4', JSON.stringify({ ...theme, schemeMode: 'light' }))
+    })
+    await page.reload()
+    await trigger.getByText('未计价').waitFor()
+    for (const width of [390,320]) {
+      await page.setViewportSize({ width, height: 740 })
+      await trigger.click()
+      await panel.waitFor()
+      assert.ok(await panel.getByRole('button', { name: '压缩上下文' }).isDisabled())
+      await panel.getByText(/暂无可用费用/).waitFor()
+      assert.ok(await panel.locator('.ctx-parts > div').evaluateAll(items => items.every(item =>
+        Math.abs(item.querySelector('dt').getBoundingClientRect().y - item.querySelector('dd').getBoundingClientRect().y) < 3)))
+      for (const el of [status, panel]) assert.ok(await el.evaluate(e => e.scrollWidth <= e.clientWidth + 1))
+      await page.screenshot({ path: path.join(output, 'context-' + width + '.png') })
+      await page.keyboard.press('Escape')
+    }
+    await page.getByRole('button', { name: '新任务', exact: true }).click()
+    await trigger.getByText('0%').waitFor()
+    assert.doesNotMatch(await status.innerText(), /134.2k/)
   })
   assert.deepEqual(errors, [])
   console.log(`COMPLETE ${checks.length} browser checks. Production App; all assets/APIs intercepted; no real model or workspace mutations.`)

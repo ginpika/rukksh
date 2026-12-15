@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getTodoOverview, getTodoReview, getTodoDay } from '../../api/todo'
+import { subscribeSessionEvents } from '../../components/sessionEvents'
 import { useTodoResource } from './useTodoResource'
 
 const fetchOverview = (signal: AbortSignal) => getTodoOverview('', signal)
@@ -9,6 +10,9 @@ const fetchOverview = (signal: AbortSignal) => getTodoOverview('', signal)
 export function useTodos(project: string, month: string, { review: withReview = false, day = null }: { review?: boolean; day?: string | null }) {
   const [revision, setRevision] = useState(0)
   const reload = useCallback(() => setRevision(v => v + 1), [])
+  useEffect(() => subscribeSessionEvents(event => {
+    if (event.kind === 'todo') reload()
+  }), [reload])
   const fetchReview = useCallback((signal: AbortSignal) => getTodoReview(project, month, signal), [project, month])
   const fetchDay = useCallback((signal: AbortSignal) => getTodoDay(project, day ?? '', signal), [project, day])
   const base = useTodoResource('overview', revision, fetchOverview)

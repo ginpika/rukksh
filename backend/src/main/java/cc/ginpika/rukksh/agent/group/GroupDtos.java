@@ -20,7 +20,7 @@ public final class GroupDtos {
     public record GroupView(String id, String title, String projectId, String modelId,
                             String routingMode, List<String> memberIds, List<MemberBrief> members,
                             int messageCount, boolean compacted, boolean running,
-                            long createdAt, Long updatedAt, boolean memoryOff) {
+                            long createdAt, Long updatedAt, boolean memoryOff, long lastInteractionAt) {
     }
 
     /** 创建群聊请求 */
@@ -44,7 +44,11 @@ public final class GroupDtos {
     }
 
     /** 发送群聊消息请求 */
-    public record SendRequest(String input, String modelId, String routingMode, Integer maxHops) {
+    public record SendRequest(String input, String modelId, String routingMode, Integer maxHops,
+                              com.fasterxml.jackson.databind.JsonNode clientContext) {
+        public SendRequest(String input, String modelId, String routingMode, Integer maxHops) {
+            this(input, modelId, routingMode, maxHops, null);
+        }
     }
 
     /** 回退请求 */

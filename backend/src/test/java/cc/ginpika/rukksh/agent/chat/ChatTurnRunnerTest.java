@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import cc.ginpika.rukksh.agent.chat.store.ChatMessageStore;
 import cc.ginpika.rukksh.agent.chat.store.HubSessionStore;
 import cc.ginpika.rukksh.agent.chat.store.HubSessionStore.HubRow;
@@ -105,12 +106,28 @@ class ChatTurnRunnerTest {
             delta.onDelta(null, "unwanted");
             throw new AssertionError("stop should interrupt the stream");
         });
-        assertEquals("partial", runner.chatStream("s", "question", null, null, new ChatStream() {}).message());
+        var reply = runner.chatStream("s", "question", null, null, new ChatStream() {});
+        assertEquals("partial", reply.message());
+        assertTrue(reply.stopped());
         verify(tasks).cancelled(7L, "partial");
         verify(messages).insert(eq("s"), eq("assistant"), eq("partial"), eq("thinking"),
                 any(), any(), isNull(), isNull());
         verifyNoInteractions(completion);
         assertFalse(runner.requestStop("s"));
+    }
+
+    @Test void stoppedBeforeContentIsReportedToResumedClients() {
+        var live = new ChatLiveStore();
+        var run = live.start("s", 42, "question");
+        live.delta(run, "thinking", null);
+        var events = new java.util.ArrayList<ChatDtos.LiveRun>();
+        assertTrue(live.attach("s", (name, data) -> events.add((ChatDtos.LiveRun) data)));
+        live.finish(run, "", true);
+        assertFalse(events.getFirst().stopped());
+        assertTrue(events.getLast().stopped());
+        assertFalse(events.getLast().running());
+        assertEquals("", events.getLast().content());
+        assertFalse(live.snapshot("s").stopped());
     }
 
     @Test void failureReleasesSingleFlightAndClosesTask() {

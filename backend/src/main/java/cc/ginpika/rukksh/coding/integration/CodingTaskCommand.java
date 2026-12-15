@@ -11,7 +11,7 @@ public final class CodingTaskCommand {
     public static Parsed parse(JsonNode raw) {
         if (raw == null || !raw.isObject()) throw new IllegalArgumentException("编程工具参数必须是对象");
         ObjectNode args = ((ObjectNode) raw).deepCopy();
-        Set<String> fields = Set.of("action", "repositoryId", "runId", "prompt", "input", "mode");
+        Set<String> fields = Set.of("action", "repositoryId", "runId", "prompt", "input", "mode", "sessionId");
         args.fieldNames().forEachRemaining(key -> {
             if (!fields.contains(key)) throw new IllegalArgumentException("未知编程参数：" + key);
             if (!args.get(key).isTextual()) throw new IllegalArgumentException(key + " 必须是字符串");
@@ -23,6 +23,8 @@ public final class CodingTaskCommand {
             throw new IllegalArgumentException("需要 runId");
         if (args.has("mode") && !Set.of("PLAN", "EDIT", "EXECUTE").contains(args.path("mode").asText()))
             throw new IllegalArgumentException("mode 仅支持 PLAN/EDIT/EXECUTE；执行授权仍由当前派工决定");
+        if(args.has("sessionId") && (!"start".equals(action) || args.path("sessionId").asText().isBlank()))
+            throw new IllegalArgumentException("仅 start 可指定非空编程会话 sessionId");
         boolean alias = false;
         if(args.has("repositoryId") && !"start".equals(action))throw new IllegalArgumentException(action+" 不接收 repositoryId");
         if(args.has("runId") && Set.of("start","list").contains(action))throw new IllegalArgumentException(action+" 不接收 runId");

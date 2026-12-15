@@ -960,6 +960,7 @@ CREATE INDEX IF NOT EXISTS idx_rag_recall_agent ON rag_recall(agent_id, created_
 -- source 取值见 TokenUsageService 的来源常量。
 CREATE TABLE IF NOT EXISTS token_usage (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  coding_run_id     TEXT,                      -- IDE 主任务，含子任务和自动审查
   source            TEXT NOT NULL,              -- chat | analyze | commit | doc-summary | chunk-questions | chunk-summary | chunker | heartbeat | embedding | rerank | model-test
   model             TEXT NOT NULL DEFAULT '',   -- 模型名（未配置时为空串）
   prompt_tokens     INTEGER NOT NULL DEFAULT 0, -- 输入 token
@@ -1058,7 +1059,7 @@ CREATE TABLE IF NOT EXISTS term_command (
 CREATE INDEX IF NOT EXISTS idx_term_command_time ON term_command(created_at);
 
 -- ---------------------------------------------------------------------------
--- 待办清单（plan-of-record，STEP 4 编排层进阶）：一次「任务分解」的正本。
+-- Agent 临时执行步骤。持久待办使用 todo/schema.sql 的 personal_todo。
 --
 -- 与 heartbeat_plan 的区别（二者语义不同，别混用）：heartbeat_plan 是常驻编制（有名字、有节拍、可反复派），
 -- 这里是「这一轮活要分几步做」的临时清单——由大模型用 write_todos 工具写，随会话存档。
@@ -1078,28 +1079,6 @@ CREATE TABLE IF NOT EXISTS chat_todo (
 -- 索引只按 (session_id, seq) 建：owner 是后加的列（老库靠 SchemaColumnPatches 补），
 -- 若在这里引用它，老库执行建索引语句会因「表在但列不在」直接报错、拖垮整个 schema 初始化
 CREATE INDEX IF NOT EXISTS idx_chat_todo_session ON chat_todo(session_id, seq);
-
--- 单聊待办审批的安全点和回执。operation_id 沿用被暂停的 task.id。
-CREATE TABLE IF NOT EXISTS chat_todo_approval (
-  operation_id       INTEGER PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
-  session_id         TEXT NOT NULL REFERENCES hub_session(id) ON DELETE CASCADE,
-  turn_id            INTEGER NOT NULL UNIQUE,
-  trigger_message_id INTEGER NOT NULL,
-  reply_message_id   INTEGER NOT NULL,
-  actor_id           TEXT NOT NULL,
-  agent_id           TEXT NOT NULL,
-  project_id         TEXT,
-  scope_revision     INTEGER NOT NULL,
-  todo_id            INTEGER NOT NULL,
-  todo_updated_at    INTEGER NOT NULL,
-  content            TEXT NOT NULL,
-  note               TEXT,
-  status             TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'stale')),
-  decision           TEXT CHECK (decision IN ('approve', 'reject')),
-  created_at         INTEGER NOT NULL,
-  decided_at         INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_chat_todo_approval_session ON chat_todo_approval(session_id, status, scope_revision);
 
 -- ---------------------------------------------------------------------------
 -- 子代理共享黑板（scratchpad，STEP 4）：本会话历次子代理的发现，按时间累积。

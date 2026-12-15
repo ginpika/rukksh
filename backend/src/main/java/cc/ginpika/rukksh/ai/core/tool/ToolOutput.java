@@ -72,7 +72,10 @@ public final class ToolOutput {
 
     public static boolean isImageBlock(JsonNode node) {
         String type = node.path("type").asText();
-        return "image_url".equals(type) || ("image".equals(type) && node.path("source").isObject());
+        return "image_url".equals(type)
+                || ("image".equals(type) && node.path("source").isObject())
+                || (node.path("inlineData").isObject()
+                        && node.path("inlineData").path("mimeType").asText().startsWith("image/"));
     }
 
     /** Data URLs are image tokens, not millions of characters of natural-language input. */

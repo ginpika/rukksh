@@ -9,9 +9,11 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "icons:desktop": "node ../scripts/sync-desktop-icons.mjs",
+    "test:memory:browser": "node tests/memory-galaxy-browser-check.mjs",
     "test:memory": "node tests/run-memory-tests.mjs",
-    "test:graph": "node --test tests/graph-rendering.test.mjs",
+    "test:graph": "node --test tests/graph-rendering.test.mjs tests/graph-model.test.mjs",
     "test:graph:browser": "node tests/graph-browser-check.mjs",
+    "test:graph:ui:browser": "node tests/knowledge-graph-browser-check.mjs",
     "bench:graph": "node tests/graph-layout-benchmark.mjs",
     "test:chat": "node --test tests/settled-chat.test.cjs tests/user-question.test.cjs",
     "test:conversation:browser": "node tests/conversation-browser-check.mjs",
@@ -23,6 +25,7 @@
     "test:coding": "node --test tests/coding-page.test.mjs",
     "test:workspace:browser": "node tests/workspace-shell-browser-check.mjs",
     "test:workspace:docker:browser": "node tests/workspace-docker-browser-check.mjs",
+    "test:coding:home:browser": "node tests/coding-home-browser-check.mjs",
     "test:coding:browser": "node tests/coding-studio-browser-check.mjs",
     "test:stats": "node --test tests/stats.test.mjs tests/stats-api.test.mjs",
     "test:stats:browser": "node tests/stats-browser-check.mjs",
@@ -36,7 +39,11 @@
     "test:collaboration:browser": "node tests/collaboration-browser-check.mjs",
     "test:dashboard": "node --test tests/dashboard-tabs.test.mjs",
     "test:dashboard:browser": "node tests/dashboard-window-browser-check.mjs",
-    "test:home:browser": "node tests/home-navigation-browser-check.mjs"
+    "test:home:browser": "node tests/home-navigation-browser-check.mjs",
+    "test:history-clear:browser": "node tests/history-clear-browser-check.mjs",
+    "test:google-ai:browser": "node tests/google-ai-model-browser-check.mjs",
+    "test:ui-round1:browser": "node tests/ui-review-round1-browser-check.mjs",
+    "test:ui-round2:browser": "node tests/ui-review-round2-browser-check.mjs"
   },
   "dependencies": {
     "@lobehub/icons-static-svg": "^1.95.1",

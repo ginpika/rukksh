@@ -234,6 +234,19 @@ public class HubSessionStore {
                 HubSessionStore::map);
     }
 
+    public record SessionActivity(HubRow session, long lastInteractionAt) {}
+
+    /** 利用 (session_id, id) 索引取最后一条消息，避免修改配置时重排会话。 */
+    public List<SessionActivity> listWithActivity() {
+        return jdbc.query("SELECT " + COLS + """
+                , COALESCE((SELECT m.created_at FROM chat_message m
+                            WHERE m.session_id = s.id AND m.role IN ('user', 'assistant')
+                            ORDER BY m.id DESC LIMIT 1), s.created_at) AS last_interaction_at
+                FROM hub_session s WHERE mode = 'ai'
+                ORDER BY COALESCE(updated_at, created_at) DESC
+                """, (rs, n) -> new SessionActivity(map(rs, n), rs.getLong("last_interaction_at")));
+    }
+
     /** 删除会话与旧圆桌关联；返回会话行数（0 = 不存在）。消息与轮次由调用方先行清理。 */
     @Transactional
     public int delete(String hubId) {
@@ -313,7 +326,7 @@ public class HubSessionStore {
                 0,
                 rs.getInt("show_rounds") != 0,
                 rs.getInt("unread") != 0,
-                (Long) rs.getObject("created_at"),
-                (Long) rs.getObject("updated_at"), rs.getInt("memory_off") != 0);
+                rs.getLong("created_at"),
+                rs.getObject("updated_at") == null ? null : rs.getLong("updated_at"), rs.getInt("memory_off") != 0);
     }
 }

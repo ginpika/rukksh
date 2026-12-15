@@ -4,7 +4,8 @@ import { usePageKit } from '../kit'
 import { Select } from './formKit'
 import FloatWindow from './FloatWindow'
 import Toast, { type ToastKind } from './Toast'
-import { btnPrimary, miniBtn } from './ui'
+import { useConfirmDialog } from './useConfirmDialog'
+import { btnDanger, btnPrimary, miniBtn } from './ui'
 
 export type TtsEndpoint = { id: string; name: string; baseUrl: string; apiKey: string }
 export type TtsProfile = { id: string; name: string; endpointId: string; model: string; referenceId: string; parameters: Record<string, unknown> }
@@ -32,6 +33,7 @@ export default function TtsPanel({ agentId, embedded = false }: { agentId?: stri
   const [testing, setTesting] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [toast, setToast] = useState<{ kind: ToastKind; message: string } | null>(null)
+  const { confirm: confirmDelete, dialog: deleteDialog } = useConfirmDialog()
   useEffect(() => {
     let alive = true
     void Promise.all([requestJson<View>('/api/settings/tts'), agentId ? requestJson<{ profileId: string }>('/api/agents/' + encodeURIComponent(agentId) + '/tts') : Promise.resolve(null)])
@@ -72,13 +74,23 @@ export default function TtsPanel({ agentId, embedded = false }: { agentId?: stri
       <div className="mt-5 flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">API 端点</h3>
         <button className={miniBtn} disabled={busy || !loaded} onClick={() => setEndpointDraft({ id: '', name: '', baseUrl: 'https://api.fish.audio', apiKey: '' })}>添加 API 端点</button>
       </div>
+      {!view.endpoints.length && loaded && <p className="mt-2 text-xs text-muted">尚未配置 TTS API 端点。请先添加服务地址与 API Key。</p>}
       <div className="mt-2 space-y-2">{view.endpoints.map(e => {
         const references = view.profiles.filter(p => p.endpointId === e.id).length
         return <div key={e.id} className="flex flex-wrap items-center gap-3 border-b border-line py-2">
           <span className="min-w-0 flex-1"><span className="block">{e.name}</span><span className="break-all text-xs text-muted">{e.baseUrl} · {references} 份档案</span></span>
           <button className={miniBtn} disabled={busy} onClick={() => setEndpointDraft(e)}>编辑</button>
           <button className={miniBtn} disabled={busy} onClick={() => void testEndpoint(e)}>{testing === e.id ? '测试中…' : '测试'}</button>
-          <button className={miniBtn} disabled={busy || references > 0} title={references ? '请先修改或删除引用此端点的档案' : '删除 API 端点'} onClick={() => void run(async () => refresh(await requestJson<View>('/api/settings/tts/endpoints/' + e.id, { method: 'DELETE' })), 'API 端点已删除')}>删除</button>
+          <button className={btnDanger('ui-btn--sm')} disabled={busy || references > 0} title={references ? '请先修改或删除引用此端点的档案' : '删除 API 端点'} onClick={async () => {
+            const ok = await confirmDelete({
+              title: `删除 TTS 端点「${e.name}」？`,
+              description: '删除后该语音端点及 API Key 将被永久移除。',
+              confirmLabel: '删除端点',
+              danger: true,
+            })
+            if (!ok) return
+            void run(async () => refresh(await requestJson<View>('/api/settings/tts/endpoints/' + e.id, { method: 'DELETE' })), 'API 端点已删除')
+          }}>删除</button>
         </div>
       })}</div>
       <div className="mt-5 flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">语音档案</h3>
@@ -87,10 +99,20 @@ export default function TtsPanel({ agentId, embedded = false }: { agentId?: stri
           edit({ id: '', name: '', endpointId: view.endpoints[0].id, model: 's2.1-pro', referenceId: '', parameters })
         }}>添加 TTS 档案</button>
       </div>
+      {!view.profiles.length && loaded && <p className="mt-2 text-xs text-muted">尚未配置语音档案。添加端点后可创建不同音色与合成参数的档案。</p>}
       <div className="mt-2 space-y-2">{view.profiles.map(p => <div key={p.id} className="flex flex-wrap items-center gap-3 border-b border-line py-2">
         <span className="min-w-0 flex-1"><span className="block">{p.name}</span><span className="break-all text-xs text-muted">{view.endpoints.find(e => e.id === p.endpointId)?.name} · {p.model} · {p.referenceId}</span></span>
         <button className={miniBtn} disabled={busy} onClick={() => edit(p)}>编辑</button>
-        <button className={miniBtn} disabled={busy} onClick={() => void run(async () => refresh(await requestJson<View>('/api/settings/tts/' + p.id, { method: 'DELETE' })), 'TTS 档案已删除')}>删除</button>
+        <button className={btnDanger('ui-btn--sm')} disabled={busy} onClick={async () => {
+          const ok = await confirmDelete({
+            title: `删除 TTS 档案「${p.name}」？`,
+            description: '删除后使用该档案的智能体将回退至默认语音或关闭语音。',
+            confirmLabel: '删除档案',
+            danger: true,
+          })
+          if (!ok) return
+          void run(async () => refresh(await requestJson<View>('/api/settings/tts/' + p.id, { method: 'DELETE' })), 'TTS 档案已删除')
+        }}>删除</button>
       </div>)}</div>
       {endpointDraft && <FloatWindow title={endpointDraft.id ? '编辑 TTS API 端点' : '添加 TTS API 端点'} onClose={() => { if (!busy) setEndpointDraft(null) }} width={480}>
         <form className="space-y-3" onSubmit={e => { e.preventDefault(); void run(async () => {
@@ -111,17 +133,18 @@ export default function TtsPanel({ agentId, embedded = false }: { agentId?: stri
           setDraft(null)
         }) }}>
           <kit.Field label="档案名称"><input required autoFocus disabled={busy} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></kit.Field>
-          <div className="grid grid-cols-2 items-start gap-3">
+          <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
             <kit.Field label="API 端点" wrap={false} className="min-w-0"><Select label="API 端点" disabled={busy} searchable value={draft.endpointId} onChange={endpointId => setDraft({ ...draft, endpointId })} options={view.endpoints.map(e => ({ value: e.id, label: e.name }))} /></kit.Field>
             <kit.Field label="合成模型" className="min-w-0"><input required disabled={busy} value={draft.model} onChange={e => setDraft({ ...draft, model: e.target.value })} /></kit.Field>
           </div>
           <kit.Field label="语音模型 ID（reference_id）"><input required disabled={busy} value={draft.referenceId} onChange={e => setDraft({ ...draft, referenceId: e.target.value })} /></kit.Field>
           <kit.Field label="合成参数（JSON）" hint="可设置 temperature、top_p、prosody.speed / volume、format 等 Fish Audio 参数。">
-            <textarea rows={10} disabled={busy} className="w-full font-mono" value={json} onChange={e => setJson(e.target.value)} />
+            <textarea rows={10} disabled={busy} className="scrollbar-slim w-full font-mono" value={json} onChange={e => setJson(e.target.value)} />
           </kit.Field>
           <div className="flex justify-end gap-2"><button type="button" className={miniBtn} disabled={busy} onClick={() => setDraft(null)}>取消</button><button type="submit" className={btnPrimary()} disabled={busy || !draft.endpointId}>保存档案</button></div>
         </form>
       </FloatWindow>}
+      {deleteDialog}
     </>}
   </>
   return embedded ? (

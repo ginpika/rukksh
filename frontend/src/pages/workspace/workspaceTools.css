@@ -57,12 +57,12 @@
 }
 
 .workspace-tools__field button[role='combobox']:enabled:hover {
-  background: var(--ws-subtle, var(--sl-side));
+  background: var(--ws-hover, var(--sl-hover));
 }
 
 .workspace-tools__field button[role='combobox']:focus-visible {
-  outline: 2px solid var(--ws-focus, var(--sl-focus-line));
-  outline-offset: -2px;
+  border-color: var(--sl-focus-line);
+  outline: none;
 }
 
 .workspace-tools__button,

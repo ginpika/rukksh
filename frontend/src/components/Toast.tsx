@@ -93,7 +93,7 @@ export default function Toast({
         onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) }}
         className={`toast-card toast-card--${kind} pointer-events-auto flex w-max max-w-full shrink-0 items-center gap-2.5 rounded-lg border border-line border-l-4 bg-bg/95 px-4 py-3 backdrop-blur-md transition-all duration-300 ${
           kind === 'error' ? 'border-l-danger' : 'border-l-ok'
-        } ${shown ? 'translate-y-0 opacity-100' : '-translate-y-3 opacity-0'}${appearance ? ` ${appearance}` : ''}`}
+        } ${shown ? 'translate-y-0 opacity-100' : '-translate-y-3 opacity-0'}${appearance ? ` ${appearance}` : ' rukksh-surface'}`}
       >
         {kind === 'error' ? (
           <AppIcon name="alert" className="h-4 w-4 shrink-0 text-danger" />
@@ -101,7 +101,7 @@ export default function Toast({
           <AppIcon name="success" className="h-4 w-4 shrink-0 text-ok" />
         )}
         <div className="scrollbar-slim max-h-[45dvh] min-w-0 flex-1 select-text overflow-y-auto whitespace-pre-wrap break-words text-sm leading-relaxed text-fg">{message}</div>
-        <button type="button" aria-label="关闭通知" onClick={() => closeRef.current()} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition hover:bg-fg/10 hover:text-fg">×</button>
+        <button type="button" aria-label="关闭通知" onClick={() => closeRef.current()} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition hover:bg-fg/10 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"><AppIcon name="close" size={15} /></button>
       </div>,
     host,
   )

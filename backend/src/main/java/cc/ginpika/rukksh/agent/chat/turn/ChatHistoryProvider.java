@@ -204,7 +204,8 @@ public class ChatHistoryProvider implements ContextProvider {
                 turns.add(new Turn(sessionId, userTrigger(m), null, false,
                         interjections.getOrDefault(pendingKey, List.of())));
             } else if ("assistant".equals(m.role())) {
-                if (ChatMessageStore.KIND_AGENT_MESSAGE.equals(m.kind()) || isSubagentReport(m)) {
+                if (ChatMessageStore.KIND_AGENT_MESSAGE.equals(m.kind()) || ChatMessageStore.KIND_PROJECT_WORK.equals(m.kind())
+                        || isSubagentReport(m)) {
                     turns.add(Turn.landed(sessionId, triggerOf(m), replyOf(m, compactReports)));
                 } else if (pendingIndex >= 0 && (pendingKey == null || pendingKey.equals(m.meta()))) {
                     Turn pending = turns.get(pendingIndex);

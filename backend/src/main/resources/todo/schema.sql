@@ -53,3 +53,22 @@ CREATE TABLE IF NOT EXISTS personal_day_note (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY(owner_id,day)
 );
+
+-- Shared task identity. Removing a conversation only removes its view of a task.
+CREATE TABLE IF NOT EXISTS todo_session (
+  session_id TEXT NOT NULL REFERENCES hub_session(id) ON DELETE CASCADE,
+  todo_id TEXT NOT NULL REFERENCES personal_todo(id) ON DELETE CASCADE,
+  scope INTEGER NOT NULL, step_id INTEGER,
+  PRIMARY KEY(session_id,todo_id), UNIQUE(session_id,scope,step_id)
+);
+CREATE INDEX IF NOT EXISTS todo_session_item ON todo_session(todo_id);
+
+-- item_id=0 reserves a delegated task until discovery supplies its first stage.
+CREATE TABLE IF NOT EXISTS todo_work (
+  goal_id TEXT NOT NULL, item_id INTEGER NOT NULL,
+  todo_id TEXT NOT NULL REFERENCES personal_todo(id) ON DELETE CASCADE,
+  delegated INTEGER NOT NULL, active INTEGER NOT NULL,
+  PRIMARY KEY(goal_id,item_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS todo_work_active ON todo_work(todo_id) WHERE active=1;
+CREATE INDEX IF NOT EXISTS todo_work_item ON todo_work(todo_id);

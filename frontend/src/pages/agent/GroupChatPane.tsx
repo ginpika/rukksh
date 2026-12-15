@@ -6,6 +6,7 @@ import { AppIcon } from '../../components/AppIcon'
 import ChatMarkdown from '../../components/ChatMarkdown'
 import PeerAvatar from '../../components/PeerAvatar'
 import { RukkshAppearanceButton } from '../../components/RukkshAppearance'
+import { Select } from '../../components/Select'
 import GroupAvatar from './GroupAvatar'
 import type { GroupChatsController } from './useGroupChats'
 import './groupPane.css'
@@ -49,7 +50,7 @@ function ContextInspectorDialog({
   return (
     <dialog
       ref={dialogRef}
-      className="sl-gcontext"
+      className="rukksh-surface sl-gcontext"
       aria-label={title}
       onCancel={event => {
         event.preventDefault()
@@ -65,8 +66,8 @@ function ContextInspectorDialog({
       <div className="sl-gcontext__box">
         <header className="sl-gcontext__head">
           <h3>{title}</h3>
-          <button type="button" className="sl-gcontext__close" onClick={onClose}>
-            关闭
+          <button type="button" className="sl-gcontext__close" aria-label="关闭" title="关闭（Esc）" onClick={onClose}>
+            <AppIcon name="close" size={16} />
           </button>
         </header>
         <pre className="sl-gcontext__pre scrollbar-slim">{text}</pre>
@@ -76,6 +77,7 @@ function ContextInspectorDialog({
 }
 
 export default function GroupChatPane({
+  occluded,
   controller,
   activeGroupId,
   projectTarget,
@@ -89,6 +91,7 @@ export default function GroupChatPane({
   onOpenCreateGroup,
   onOpenEditGroup,
 }: {
+  occluded: boolean
   controller: GroupChatsController
   activeGroupId: string | null
   projectTarget: string | null
@@ -212,6 +215,7 @@ export default function GroupChatPane({
   }
 
   const onComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (mention && mentionCandidates.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -237,7 +241,7 @@ export default function GroupChatPane({
         return
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSend()
     }
@@ -319,19 +323,21 @@ export default function GroupChatPane({
         <div className="sl-group__head-tools">
           {activeGroup && (
             <>
-              <select
-                aria-label="发言调度策略"
+              <Select
+                label="发言调度策略"
+                size="xs"
+                align="end"
+                menuMinWidth={240}
+                className="sl-group__select-wrap"
                 disabled={locked}
                 value={activeGroup.routingMode}
-                onChange={e => void updateRouting(activeGroup, e.target.value as GroupRoutingMode)}
-                className="sl-group__select"
-              >
-                {GROUP_ROUTING_OPTIONS.map(opt => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                onChange={value => void updateRouting(activeGroup, value as GroupRoutingMode)}
+                options={GROUP_ROUTING_OPTIONS.map(opt => ({
+                  value: opt.value,
+                  label: opt.label,
+                  description: opt.hint,
+                }))}
+              />
               <button
                 type="button"
                 className="sl-group__toolbtn"
@@ -519,9 +525,14 @@ export default function GroupChatPane({
                           <button
                             type="button"
                             className="sl-group__trace-toggle"
+                            aria-expanded={traceOpen}
                             onClick={() => toggleTrace(msg.id)}
                           >
-                            <span>{traceOpen ? '▾' : '▸'}</span>
+                            <AppIcon
+                              name="chevron-right"
+                              size={13}
+                              className={`sl-group__trace-chevron${traceOpen ? ' is-open' : ''}`}
+                            />
                             <span>
                               思考与工具过程
                               {msg.trace ? `（${msg.trace.length} 段）` : ''}
@@ -536,13 +547,13 @@ export default function GroupChatPane({
                                       工具调用：{seg.name}({seg.args})
                                     </div>
                                   ) : (
-                                    <pre key={i} className="sl-group__trace-text">
+                                    <pre key={i} className="sl-group__trace-text scrollbar-slim">
                                       {seg.text}
                                     </pre>
                                   ),
                                 )
                               ) : (
-                                <pre className="sl-group__trace-text">{msg.reasoning}</pre>
+                                <pre className="sl-group__trace-text scrollbar-slim">{msg.reasoning}</pre>
                               )}
                             </div>
                           )}
@@ -624,7 +635,7 @@ export default function GroupChatPane({
         <div className="sl-chat__composearea">
           <div className="sl-group__composer-wrap">
             {mention && mentionCandidates.length > 0 && (
-              <div className="sl-group__mention-menu" role="listbox" aria-label="点名成员">
+              <div className="sl-group__mention-menu scrollbar-slim" role="listbox" aria-label="点名成员">
                 {mentionCandidates.map((m, i) => (
                   <button
                     key={m.id}
@@ -716,7 +727,7 @@ export default function GroupChatPane({
         </div>
       </div>
 
-      {contextModal && activeGroupId && (
+      {!occluded && contextModal && activeGroupId && (
         <ContextInspectorDialog
           title={contextModal.title}
           text={contextModal.text}

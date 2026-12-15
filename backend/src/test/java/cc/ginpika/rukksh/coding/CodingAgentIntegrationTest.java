@@ -25,16 +25,16 @@ class CodingAgentIntegrationTest {
     @Test void codingUsesTheDefaultIdentityAndOnlyRequestsTheIdePrompt(){
         AgentStore agents=mock(AgentStore.class);AgentPromptService prompts=mock(AgentPromptService.class);
         when(agents.peer(BuiltinAgents.CORE)).thenReturn(Optional.of(row("model-1")));
-        when(prompts.ideSystem()).thenReturn("default identity plus coding skill");
+        when(prompts.codingSystem(BuiltinAgents.CORE)).thenReturn("default identity plus coding skill");
         CodingAgent agent=new CodingAgent(agents,prompts);
         new CodingAgent(agents,prompts);
         verify(agents,never()).insert(any());
         assertEquals(BuiltinAgents.CORE,agent.profile().id());
-        assertEquals("model-1",agent.modelId(null));assertEquals("explicit",agent.modelId("explicit"));
-        assertEquals("default identity plus coding skill",agent.instructions());
-        verify(prompts).ideSystem();
+        assertEquals("model-1",agent.modelId("builtin",null));assertEquals("explicit",agent.modelId("builtin","explicit"));
+        assertEquals("default identity plus coding skill",agent.instructions("builtin"));
+        verify(prompts).codingSystem(BuiltinAgents.CORE);
         when(agents.peer(BuiltinAgents.CORE)).thenReturn(Optional.of(row("model-2")));
-        assertEquals("model-2",agent.profile().modelId());assertEquals("model-2",agent.modelId(""));
+        assertEquals("model-2",agent.profile().modelId());assertEquals("model-2",agent.modelId("builtin",""));
     }
 
     @Test void defaultNameAvatarAndModelAreSharedWithTheIde() throws Exception {

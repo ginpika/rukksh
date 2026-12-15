@@ -1,5 +1,5 @@
 import AutonomyPanel from './AutonomyPanel'
-import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
 import {
   ApiError,
   createMaPeer,
@@ -17,12 +17,15 @@ import {
 import { CODING_AGENT_ID, CORE_AGENT_ID } from '../../api/agentRuntime'
 import { AppIcon, type AppIconName } from '../../components/AppIcon'
 import GraphMini from '../../components/GraphMini'
+import { ModelBrandIcon } from '../../components/ModelBrandIcon'
 import PageBoundary from '../../components/PageBoundary'
 import PeerAvatar from '../../components/PeerAvatar'
+import { Select } from '../../components/Select'
 import Toast from '../../components/Toast'
 import TtsPanel from '../../components/TtsPanel'
+import { useConfirmDialog } from '../../components/useConfirmDialog'
 import { resetWindowStates, useDraftState, useRememberedState } from '../../components/windowState'
-import { useDashboardTabTitle } from '../dashboard/dashboardContext'
+import { useDashboardRoute, useDashboardTabTitle } from '../dashboard/dashboardContext'
 import AgentBackground, { SUB_TABS, type SubView } from '../AgentBackground'
 import PromptsPanel from '../PromptsPanel'
 import AgentTasks from '../coding/AgentTasks'
@@ -51,14 +54,14 @@ const PANELS: Record<RightTab, PanelInfo> = {
   coding: { icon: 'code', title: '编程任务', description: '查看编程任务的进度，配置用于探索、规划和审阅的内置子 Agent。' },
 }
 
-const BASE_TABS: TabItem<MainTab>[] = [
+const MEMBER_TABS: TabItem<MainTab>[] = [
   { key: 'prompt', label: '提示词', icon: PANELS.prompt.icon },
   { key: 'tts', label: '语音', icon: PANELS.tts.icon },
   { key: 'runtime', label: '后台运行', icon: 'system' },
   { key: 'autonomy', label: '自主与经验', icon: PANELS.autonomy.icon },
   { key: 'anchor', label: '图谱锚点', icon: PANELS.anchor.icon },
+  { key: 'coding', label: '编程任务', icon: PANELS.coding.icon },
 ]
-const CORE_TABS: TabItem<MainTab>[] = [...BASE_TABS, { key: 'coding', label: '编程任务', icon: PANELS.coding.icon }]
 
 function isRuntimeTab(tab: RightTab): tab is SubView {
   return SUB_TABS.some(item => item.key === tab)
@@ -151,6 +154,64 @@ type Draft = {
   role: string
   roleColor: string
   avatar: string | null
+}
+
+function profileDraft(peer?: MaPeer): Draft {
+  return {
+    name: peer?.name ?? '',
+    modelId: peer?.modelId ?? '',
+    note: peer?.note ?? '',
+    role: peer?.role ?? '',
+    roleColor: peer?.roleColor || DEFAULT_ROLE_COLOR,
+    avatar: peer?.avatar || null,
+  }
+}
+
+function ProfileDialog({ children, busy, saving, error, onCancel, onSave, onRemove }: {
+  children: ReactNode
+  busy: boolean
+  saving: boolean
+  error: string
+  onCancel: () => void
+  onSave: () => void
+  onRemove?: () => void
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const backdropPress = useRef(false)
+  const titleId = useId()
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    dialog.showModal()
+    dialog.querySelector<HTMLInputElement>('input[name="name"]')?.focus({ preventScroll: true })
+    return () => dialog.close()
+  }, [])
+
+  return (
+    <dialog ref={dialogRef} className="rukksh-surface ad-profile-dialog" aria-labelledby={titleId}
+      onCancel={event => { event.preventDefault(); if (!busy) onCancel() }}
+      onPointerDown={event => { backdropPress.current = event.target === event.currentTarget }}
+      onClick={event => { if (!busy && backdropPress.current && event.target === event.currentTarget) onCancel() }}>
+      <form onSubmit={event => { event.preventDefault(); onSave() }}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault()
+        }}>
+        <header className="ad-profile__heading">
+          <h2 id={titleId}>编辑成员资料</h2>
+          <button type="button" aria-label="关闭编辑窗口" className="ad-dialog__close" disabled={busy} onClick={onCancel}>
+            <AppIcon name="close" size={17} />
+          </button>
+        </header>
+        <div className="ad-profile-dialog__scroll scrollbar-slim">{children}</div>
+        {error && <p role="alert" className="ad-profile-dialog__error scrollbar-slim">{error}</p>}
+        <footer className="ad-profile-dialog__actions">
+          {onRemove && <button type="button" className="ad-btn ad-btn--danger" disabled={busy} onClick={onRemove}>移出圆桌</button>}
+          <button type="button" className="ad-btn" disabled={busy} onClick={onCancel}>取消</button>
+          <button type="submit" className="ad-btn ad-btn--primary" disabled={busy}>{saving ? '保存中…' : '保存资料'}</button>
+        </footer>
+      </form>
+    </dialog>
+  )
 }
 
 function errMsg(error: unknown): string {
@@ -271,8 +332,16 @@ function PeerAnchorPanel({
     }
   }
 
+  const { confirm, dialog: anchorConfirm } = useConfirmDialog()
   const unbind = async () => {
-    if (!window.confirm(`解除「${peerName}」的图谱人格锚点？锚点实体及其关系会保留在知识图谱中。`)) return
+    const ok = await confirm({
+      title: '解除图谱人格锚点',
+      description: `解除「${peerName}」的图谱人格锚点？`,
+      note: '锚点实体及其关系会保留在知识图谱中。',
+      confirmLabel: '确认解除',
+      danger: true,
+    })
+    if (!ok) return
     setBusy(true)
     try {
       setView(await deletePeerAnchor(peerId))
@@ -314,6 +383,7 @@ function PeerAnchorPanel({
 
   return (
     <section className="ad-section" aria-label="已绑定锚点">
+      {anchorConfirm}
       <div className="ad-section-head">
         <div>
           <h3>{anchor.name}</h3>
@@ -335,6 +405,7 @@ function PeerAnchorPanel({
 }
 
 export default function AgentDetail({ peerId: requestedPeerId }: { peerId: string }) {
+  const { navigate } = useDashboardRoute()
   const peerId = requestedPeerId === CODING_AGENT_ID ? CORE_AGENT_ID : requestedPeerId
   const isNew = peerId === NEW_ID
   const coreAgent = peerId === CORE_AGENT_ID
@@ -345,17 +416,14 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
   const [models, setModels] = useState<ModelView[]>([])
   const [toast, setToast] = useState<{ msg: string; kind?: 'ok' | 'err' } | null>(null)
 
-  const [draft, setDraft, draftState] = useDraftState<Draft | null>(`agent:${peerId}:profile`, null)
-  const initializeDraft = draftState.initialize
+  const [draft, setDraft, draftState] = useDraftState<Draft>(`agent:${peerId}:profile`, profileDraft)
   const [savingProfile, setSavingProfile] = useRememberedState(`agent:${peerId}:saving`, false)
   const [selectedTab, setTab] = useRememberedState<RightTab>(`agent:${peerId}:tab`, 'prompt')
   const [lastRuntime, setLastRuntime] = useRememberedState<SubView>(`agent:${peerId}:runtime`, 'heartbeat')
   const [profileOpen, setProfileOpen] = useState(false)
   const tabsId = useId()
   const runtimeId = useId()
-  const profileId = useId()
   const fileRef = useRef<HTMLInputElement>(null)
-  const loadedIdRef = useRef<string | null>(null)
 
   const notify = useCallback((msg: string, kind?: 'ok' | 'err') => setToast({ msg, kind }), [])
 
@@ -385,87 +453,85 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
     })()
   }, [reloadPeer, loadSettings])
 
-  useEffect(() => {
-    if (isNew) {
-      initializeDraft({
-        name: '', modelId: '', note: '', role: '', roleColor: DEFAULT_ROLE_COLOR,
-        avatar: null,
-      })
-      return
-    }
-    if (!peer || loadedIdRef.current === peer.id) return
-    loadedIdRef.current = peer.id
-    initializeDraft({
-      name: peer.name,
-      modelId: peer.modelId ?? '',
-      note: peer.note ?? '',
-      role: peer.role ?? '',
-      roleColor: peer.roleColor ?? DEFAULT_ROLE_COLOR,
-      avatar: peer.avatar,
-    })
-  }, [peer, isNew, initializeDraft])
+  const [profileError, setProfileError] = useState('')
+  const [readingAvatar, setReadingAvatar] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const busy = savingProfile || readingAvatar || removing
+
+  const changeProfile = (patch: Partial<Draft>) => {
+    setProfileError('')
+    setDraft(current => ({ ...current, ...patch }))
+  }
+
+  const profileFailure = (message: string) => {
+    if (isNew) notify(message, 'err')
+    else setProfileError(message)
+  }
 
   const onFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    event.target.value = ''
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    input.value = ''
     if (!file) return
+    setReadingAvatar(true)
     try {
-      const dataUrl = await fileToAvatarDataUrl(file)
-      setDraft((current) => (current ? { ...current, avatar: dataUrl } : current))
+      const avatar = await fileToAvatarDataUrl(file)
+      if (input.isConnected) changeProfile({ avatar })
     } catch (error) {
-      notify(errMsg(error), 'err')
+      if (input.isConnected) profileFailure(errMsg(error))
+    } finally {
+      setReadingAvatar(false)
     }
   }
 
   const saveProfile = async () => {
-    if (!draft || savingProfile) return
+    if (busy) return
     const name = draft.name.trim()
     if (!name) {
-      notify('先给成员起个名字（它会用在 @ 里）', 'err')
+      profileFailure('请填写成员名字')
       return
     }
     setSavingProfile(true)
+    setProfileError('')
     try {
       if (peer) {
-        await updateMaPeer(peer.id, {
-          name,
-          modelId: draft.modelId,
-          note: draft.note,
-          role: draft.role,
-          roleColor: draft.roleColor,
-          avatar: draft.avatar ?? '',
-        })
-        draftState.accept({ ...draft, name }, draft)
-        notify(`「${name}」的资料已保存`, 'ok')
-        await reloadPeer()
+        const updated = await updateMaPeer(peer.id, { ...draft, name, avatar: draft.avatar ?? '' })
+        draftState.accept(profileDraft(updated), draft)
+        setPeer(updated)
+        setProfileOpen(false)
+        notify(`「${updated.name}」的资料已保存`, 'ok')
       } else {
-        const created = await createMaPeer({
-          name,
-          modelId: draft.modelId,
-          note: draft.note,
-          role: draft.role,
-          roleColor: draft.roleColor,
-          avatar: draft.avatar ?? undefined,
-        })
-        draftState.accept(null, draft)
-        window.location.assign(`#/multi-agent/${encodeURIComponent(created.id)}`)
+        const created = await createMaPeer({ ...draft, name, avatar: draft.avatar ?? undefined })
+        draftState.accept(profileDraft(), draft)
+        navigate(`#/multi-agent/${encodeURIComponent(created.id)}`)
       }
     } catch (error) {
-      notify(errMsg(error), 'err')
+      profileFailure(errMsg(error))
     } finally {
       setSavingProfile(false)
     }
   }
 
+  const { confirm: confirmRemove, dialog: removeConfirmDialog } = useConfirmDialog()
+
   const remove = async () => {
-    if (!peer) return
-    if (!window.confirm(`把「${peer.name}」移出圆桌？`)) return
+    if (!peer || peer.builtin || busy) return
+    const ok = await confirmRemove({
+      title: `把「${peer.name}」移出圆桌？`,
+      description: '移出后该成员的提示词和版本也会一并清除，无法恢复。',
+      confirmLabel: '移出圆桌',
+      danger: true,
+    })
+    if (!ok) return
+    setRemoving(true)
     try {
       await deleteMaPeer(peer.id)
       resetWindowStates(`agent:${peer.id}:`, `prompt:${peer.id}:`, `prompts:${peer.id}:`)
-      window.location.assign('#/multi-agent')
+      navigate('#/multi-agent')
     } catch (error) {
-      notify(errMsg(error), 'err')
+      setProfileError(errMsg(error))
+    } finally {
+      setRemoving(false)
     }
   }
 
@@ -482,20 +548,80 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
     )
   }
 
-  const preview = draft?.name?.trim() || peer?.name || (isNew ? '新成员' : '成员')
-  const roleValue = draft?.role?.trim() ?? ''
-  const roleColor = draft?.roleColor || DEFAULT_ROLE_COLOR
-  const modelName = models.find((model) => model.id === draft?.modelId)?.name
+  const profile = peer ?? draft
+  const preview = profile.name.trim() || '新成员'
+  const roleValue = profile.role?.trim()
+  const roleColor = profile.roleColor || DEFAULT_ROLE_COLOR
+  const modelName = models.find(model => model.id === profile.modelId)?.name
   const tab = Object.hasOwn(PANELS, selectedTab) ? selectedTab : 'prompt'
   const runtimeTab = isRuntimeTab(tab) ? tab : null
   const mainTab = isRuntimeTab(tab) ? 'runtime' : tab
   const heading = PANELS[tab]
 
+  const profileFields = (
+    <fieldset className="ad-profile__body" disabled={busy}>
+      <div className="ad-avatar">
+        <button type="button" className="ad-avatar__button" aria-label="上传或更换头像" onClick={() => fileRef.current?.click()}>
+          <PeerAvatar name={draft.name || preview} avatar={draft.avatar} size="h-14 w-14" textClass="text-xl" />
+          <span className="ad-avatar__overlay">更换</span>
+        </button>
+        <div>
+          <div className="ad-avatar__actions">
+            <button type="button" className="ad-linkbtn" onClick={() => fileRef.current?.click()}>
+              {readingAvatar ? '处理中…' : draft.avatar ? '更换头像' : '上传头像'}
+            </button>
+            {draft.avatar && <button type="button" className="ad-linkbtn" onClick={() => changeProfile({ avatar: null })}>移除</button>}
+          </div>
+          <p className="ad-hint">自动裁成方图并压缩</p>
+        </div>
+        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={onFile} />
+      </div>
+      <div className="ad-profile__row">
+        <Field label="名字" hint="用于 @ 提及，需保持唯一">
+          <input className="ad-input" name="name" aria-label="名字" value={draft.name} placeholder="如：张三"
+            onChange={event => changeProfile({ name: event.target.value })} />
+        </Field>
+        <Field label="角色" hint="留空则不显示角色标签">
+          <span className="ad-inline">
+            <input className="ad-input" aria-label="角色" value={draft.role} placeholder="如：产品经理"
+              onChange={event => changeProfile({ role: event.target.value })} />
+            <RoleColorPicker value={draft.roleColor} onChange={roleColor => changeProfile({ roleColor })} />
+          </span>
+        </Field>
+      </div>
+      <Field label="模型">
+        <Select
+          label="模型"
+          size="sm"
+          variant="subtle"
+          searchable={models.length > 6}
+          searchPlaceholder="搜索模型…"
+          disabled={busy}
+          value={draft.modelId}
+          onChange={modelId => changeProfile({ modelId })}
+          options={[
+            { value: '', label: '跟随设置页默认' },
+            ...models.map(model => ({
+              value: model.id,
+              label: model.name,
+              description: model.model !== model.name ? model.model : undefined,
+              icon: <ModelBrandIcon model={model.model} />,
+            })),
+          ]}
+        />
+      </Field>
+      <Field label="备注" hint="仅供查看，不会发送给模型">
+        <textarea className="ad-input ad-textarea" aria-label="备注" rows={3} value={draft.note}
+          placeholder="补充成员的职责或使用说明" onChange={event => changeProfile({ note: event.target.value })} />
+      </Field>
+    </fieldset>
+  )
+
   return (
     <div className={isNew ? 'ad-page ad-page--new' : 'ad-page'} data-page="agent">
       <header className="ad-hero">
         <div className="ad-hero__identity">
-          <PeerAvatar name={preview} avatar={draft?.avatar ?? null} size="h-14 w-14" textClass="text-xl" />
+          <PeerAvatar name={preview} avatar={profile.avatar} size="h-14 w-14" textClass="text-xl" />
           <div className="ad-hero__text">
             <div className="ad-hero__title">
               <h1>{preview}</h1>
@@ -509,184 +635,95 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
           </div>
         </div>
         <div className="ad-hero__actions">
-          {coreAgent && <a className="ad-btn" href="#/coding">编程工作台 <AppIcon name="external" size={14} /></a>}
-          <button
-            type="button"
-            className="ad-btn ad-btn--primary"
-            disabled={savingProfile}
-            onClick={() => void saveProfile()}
-          >
-            {savingProfile ? '保存中…' : peer ? '保存资料' : '加入圆桌'}
-          </button>
+          {peer && <a className="ad-btn" href={`#/coding?agent=${encodeURIComponent(peer.id)}`}>编程工作台 <AppIcon name="external" size={14} /></a>}
+          {peer ? (
+            <button type="button" className="ad-btn ad-btn--primary" aria-haspopup="dialog"
+              disabled={savingProfile} onClick={() => {
+                draftState.initialize(profileDraft(peer))
+                setProfileError('')
+                setProfileOpen(true)
+              }}>
+              <AppIcon name="edit" size={15} />编辑资料
+            </button>
+          ) : (
+            <button type="button" className="ad-btn ad-btn--primary" disabled={busy} onClick={saveProfile}>
+              {savingProfile ? '保存中…' : '加入圆桌'}
+            </button>
+          )}
         </div>
       </header>
 
-      {draftState.dirty && (
+      {isNew && draftState.dirty && (
         <div className="ad-dirty" role="status">
           <span>成员资料有未保存的修改</span>
-          <button type="button" className="ad-linkbtn" disabled={savingProfile} onClick={draftState.discard}>
+          <button type="button" className="ad-linkbtn" disabled={busy} onClick={draftState.discard}>
             放弃修改
           </button>
         </div>
       )}
 
+      {isNew && (
+        <section className="ad-profile" aria-label="成员资料">
+          <h2 className="ad-profile__heading"><AppIcon name="agent" size={16} />成员资料</h2>
+          {profileFields}
+        </section>
+      )}
+      {peer && profileOpen && (
+        <ProfileDialog busy={busy} saving={savingProfile} error={profileError}
+          onCancel={() => { draftState.discard(); setProfileOpen(false) }}
+          onRemove={peer.builtin ? undefined : remove} onSave={saveProfile}>
+          {profileFields}
+        </ProfileDialog>
+      )}
+
       <PageBoundary>
-        <div className="ad-layout">
-          <aside className="ad-profile" aria-label="成员资料" data-open={isNew ? undefined : profileOpen}>
-            <h2 className="ad-profile__heading"><AppIcon name="agent" size={16} />成员资料</h2>
-            {!isNew && (
-              <button
-                type="button"
-                className="ad-profile__toggle"
-                aria-expanded={profileOpen}
-                aria-controls={profileId}
-                onClick={() => setProfileOpen(open => !open)}
-              >
-                <AppIcon name="agent" size={16} />成员资料<AppIcon name="chevron-down" size={16} className="ad-profile__chevron" />
-              </button>
-            )}
-            <div className="ad-profile__body" id={profileId}>
-              <div className="ad-avatar">
-                <button
-                  type="button"
-                  className="ad-avatar__button"
-                  title="点击上传头像"
-                  aria-label="上传或更换头像"
-                  onClick={() => fileRef.current?.click()}
-                >
-                  <PeerAvatar name={preview} avatar={draft?.avatar ?? null} size="h-12 w-12" textClass="text-lg" />
-                  <span className="ad-avatar__overlay">更换</span>
-                </button>
-                <div className="ad-avatar__meta">
-                  <div className="ad-avatar__actions">
-                    <button type="button" className="ad-linkbtn" onClick={() => fileRef.current?.click()}>上传头像</button>
-                    {draft?.avatar && (
-                      <button
-                        type="button"
-                        className="ad-linkbtn"
-                        onClick={() => setDraft((current) => (current ? { ...current, avatar: null } : current))}
-                      >
-                        移除
-                      </button>
-                    )}
+        {peer && (
+          <section className="ad-main" aria-label="成员配置">
+            <TabList<MainTab>
+              id={tabsId}
+              label="配置分类"
+              items={MEMBER_TABS}
+              active={mainTab}
+              onChange={key => setTab(key === 'runtime' ? lastRuntime : key)}
+            />
+            <div
+              className="ad-panel"
+              id={`${tabsId}-panel`}
+              role="tabpanel"
+              aria-labelledby={`${tabsId}-${mainTab}`}
+              tabIndex={runtimeTab ? undefined : 0}
+            >
+              {runtimeTab ? (
+                <>
+                  <TabList<SubView>
+                    id={runtimeId}
+                    label="后台运行"
+                    items={SUB_TABS}
+                    active={runtimeTab}
+                    onChange={key => {
+                      setLastRuntime(key)
+                      setTab(key)
+                    }}
+                    secondary
+                  />
+                  <div className="ad-runtime-panel" id={`${runtimeId}-panel`} role="tabpanel" aria-labelledby={`${runtimeId}-${runtimeTab}`} tabIndex={0}>
+                    <PanelHeading {...heading} />
+                    <AgentBackground peerId={peer.id} peerName={peer.name} models={models} view={runtimeTab} hideTabs />
                   </div>
-                  <p className="ad-hint">自动裁成方图并压缩</p>
-                </div>
-              </div>
+                </>
+              ) : <PanelHeading {...heading} />}
 
-              <Field label="名字" hint="发言时被 @ 的名字，圆桌上唯一">
-                <input
-                  className="ad-input"
-                  aria-label="名字"
-                  value={draft?.name ?? ''}
-                  placeholder="如：张三"
-                  onChange={(event) => setDraft((current) => (current ? { ...current, name: event.target.value } : current))}
-                />
-              </Field>
-
-              <Field label="角色" hint="执行态卡片右上角的小标签；留空则不显示">
-                <span className="ad-inline">
-                  <input
-                    className="ad-input"
-                    aria-label="角色"
-                    value={draft?.role ?? ''}
-                    placeholder="如：产品经理"
-                    onChange={(event) => setDraft((current) => (current ? { ...current, role: event.target.value } : current))}
-                  />
-                  <RoleColorPicker
-                    value={roleColor}
-                    onChange={(value) => setDraft((current) => (current ? { ...current, roleColor: value } : current))}
-                  />
-                </span>
-              </Field>
-
-              <Field label="模型" hint="不指定则跟随设置页默认">
-                <select
-                  className="ad-input"
-                  aria-label="模型"
-                  value={draft?.modelId ?? ''}
-                  onChange={(event) => setDraft((current) => (current ? { ...current, modelId: event.target.value } : current))}
-                >
-                  <option value="">跟随设置页默认</option>
-                  {models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-                </select>
-              </Field>
-
-              <Field label="备注" hint="写给人看的一句话，不会注入模型">
-                <textarea
-                  className="ad-input ad-textarea"
-                  aria-label="备注"
-                  rows={3}
-                  value={draft?.note ?? ''}
-                  placeholder="如：负责挑刺的那位"
-                  onChange={(event) => setDraft((current) => (current ? { ...current, note: event.target.value } : current))}
-                />
-              </Field>
-
-              {peer && !peer.builtin && (
-                <div className="ad-danger">
-                  <button type="button" className="ad-btn ad-btn--danger" onClick={() => void remove()}>移出圆桌</button>
-                  <p className="ad-hint">移出后，它自己那套提示词（版本 / 生效项 / 顺序）会一并清除。</p>
-                </div>
-              )}
+              {tab === 'coding' && <AgentTasks key={peer.id} agentId={peer.id} />}
+              {tab === 'tts' && <TtsPanel agentId={peer.id} embedded />}
+              {tab === 'autonomy' && <AutonomyPanel key={peer.id} agent={peer.id} />}
+              {tab === 'anchor' && <PeerAnchorPanel peerId={peer.id} peerName={peer.name} notify={notify} />}
+              {tab === 'prompt' && <PromptsPanel peerId={peer.id} embedded />}
             </div>
-          </aside>
-
-          {peer && (
-            <section className="ad-main" aria-label="成员配置">
-              <TabList<MainTab>
-                id={tabsId}
-                label="配置分类"
-                items={coreAgent ? CORE_TABS : BASE_TABS}
-                active={mainTab}
-                onChange={key => setTab(key === 'runtime' ? lastRuntime : key)}
-              />
-              <div
-                className="ad-panel"
-                id={`${tabsId}-panel`}
-                role="tabpanel"
-                aria-labelledby={`${tabsId}-${mainTab}`}
-                tabIndex={runtimeTab ? undefined : 0}
-              >
-                {runtimeTab ? (
-                  <>
-                    <TabList<SubView>
-                      id={runtimeId}
-                      label="后台运行"
-                      items={SUB_TABS}
-                      active={runtimeTab}
-                      onChange={key => {
-                        setLastRuntime(key)
-                        setTab(key)
-                      }}
-                      secondary
-                    />
-                    <div className="ad-runtime-panel" id={`${runtimeId}-panel`} role="tabpanel" aria-labelledby={`${runtimeId}-${runtimeTab}`} tabIndex={0}>
-                      <PanelHeading {...heading} />
-                      <AgentBackground peerId={peer.id} peerName={peer.name} models={models} view={runtimeTab} hideTabs />
-                    </div>
-                  </>
-                ) : <PanelHeading {...heading} />}
-
-                {coreAgent && tab === 'coding' && <AgentTasks />}
-                {tab === 'tts' && <TtsPanel agentId={peer.id} embedded />}
-                {tab === 'autonomy' && <AutonomyPanel key={peer.id} agent={peer.id} />}
-                {tab === 'anchor' && <PeerAnchorPanel peerId={peer.id} peerName={peer.name} notify={notify} />}
-                {tab === 'prompt' && <PromptsPanel peerId={peer.id} embedded />}
-              </div>
-            </section>
-          )}
-        </div>
+          </section>
+        )}
       </PageBoundary>
 
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif"
-        className="hidden"
-        onChange={(event) => void onFile(event)}
-      />
-
+      {removeConfirmDialog}
       <Toast message={toast?.msg ?? null} kind={toast?.kind === 'err' ? 'error' : 'success'} onClose={() => setToast(null)} />
     </div>
   )

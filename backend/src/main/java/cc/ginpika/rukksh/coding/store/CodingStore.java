@@ -6,6 +6,7 @@ import cc.ginpika.rukksh.coding.store.CodingExecutionScope;
 import cc.ginpika.rukksh.shared.error.DomainException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
@@ -16,7 +17,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @org.springframework.stereotype.Repository
 public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySource {
-    private static final String RUN_SELECT="SELECT r.*,(SELECT session_id FROM coding_session_run WHERE run_id=r.id) session_id FROM coding_run r";
+    private static final String RUN_SELECT = """
+            SELECT r.id, r.task_id, r.owner_id, r.repository_id, r.prompt, r.model_id, r.mode, r.runner,
+                   r.status, r.attempt, r.round, r.answer, r.error, r.validation_status, r.artifact_hash,
+                   r.created_at, r.updated_at, l.session_id, COALESCE(a.agent_id,'builtin') AS member,
+                   t.session_id AS chat_id
+            FROM coding_run r LEFT JOIN coding_session_run l ON l.run_id=r.id
+            LEFT JOIN coding_run_agent a ON a.run_id=r.id LEFT JOIN task t ON t.id=r.task_id
+            """;
     private static final String UNKNOWN_RESULT =
             "{\"status\":\"UNKNOWN\",\"message\":\"上次副作用结果未知，必须先检查当前文件/进程状态，不能盲目重复执行\"}";
     private final JdbcTemplate jdbc;
@@ -48,14 +56,15 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
         return tx.execute(status -> {
             String id = UUID.randomUUID().toString(); long now = System.currentTimeMillis();
             jdbc.update("INSERT INTO task(kind,status,title,agent_id,model_id,workspace_id,payload,origin,created_at,updated_at) VALUES('code','pending',?,?,?,?,?, 'coding',?,?)",
-                    req.prompt().substring(0, Math.min(80, req.prompt().length())), BuiltinAgents.CORE, req.modelId(), req.repositoryId(), id, now, now);
+                    req.prompt().substring(0, Math.min(80, req.prompt().length())), req.member(), req.modelId(), req.repositoryId(), id, now, now);
             long taskId = jdbc.queryForObject("SELECT last_insert_rowid()", Long.class);
             jdbc.update("INSERT INTO coding_run(id,task_id,owner_id,repository_id,prompt,model_id,mode,runner,max_rounds,status,request_key,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'QUEUED',?,?,?)",
                     id, taskId, owner, req.repositoryId(), req.prompt(), req.modelId(), req.mode().name(), req.runner().name(), rounds, requestKey, now, now);
             jdbc.update("INSERT INTO coding_run_agent(run_id,agent_id,requested_model_id,instructions) VALUES(?,?,?,?)",
-                    id,BuiltinAgents.CORE,requestedModel,instructions);
+                    id,req.member(),requestedModel,instructions);
             attachSession(run(id,owner),req.sessionId());
-            event(id, "run.created", java.util.Map.of("taskId", taskId, "mode", req.mode().name(), "agentId",BuiltinAgents.CORE));
+            event(id, "run.created", java.util.Map.of("taskId", taskId, "mode", req.mode().name(), "agentId",req.member()));
+            linkConversation(owner,id,req.chatSessionId(),req.member());
             reviewPolicy(id,Boolean.TRUE.equals(req.autoReview()));
             return run(id, owner);
         });
@@ -77,12 +86,38 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
         if(sessionId==null || sessionId.isBlank()){return;}
         tx.executeWithoutResult(status->{
             int count=jdbc.update("UPDATE task SET session_id=? WHERE id=(SELECT task_id FROM coding_run WHERE id=? AND owner_id=?) AND session_id IS NULL",sessionId,id,owner);
-            if(count>0){event(id,"agent.delegated",java.util.Map.of("sessionId",sessionId,"requesterAgentId",requesterAgent==null?"builtin":requesterAgent,"agentId",BuiltinAgents.CORE));}
+            if(count>0){event(id,"agent.delegated",java.util.Map.of("sessionId",sessionId,"requesterAgentId",requesterAgent==null?"builtin":requesterAgent,"agentId",run(id,owner).agentId()));}
         });
     }
     public List<Run> runs(String owner) {
-        return jdbc.query(RUN_SELECT+" WHERE owner_id=? ORDER BY updated_at DESC LIMIT 100", CodingStore::runRow, owner);
+        return jdbc.query(RUN_SELECT+" WHERE r.owner_id=? ORDER BY r.updated_at DESC LIMIT 100", CodingStore::runRow, owner);
     }
+    public List<Run> memberRuns(String owner, String member) {
+        return jdbc.query(RUN_SELECT + """
+                WHERE r.owner_id=? AND COALESCE(a.agent_id,'builtin')=?
+                ORDER BY r.updated_at DESC, r.rowid DESC LIMIT 100
+                """, CodingStore::runRow, owner, member);
+    }
+
+    /** Only the live head of each linked coding session belongs in the chat context. */
+    public List<Progress> progress(String owner, String member, String chat) {
+        if (owner == null || owner.isBlank() || chat == null || chat.isBlank()) return List.of();
+        return jdbc.query("""
+                SELECT r.id, r.repository_id, s.id, r.status, r.mode, r.validation_status, r.updated_at
+                FROM task t JOIN coding_run r ON r.task_id=t.id
+                JOIN coding_run_agent a ON a.run_id=r.id
+                JOIN coding_session_run l ON l.run_id=r.id
+                JOIN coding_session s ON s.id=l.session_id AND s.last_run_id=r.id
+                JOIN hub_session h ON h.id=t.session_id
+                LEFT JOIN project_workspace w ON w.project_id=h.project_id
+                WHERE r.owner_id=? AND a.agent_id=? AND t.session_id=? AND COALESCE(h.memory_off,0)=0
+                  AND (NULLIF(h.project_id,'') IS NULL OR w.repository_id=r.repository_id)
+                  AND (h.mode!='ai' OR COALESCE(NULLIF(h.agent_id,''),'builtin')=a.agent_id)
+                ORDER BY r.updated_at DESC, r.rowid DESC LIMIT 5
+                """, (r,n) -> new Progress(r.getString(1),r.getString(2),r.getString(3),r.getString(4),
+                r.getString(5),r.getString(6),r.getLong(7)), owner, member, chat);
+    }
+
     @Override public List<Activity> activities(String owner,String sessionId) {
         if(owner==null || owner.isBlank()){return List.of();}
         String sql="SELECT t.agent_id, "
@@ -97,11 +132,39 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
         return scoped?jdbc.query(sql,mapper,owner,sessionId):jdbc.query(sql,mapper,owner);
     }
     public Run run(String id, String owner) {
-        return jdbc.query(RUN_SELECT+" WHERE id=? AND owner_id=?", CodingStore::runRow, id, owner).stream().findFirst().orElse(null);
+        return jdbc.query(RUN_SELECT+" WHERE r.id=? AND owner_id=?", CodingStore::runRow, id, owner).stream().findFirst().orElse(null);
     }
-    public Run runInternal(String id){return jdbc.query(RUN_SELECT+" WHERE id=?",CodingStore::runRow,id).stream().findFirst().orElseThrow();}
+    public Run runInternal(String id){return jdbc.query(RUN_SELECT+" WHERE r.id=?",CodingStore::runRow,id).stream().findFirst().orElseThrow();}
     public Runner runRunner(String id){return Runner.valueOf(jdbc.queryForObject("SELECT runner FROM coding_run WHERE id=?",String.class,id));}
     public String messages(String id) { return jdbc.queryForObject("SELECT messages FROM coding_run WHERE id=?", String.class, id); }
+    public JsonNode selectedModel(String id) {
+        return jdbc.query("SELECT payload FROM coding_event WHERE run_id=? AND type='model.selected' ORDER BY id DESC LIMIT 1",
+                (rs, n) -> {
+                    try { return json.readTree(rs.getString(1)); }
+                    catch (java.io.IOException ignored) { return json.createObjectNode(); }
+                }, id).stream().findFirst().orElseGet(json::createObjectNode);
+    }
+
+    /** 保留原轮次、操作凭据和审阅状态。两份检查点一起更新，不能覆盖并发续跑或新轮次。 */
+    public void compactCheckpoint(Run run, String session, String original, ArrayNode compacted, long freed) {
+        tx.executeWithoutResult(status -> {
+            long now = Math.max(System.currentTimeMillis(), run.updatedAt() + 1);
+            String next = compacted.toString();
+            int updated = jdbc.update("""
+                    UPDATE coding_run SET messages=?,updated_at=?
+                    WHERE id=? AND owner_id=? AND status=? AND attempt=? AND updated_at=? AND messages=?
+                      AND COALESCE(request_key,'') NOT GLOB 'work:*'
+                    """, next, now, run.id(), run.ownerId(), run.status(), run.attempt(), run.updatedAt(), original);
+            if (updated != 1 || jdbc.update("""
+                    UPDATE coding_session SET messages=?,updated_at=?
+                    WHERE id=? AND owner_id=? AND last_run_id=? AND messages=?
+                    """, next, now, session, run.ownerId(), run.id(), original) != 1) {
+                throw new DomainException(DomainException.ErrorKind.CONFLICT, "会话已更新，请刷新后重新确认");
+            }
+            event(run.id(), "context.compacted", Map.of("manual", true, "freedTokens", freed,
+                    "remainingMessages", compacted.size()));
+        });
+    }
     private void attachSession(Run run,String requested) {
         long now=System.currentTimeMillis();String sessionId=requested==null || requested.isBlank()?run.id():requested;
         if(requested==null || requested.isBlank()){
@@ -111,6 +174,9 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
             Session session=session(run.ownerId(),requested);
             if(session==null || !session.repositoryId().equals(run.repositoryId())){throw new IllegalArgumentException("编程会话不存在或不属于当前项目");}
             Run previous=session.lastRunId()==null?null:run(session.lastRunId(),run.ownerId());
+            if(previous!=null && (!previous.agentId().equals(run.agentId()) || projectManaged(previous.id()))) {
+                throw new IllegalArgumentException("不能更换会话成员或接管项目委托");
+            }
             if(previous!=null && !("COMPLETED".equals(previous.status()) || (previous.mode()==Mode.PLAN && "REVIEWABLE".equals(previous.status())))){
                 throw new IllegalArgumentException("当前会话还有未完成或未应用的修改，请先继续、停止或审阅当前任务");
             }
@@ -127,7 +193,7 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
     }
     public List<Session> sessions(String owner){return jdbc.query("SELECT * FROM coding_session WHERE owner_id=? ORDER BY updated_at DESC LIMIT 100",CodingStore::sessionRow,owner);}
     public String inheritedMessages(String id){return jdbc.query("SELECT s.messages FROM coding_session s JOIN coding_session_run l ON s.id=l.session_id WHERE l.run_id=?",(r,n)->r.getString(1),id).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);}
-    public List<Run> sessionRuns(String owner,String id){return jdbc.query("SELECT r.*,l.session_id FROM coding_run r JOIN coding_session_run l ON r.id=l.run_id WHERE r.owner_id=? AND l.session_id=? ORDER BY l.rowid",CodingStore::runRow,owner,id);}
+    public List<Run> sessionRuns(String owner,String id){return jdbc.query(RUN_SELECT+" WHERE r.owner_id=? AND l.session_id=? ORDER BY l.rowid",CodingStore::runRow,owner,id);}
     public void mode(String id,Mode mode){jdbc.update("UPDATE coding_run SET mode=? WHERE id=?",mode.name(),id);}
     /** Durable audit events also preserve the policy for older runs without a schema migration. */
     public void reviewPolicy(String id,boolean autoReview){event(id,"permission.updated",java.util.Map.of("autoReview",autoReview));}
@@ -202,10 +268,25 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
     public void validation(String id, String status) { validation(id,status,null); }
     public void validation(String id,String status,String hash){jdbc.update("UPDATE coding_run SET validation_status=?,validation_hash=? WHERE id=?",status,hash,id);}
     public String validationHash(String id){return jdbc.queryForObject("SELECT validation_hash FROM coding_run WHERE id=?",String.class,id);}
-    public JsonNode validationEvidence(String id){
-        return jdbc.query("SELECT payload FROM coding_event WHERE run_id=? AND type='validation.finished' ORDER BY id DESC LIMIT 1",(r,n)->{
+    public boolean projectManaged(String id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT request_key GLOB 'work:*' FROM coding_run WHERE id=?",Boolean.class,id));
+    }
+    public boolean untouched(String id) {
+        return jdbc.queryForObject("SELECT NOT EXISTS(SELECT 1 FROM coding_input WHERE run_id=?)", Boolean.class,id);
+    }
+    public boolean inspectedDiff(String id,String child) {
+        return jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM coding_child_operation o JOIN coding_execution e ON e.id=o.execution_id
+                    WHERE e.run_id=? AND e.id=? AND e.attempt=1 AND o.attempt=1 AND o.tool='git_diff' AND o.status='DONE')
+                """,Boolean.class,id,child);
+    }
+    public JsonNode validationEvidence(String id){return evidence(id,"validation.finished");}
+    public JsonNode reviewEvidence(String id){return evidence(id,"review.finished");}
+    private JsonNode evidence(String id,String type){
+        return jdbc.query("SELECT payload FROM coding_event WHERE run_id=? AND type=? ORDER BY id DESC LIMIT 1",(r,n)->{
             try{return json.readTree(r.getString(1));}catch(Exception error){throw new IllegalStateException("验证记录不可读",error);}
-        },id).stream().findFirst().orElse(json.nullNode());
+        },id,type).stream().findFirst().orElse(json.nullNode());
     }
     public String taskValidationCommand(String id){
         return jdbc.query("SELECT command FROM coding_validation_command WHERE run_id=?",(r,n)->r.getString(1),id).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
@@ -225,6 +306,15 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
                             Boolean autoReview, boolean acknowledgeUnknown) {
         tx.executeWithoutResult(status -> {
             String id = run.id();
+            // A new turn and a resume can arrive from different views between preflight and commit.
+            if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM coding_run r
+                        JOIN coding_session_run l ON l.run_id=r.id
+                        JOIN coding_session s ON s.id=l.session_id AND s.last_run_id=r.id
+                        WHERE r.id=? AND r.owner_id=? AND r.attempt=? AND r.status=?)
+                    """,Boolean.class,id,run.ownerId(),run.attempt(),run.status()))) {
+                throw new DomainException(DomainException.ErrorKind.CONFLICT,"会话已更新，请刷新后继续");
+            }
             if (acknowledgeUnknown) {
                 jdbc.update("UPDATE coding_operation SET status='ACKNOWLEDGED_UNKNOWN' WHERE run_id=? AND status='UNKNOWN'", id);
             } else if (unknownOperations(id)) {
@@ -237,7 +327,8 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
             }
             if (mode != run.mode()) {
                 mode(id, mode);
-                event(id, "plan.approved", Map.of("from", run.mode(), "mode", mode, "actor", run.ownerId()));
+                event(id, mode==Mode.INTERACTIVE ? "session.continued" : "plan.approved", Map.of("from", run.mode(), "mode", mode, "source", source,
+                        "actor", "AGENT".equals(source) ? run.agentId() : run.ownerId()));
             }
             nextAttempt(id);
             phase(id, "QUEUED", null);
@@ -305,6 +396,6 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
     }
     private static Session sessionRow(ResultSet r,int n) throws SQLException{return new Session(r.getString("id"),r.getString("repository_id"),r.getString("title"),r.getString("last_run_id"),r.getLong("created_at"),r.getLong("updated_at"));}
     private static Run runRow(ResultSet r, int n) throws SQLException {
-        return new Run(r.getString("id"),r.getLong("task_id"),r.getString("owner_id"),r.getString("repository_id"),r.getString("prompt"),r.getString("model_id"),Mode.valueOf(r.getString("mode")),Runner.valueOf(r.getString("runner")),r.getString("status"),r.getInt("attempt"),r.getInt("round"),r.getString("answer"),r.getString("error"),r.getString("validation_status"),r.getString("artifact_hash"),r.getLong("created_at"),r.getLong("updated_at"),r.getString("session_id"));
+        return new Run(r.getString("id"),r.getLong("task_id"),r.getString("owner_id"),r.getString("repository_id"),r.getString("prompt"),r.getString("model_id"),Mode.valueOf(r.getString("mode")),Runner.valueOf(r.getString("runner")),r.getString("status"),r.getInt("attempt"),r.getInt("round"),r.getString("answer"),r.getString("error"),r.getString("validation_status"),r.getString("artifact_hash"),r.getLong("created_at"),r.getLong("updated_at"),r.getString("session_id"),r.getString("member"),r.getString("chat_id"));
     }
 }

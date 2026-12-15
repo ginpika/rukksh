@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.List;
+import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Repository;
@@ -131,6 +132,16 @@ public class TurnStore {
     public List<TurnRow> turns(String sessionId) {
         return jdbc.query("SELECT " + COLS + " FROM chat_turn WHERE session_id = ? ORDER BY id",
                 TurnStore::map, sessionId);
+    }
+
+    /** 以任务终态标记停止位置，没有部分回答时落在提问上，不写入虚构的助手消息。 */
+    public Set<Long> cancelledMessageIds(String sessionId) {
+        return Set.copyOf(jdbc.queryForList("""
+                SELECT COALESCE(t.reply_message_id, t.trigger_message_id)
+                FROM chat_turn t JOIN task k ON k.id = t.task_id AND k.session_id = t.session_id
+                WHERE t.session_id = ? AND t.trigger_source = ? AND t.trigger_message_id IS NOT NULL
+                  AND k.kind = 'session' AND k.status = 'cancelled'
+                """, Long.class, sessionId, TurnTrigger.Source.USER_INPUT.name()));
     }
 
     public void deleteBySession(String sessionId) {

@@ -69,8 +69,7 @@ export default function Dashboard() {
           onSubmit={event => {
             event.preventDefault()
             if (normalized && firstMatch) {
-              if (win) win.openHref(firstMatch.href)
-              else window.location.hash = firstMatch.href
+              win?.openHref(firstMatch.href)
             }
           }}
         >

@@ -130,6 +130,12 @@ public class MemoryWorkStore {
                 (rs,n)->map(rs), Math.max(1,Math.min(limit,200)));
     }
 
+    /** 星云按稳定主键翻页，状态变更不会把工作项移到游标另一侧。 */
+    public List<WorkRow> observedBefore(long beforeId, int limit) {
+        return jdbc.query("SELECT " + COLS + " FROM memory_work WHERE id < ? ORDER BY id DESC LIMIT ?",
+                (rs, n) -> map(rs), beforeId <= 0 ? Long.MAX_VALUE : beforeId, Math.clamp(limit, 1, 200));
+    }
+
     private static WorkRow map(ResultSet rs) throws SQLException {
         long taskId = rs.getLong("task_id");
         Long task = rs.wasNull() ? null : taskId;

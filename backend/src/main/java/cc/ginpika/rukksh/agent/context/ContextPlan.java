@@ -57,8 +57,9 @@ public final class ContextPlan {
 
         /** 同一计划内固定校准值，避免并发请求回写用量改变重试时的裁剪边界。 */
         public Window forTarget(ModelTarget target) {
-            String bucket = (target.apiFormat() == cc.ginpika.rukksh.config.ModelApiFormat.ANTHROPIC_MESSAGES
-                    ? "anthropic" : "openai") + ":tools";
+            var format = target.apiFormat() == null
+                    ? cc.ginpika.rukksh.config.ModelApiFormat.OPENAI_CHAT_COMPLETIONS : target.apiFormat();
+            String bucket = format.calibrationPrefix() + ":tools";
             double ratio = CalibratedTokenEstimator.ratio(
                     TokenUsageService.providerOf(target.baseUrl()), target.model(), bucket);
             return new Window(maxTurns, tokenCap, sceneId, scopeRevision, ratio);
@@ -677,7 +678,9 @@ public final class ContextPlan {
             while (fields.hasNext()) {
                 var field = fields.next();
                 String key = field.getKey();
-                if ("_anthropic_content".equals(key) || "signature".equals(key) || key.startsWith("_rukksh_")) {
+                if ("_anthropic_content".equals(key) || "_google_content".equals(key)
+                        || "signature".equals(key) || "thoughtSignature".equals(key)
+                        || "thought_signature".equals(key) || key.startsWith("_rukksh_")) {
                     continue;
                 }
                 estimate += 3 + TokenUsageService.estimateTokens(key) + estimateNode(field.getValue());

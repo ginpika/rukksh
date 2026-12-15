@@ -1,20 +1,35 @@
-# Coding 模块（自研 Java 首版）
+# 编程任务与会话
 
-**当前入口基于既有工作空间：在起始页新建/打开 Docker 或 SSH 工作空间中的目录，进入项目编程界面。** 工作空间项目使用 WORKSPACE Runner，复用现有连接、命令护栏与环境；后端可信快照负责补丁和交付。无需源目录已有 Git。下面的宿主 Git/Docker 配置仍适用于旧本地仓库路线；最新流程、运行环境要求和核查结果见 `docs/ai-coding/AI-Coding工作空间与项目入口-2026-10-14.md`。
+首页单聊与 IDE 都可以在已有 Docker 或 SSH 工作空间中打开项目目录。工作空间项目使用 WORKSPACE Runner，复用现有连接、命令护栏与环境。后端可信快照负责补丁和交付。无需源目录已有 Git。下面的宿主 Git/Docker 配置仍适用于旧本地仓库路线；最新流程、运行环境要求和核查结果见 `docs/ai-coding/AI-Coding工作空间与项目入口-2026-10-14.md`。
 
 该包管理个人助手的自主编程任务。业务代码、API、上下文、仓库、Runner 与持久化都位于 `cc.ginpika.rukksh.coding`；共享模型协议循环位于 `ai.runtime.ModelLoop`。不依赖 Claude/Codex SDK。首版是可构建、可审阅的基础实现，真实模型与 Docker 链路仍需部署环境验收。
 
 工作空间项目沿用现有工作空间接口的登录权限，普通已认证用户可以新建/打开项目，项目所有者来自登录会话。SSH 的 `root` 与 SSO 的 `admin` 是不同身份，不要求用户修改 SSO 角色；旧宿主路径登记 API 仍要求管理员。最新页面与权限回归见 `docs/ai-coding/AI-Coding页面检查与修复-2026-10-14.md`。
 
-**编程已融合到默认 Agent**：工作台沿用 `builtin` 的名称、头像、模型与身份，名册不再单列编码 Agent。编程规程保留在 `ai/skills/coding.md`，作为独立的 `coding_skill` 状态化提示词，仅由 IDE 项目执行上下文加载；普通聊天不加载。可在默认 Agent 的「提示词 & 上下文工程 → Skills · 状态化提示词」中维护版本。任务保存身份与 Skill 快照，恢复仍沿用原配置。v6 数据迁移先备份再归并任务、会话和记忆归属，原编程提示词迁为 Skill 版本；旧名册和配置行保留作归档。
+## 从任意成员开始
 
-**组合 Agent 与持续会话已实现第一阶段**：主 Agent 按需委派 Explore、Planner、Reviewer 三种只读专家。每个子任务有独立模型循环、上下文、检查点和操作记录；共享当前任务副本与累计预算。角色配置在默认 Agent 页的「编程项目与任务」中维护，不额外创建三个永久智能体。已应用的任务可以在同一会话开启下一轮，规划结果可以在原任务批准后切换模式继续实施。实现边界与验收见 `docs/ai-coding/AI-Coding持续会话与组合Agent-2026-10-15.md`。
+- 首页单聊可以直接描述仓库任务。模型按需调用 `coding_task`，由服务端读取当前成员与对话。已绑定项目只能使用该项目的目录，项目缺少绑定时先补齐配置。临时对话不开放此入口。
+- 点击首页「编程会话」选定目录后直接描述目标，可以跟进进度、补充要求、停止或续跑、查看子任务和差异并确认应用。点击「IDE」打开同一任务的文件与终端视图。IDE 新任务可选成员，已有任务可用「在首页继续编程」切回。
+- 任何成员都能在「提示词 → Skills · 状态化提示词」维护编程规程。未单独配置时继承全局绑定，默认文本位于 `ai/skills/coding.md`。保留持久化上下文键 `ide`，由编程任务激活，日常问答不会自动注入整份规程。创建任务时冻结成员、模型和提示词，续跑沿用快照。v6 迁移生成的旧版默认身份前缀在新任务装配时替换，保留原始版本与用户配置。
+- 主任务可委派 Explore、Planner、Reviewer 三种只读专家。专家独立维护上下文、检查点和操作记录，与主任务共享副本和累计预算。每个用户在各成员的「编程任务」中看到同一组专家配置，任务记录按成员筛选。
+
+## 首页与 IDE 如何同步
+
+`POST /api/coding/runs` 接受 `agentId`，旧调用省略时使用 `builtin`，指定无效成员会拒绝。单聊发起可传来源 `chatSessionId`，后端校验成员、会话类型与项目绑定。模型工具不能传入这两个身份字段。任务及归属在同一个事务中写入。继续编程会话使用 `sessionId`，保留成员与来源，每轮有单独的 `runId`。项目委托的交付仍由看板管理。
+
+`GET /api/coding/agents/{agentId}/runs` 返回当前用户该成员最近 100 个任务。`GET /api/coding/agents/{agentId}/chats/{chat}/progress` 仅返回该对话最近 5 个编程会话的最新轮次摘要。普通对话动态上下文仅附带标识、模式、状态与验证结果。详细代码和操作过程留在编程会话，需要时用工具读取。独立创建的任务可从成员编程历史打开，不会绑定到后台恰好打开的对话。
+
+两种视图共用 `CodingStudio` 和 `useCodingFeed`，按事件 ID 合并 SSE 与游标补读。同一窗口内的 `useCodingDraft` 共享草稿和提交幂等键。从首页打开 IDE 后，可在 IDE 中接着起草并提交，直接关窗也可回到该任务。草稿仅保留在内存中，关闭所有相关视图或刷新页面后清除。首页被内部窗口遮挡时暂停订阅，返回后跟进同一个任务。工具可发起 PLAN 和 EDIT，不能授权 EXECUTE 或直接应用。两端均按实际审阅的产物哈希提交确认，产物已更新需重审，源目录冲突会拒绝覆盖。
 
 ## 边界与职责
 
-协作主控可通过 `start_work(assignments=[{id,reviewer},...],note=...)` 一批派发 1–8 项独立 TODO；相同默认 Agent 配置的各项执行使用独立副本。运行及独立复跑受 `RUKKSH_CODING_RUNS` 控制（默认 2），额外工作有界排队。检查前整合最新项目基准并重新验证；同路径并发修改拒绝覆盖。子代理评估、调度协议与完整边界见 `docs/collaboration/collaboration-parallel-coding.md`。
+协作主控可通过 `start_work(assignments=[{id,reviewer},...],note=...)` 一批派发 1–8 项独立 TODO；各项执行沿用指定成员并使用独立副本。运行及独立复跑受 `RUKKSH_CODING_RUNS` 控制（默认 2），额外工作有界排队。检查前整合最新项目基准并重新验证；同路径并发修改拒绝覆盖。子代理评估、调度协议与完整边界见 `docs/collaboration/collaboration-parallel-coding.md`。
 
-工作台输入区的运行设置使用模态弹窗；“权限”菜单选择自动代码审查或手动审阅。新工作台任务默认开启自动审查，`StartRun` / `ResumeRun` 的 `autoReview` 字段保存为任务审计事件，`GET /runs/{id}/permissions` 读取当前策略。旧 API 未传该字段时沿用手动审阅；继续任务未传则保留原策略。EDIT / EXECUTE 产生非空变更后，运行时按具体产物哈希调用只读 Reviewer，并记录 `review.started` / `review.finished`。审查失败会明确展示，产物仍可手动审阅；审查从不自动应用代码。
+首页编程会话和 IDE 都直接接收自然语言目标。用户新建或继续工作空间任务时，客户端统一提交 `INTERACTIVE`。只分析、先给方案等意图由模型遵循；计划约束不等于后端禁写，代码补丁只进入副本。
+
+命令工具 `start_process` 和 `run_validation` 每次都先通过 `command.requested` 展示实际命令。项目固定验证命令优先。任务所有者通过 `POST /api/coding/runs/{id}/command-decision` 提交请求 ID 和允许或拒绝的决定。授权仅用于当前调用，决定通过 `command.resolved` 记录。等待计入本次运行时限，停止、超时或服务重启后旧请求失效。拒绝会返回给模型，收尾不会自动执行验证命令。旧 API 和项目委托沿用各自的授权策略。
+
+输入区的「运行设置」包含「自动代码审查」开关。新工作台任务默认开启自动审查，`StartRun` / `ResumeRun` 的 `autoReview` 字段保存为任务审计事件，`GET /runs/{id}/permissions` 读取当前策略。旧 API 未传该字段时沿用手动审阅；继续任务未传则保留原策略。启用自动审查并产生非空变更后，运行时按具体产物哈希调用只读 Reviewer，并记录 `review.started` / `review.finished`。审查失败会明确展示，产物仍可手动审阅；审查从不自动应用代码。
 
 项目终端由 `runner/CodingTerminals` 管理，`/projects/{project}/terminals` 提供列表与创建，`/{id}` 提供删除，`/{id}/connect` 接收输出游标并签发 30 秒有效的一次性 WebSocket 票据。该 REST 请求沿用 SSO / 桌面令牌与项目归属校验；`/ws/coding/terminals/{ticket}` 在升级前消费票据，再核对工作空间、终端归属及票据绑定的精确浏览器 Origin。长期桌面令牌不进入 WebSocket URL。Vite 与 nginx 已配置同源 WebSocket 代理。
 
@@ -22,14 +37,14 @@
 
 SSH 使用独立 PTY 连接，Docker 使用附带 stdin 的 TTY exec。用户终端进入项目目录的 **bash**，创建前检查 bash 是否可用，缺失时明确报错；保留 shell 状态，与 Agent 的任务副本及执行日志分开。终端背景、文字、光标、选区和 ANSI 色板跟随当前主题，切换主题不重建会话。每个用户最多 8 个终端，输出使用 1 MiB 环形缓存，离开页面 30 分钟后回收；删除终端关闭通道并清理该 shell 的子进程。连接配置失效时停止会话。
 
-验收入口：`npm --prefix frontend run test:coding`、`test:coding:browser`（通过 `RUKKSH_PLAYWRIGHT_DIR` 指定已安装的 Playwright 包目录）；后端 `Coding*Test`。设置 `RUKKSH_TEST_DOCKER=true` 可运行真实 Docker PTY 测试，默认仅使用本地包含 bash 的 `maven:3.9-eclipse-temurin-21` 镜像，支持 `RUKKSH_TEST_DOCKER_IMAGE` 覆盖；测试只操作临时容器并自动删除。
+在前端目录运行 `npm run test:coding`、`npm run test:coding:browser` 和 `npm run test:coding:home:browser`。用 `RUKKSH_PLAYWRIGHT_DIR` 指定 Playwright 包目录。Chrome 测试模拟接口，覆盖双向切换、命令拒绝与单次授权、草稿、补充要求、超时重试和过期差异确认。后端 `Coding*Test` 及 `ProjectCodingTest` 覆盖成员身份、任务隔离与副本交付，成员交付测试使用临时 Git 仓库和模拟模型。设置 `RUKKSH_TEST_DOCKER=true` 可运行真实 Docker PTY 测试，默认仅使用本地包含 bash 的 `maven:3.9-eclipse-temurin-21` 镜像，支持 `RUKKSH_TEST_DOCKER_IMAGE` 覆盖；测试只操作临时容器并自动删除。
 
 | 组件 | 职责 |
 | --- | --- |
 | `CodingFacade` | 用户用例、并发与运行预算、状态机、取消、继续、接受修改 |
 | `api` | 认证、仓库管理员登记、所有者隔离、REST/SSE |
 | `context` | 项目约定、检查点修复、工具协议配对、上下文压缩 |
-| `engine` | 按模式授权工具、串行修改、验证证据 |
+| `engine` | 工具权限、单次命令确认、串行修改、验证证据 |
 | `engine/CodingRoles`、`CodingSubagents` | 用户角色配置、独立只读子循环、回报、停止与恢复 |
 | `repository` | 快照、路径校验、哈希补丁、Diff、原仓库冲突检查 |
 | `runner` | 可信 Git/Docker 命令、受控任务进程与日志 |
@@ -42,11 +57,11 @@ SSH 使用独立 PTY 连接，Docker 使用附带 stdin 的 TTY exec。用户终
 
 1. 在已有 Docker/SSH 工作空间中打开或新建项目目录；旧宿主路径路线由管理员登记 Git 根目录，可设置验证命令。
 2. 提交任务，服务持久化任务与幂等键后异步执行。快照包含允许范围的已跟踪文件与未忽略的新增文件，保留未提交修改。
-3. `PLAN` 只读；`EDIT` 可编辑副本；`EXECUTE` 才能运行命令。工作期间不写原仓库。
+3. 交互会话按需申请命令。旧接口的 `PLAN` 只读，`EDIT` 可编辑副本，`EXECUTE` 支持预授权命令。
 4. 用户补充输入先持久化，在下一轮模型调用前应用；取消同时终止模型 HTTP 请求并清理任务进程。
 5. 超过时间或显式配置的累计 token 额度进入 `PAUSED`，保留检查点。累计额度默认关闭；模型回答本身不代表验证通过。
-6. 正常收尾生成版本哈希与 Diff，状态为 `REVIEWABLE`。只有明确的接受请求才能应用到原仓库；重新核对已审阅产物、源 HEAD 和基准文件内容，冲突拒绝覆盖。
-7. PLAN 结果可在同一任务批准后进入 EDIT/EXECUTE；完成应用后通过 `sessionId` 在同一会话发起下一轮。历史轮次保留且只读，每一轮重新取项目快照，历史文件内容、哈希与验证结果不当作当前证据。
+6. 交互会话没有差异时直接进入 `COMPLETED`。有变更时生成版本哈希与 Diff，状态为 `REVIEWABLE`。只有明确的接受请求才能应用到原仓库；重新核对已审阅产物、源 HEAD 和基准文件内容，冲突拒绝覆盖。
+7. 历史 PLAN 任务可以直接补充要求继续。完成回答或应用后通过 `sessionId` 在同一会话发起下一轮。历史轮次保留且只读，每一轮重新取项目快照，历史文件内容、哈希与验证结果不当作当前证据。
 
 主 Agent 增加 `delegate_agent`、`read_agent`、`resume_agent`、`stop_agent`。默认委派等待结果，也可后台执行；交付前等待并收集后台报告。子 Agent 没有修改、命令或再委派权限，角色提示词修改不会改变服务端权限。共享副本的文件操作串行化，子任务结束时对比版本哈希；版本变动标为 `STALE`。取消主任务会停止其子任务。重启后子任务标为 `INTERRUPTED`，恢复沿用原角色配置快照。
 
@@ -99,8 +114,8 @@ PLAN/EDIT 需要 Java 21、Git 和可写数据目录，不需要 Docker。EXECUT
 
 ## 当前限制
 
-- 根目录 AGENTS.md/CLAUDE.md 可加载；嵌套作用域规则、LSP、MCP、Skills、并行 Coding Worker、PTY/stdin、项目知识注入与自动模型路由尚未实现。
-- 当前组合角色均只读；并行修改 Worker、Verifier、产品帮助 Guide 不在此次实现范围。PLAN/EDIT/EXECUTE 是本系统已有权限模式，没有实现 Claude Code 的 Auto 权限分类器。
+- 根目录 AGENTS.md/CLAUDE.md 可加载。嵌套作用域规则、LSP、MCP、通用外部 Skill 加载、同一副本的并行写入和自动模型路由尚未实现。
+- 当前组合角色均只读；并行修改 Worker、Verifier、产品帮助 Guide 不在此次实现范围。交互命令按次确认，未引入自动权限分类器。
 - 文件排除防止常见凭证进入副本，不能替代密钥扫描；路径/链接检查仍须真实平台故障验收。Windows 硬链接缺少原生链接数核验。
 - 快照体积与扫描有上限，容器对 bind mount 的磁盘写入尚无硬配额；LOCAL 不能保证清理所有脱离进程树的后台进程。
 - 事件、任务和副本暂不自动删除；需要后续保留策略。多实例调度、严格跨用户的通用任务列表隔离不在本包首版范围。
@@ -116,7 +131,7 @@ PLAN/EDIT 需要 Java 21、Git 和可写数据目录，不需要 Docker。EXECUT
 
 ## 默认角色提示词
 
-默认文案独立保存在 `src/main/resources/coding/prompts/`：`main.md` 为主任务运行契约，`explore.md`、`planner.md`、`reviewer.md` 为三个专家的默认提示词。子任务使用独立的只读运行契约，不再注入主协调者文案。项目元数据及实际加载的项目约定由后端追加。
+主任务使用成员身份与编程 Skill。三个专家的默认提示词分别保存在 `src/main/resources/coding/prompts/` 下的 `explore.md`、`planner.md`、`reviewer.md`。子任务使用独立的只读运行契约，不再注入主协调者文案。项目元数据及实际加载的项目约定由后端追加。
 
 本轮按社区收录的 [Explore](https://github.com/asgeirtj/system_prompts_leaks/blob/main/Anthropic/claude-code/agents/Explore.md)、[Plan](https://github.com/asgeirtj/system_prompts_leaks/blob/main/Anthropic/claude-code/agents/Plan.md) 与 [general-purpose](https://github.com/asgeirtj/system_prompts_leaks/blob/main/Anthropic/claude-code/agents/general-purpose.md) 的职责设计改写；Reviewer 按本项目能力独立编写。保留范围调查、基于证据规划、按目标完成及简洁回报；移除其品牌身份、内部 frontmatter、FleetView 完成标记、Bash/正则搜索/绝对路径等不适用约定，以及未实现的工具。我们的搜索是字面文本匹配，工具使用项目相对路径。
 

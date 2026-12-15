@@ -835,14 +835,16 @@ function TripleCard({
             }}
           />
         )}
-        {/* 待添加 props：图右上角闪烁蓝点，hover 展开标签气泡（点击标签忽略对应属性） */}
+        {/* 待添加 props：图右上角闪烁指示点，hover/focus 展开标签气泡（点击标签忽略对应属性） */}
         {pendingProps.length > 0 && (
           <div className="group/dot absolute right-1 top-1 z-10">
-            <span
-              className="block h-2.5 w-2.5 animate-pulse rounded-full bg-blue-500"
-              title={`待添加属性（${pendingProps.length} 项，hover 查看）`}
+            <button
+              type="button"
+              className="block h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--c-entity-1)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sl-focus-line,var(--c-accent))]"
+              title={`待添加属性（${pendingProps.length} 项，悬停或聚焦查看）`}
+              aria-label={`查看待添加属性（${pendingProps.length} 项）`}
             />
-            <div className="absolute right-0 top-2.5 z-20 hidden w-max max-w-72 flex-wrap items-center gap-1 rounded-md border border-line bg-bg p-2 shadow-md group-hover/dot:flex">
+            <div className="absolute right-0 top-3 z-20 hidden w-max max-w-72 flex-wrap items-center gap-1 rounded-md border border-line bg-[var(--sl-panel,var(--c-bg))] p-2 shadow-[var(--sl-shadow-popover,var(--ui-e4))] group-hover/dot:flex group-focus-within/dot:flex">
               {pendingProps.map(({ key, side, p }) => {
                 const off = row.propsOff.has(key)
                 return (
@@ -857,7 +859,14 @@ function TripleCard({
                         ? 'bg-fg/[0.06] text-faint line-through opacity-70'
                         : 'hover:opacity-80 disabled:hover:opacity-100'
                     }`}
-                    style={off ? undefined : { backgroundColor: 'rgba(139,92,246,0.12)', color: '#8b5cf6' }}
+                    style={
+                      off
+                        ? undefined
+                        : {
+                            backgroundColor: 'color-mix(in srgb, var(--c-entity-2) 14%, transparent)',
+                            color: 'var(--c-entity-2)',
+                          }
+                    }
                   >
                     {side === 'subject' ? '实体1' : '实体2'}·{p.k}:{p.v}
                   </button>
@@ -877,7 +886,7 @@ function TripleCard({
           checked={row.checked}
           disabled={committed}
           onChange={(e) => onCheck(row.key, e.target.checked)}
-          className="h-3 w-3 accent-[var(--c-accent)]"
+          className="h-4 w-4 cursor-pointer accent-[var(--c-accent)]"
           aria-label="勾选该三元组"
         />
       </div>

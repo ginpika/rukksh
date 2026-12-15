@@ -169,7 +169,9 @@ public class GroupContextAssembler {
         }
         if (toolSchemas != null && !toolSchemas.isEmpty()) body.set("tools", toolSchemas);
         int reserve = contextProps.outputReserve(target);
-        if (contextWindow > 0 && target.apiFormat() != ModelApiFormat.ANTHROPIC_MESSAGES) {
+        boolean explicitWireLimit = target.apiFormat() == ModelApiFormat.ANTHROPIC_MESSAGES
+                || (target.apiFormat() == ModelApiFormat.GOOGLE_AI && target.maxOutputTokens() != null);
+        if (contextWindow > 0 && !explicitWireLimit) {
             reserve = Math.min(reserve, Math.max(256, contextWindow / 2));
         }
         long estimate = CalibratedTokenEstimator.estimateRequest(TokenUsageService.providerOf(target.baseUrl()),

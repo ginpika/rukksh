@@ -1,8 +1,8 @@
 /** The everyday Rukksh surface. Existing specialist tools live in Dashboard. */
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { ArrowDown, Check, ChevronDown, Copy, History, MessageSquare, PanelLeftOpen, Paperclip, PenLine, Plus, Search, X } from 'lucide-react'
-import { ApiError, branchSession, rewindSession, getChatAttachment, requestJson, createSession, getSettings, listMaPeers, listProjects, listSessions, sessionMessages, sessionPreviews, updateSessionConfig, type MaPeer, type Project, type ReasoningEffort, type SessionItem, type SessionMessage, type SettingsView } from '../../api/client'
+import { ArrowDown, Check, ChevronDown, CircleStop, Copy, History, MessageSquare, PanelLeftOpen, Paperclip, PenLine, Plus, Search, Trash2, X } from 'lucide-react'
+import { ApiError, branchSession, clearSessions, rewindSession, getChatAttachment, requestJson, createSession, getSettings, listMaPeers, listProjects, listSessions, sessionMessages, sessionPreviews, updateSessionConfig, type MaPeer, type Project, type ReasoningEffort, type SessionItem, type SessionMessage, type SettingsView } from '../../api/client'
 import type { GroupView } from '../../api/groups'
 import { CORE_AGENT_ID, isCodingAgent, sortAgentPeers } from '../../api/agentRuntime'
 import { routeFromHash } from '../../shell/routes'
@@ -15,10 +15,14 @@ import { useRememberedState } from '../../components/windowState'
 import { chatAttachmentAccept, chatAttachmentFormats, chatAttachmentInfo, chatAttachmentMaxFiles, chatAttachmentSelectionError } from '../../components/chatAttachments'
 import { registerChatOpener } from '../../components/ChatNotifier'
 import { subscribeSessionEvents } from '../../components/sessionEvents'
-import { AGENT_MESSAGE_SENT, backfillSettledReply, isBackgroundReply, mergeAgentMessageReceipts, mergeLiveChat } from '../../components/settledChat'
+import { AGENT_MESSAGE_SENT, backfillSettledReply, isBackgroundReply, mergeAgentMessageReceipts, mergeLiveChat, positionStopNotices } from '../../components/settledChat'
 import { questionTurn } from '../../components/userQuestion'
 import { attachLive, clearLive, getLive, setActiveChatSession, startChat, steerActiveChat, stopChat, useLiveChat, type ChatMsg, type LiveChat } from '../../components/chatLive'
 import { BRAND } from '../../branding'
+import { CodingSurface as HomeCoding } from '../Coding'
+import ChatCodingProgress from './ChatCodingProgress'
+import ProjectNotice from './ProjectNotice'
+import { useProjectNotices } from './useProjectNotices'
 import SessionPanel from './SessionPanel'
 import AgentSidebar, { type AgentPreview } from './AgentSidebar'
 import ChatAttachmentPreviews, { AttachmentLabel } from './ChatAttachmentPreviews'
@@ -27,6 +31,8 @@ import ComposerEmojiPicker from './ComposerEmojiPicker'
 import ComposerModelPicker from './ComposerModelPicker'
 import HomeSearch from './HomeSearch'
 import HomeCreateDialog from './HomeCreateDialog'
+import ConfirmDialog from './ConfirmDialog'
+import { useChatConfirmation } from './useChatConfirmation'
 import GroupChatPane from './GroupChatPane'
 import GroupConfigModal from './GroupConfigModal'
 import { useGroupChats } from './useGroupChats'
@@ -34,11 +40,22 @@ import { useDictation } from './useDictation'
 import { useWelcomeSlogan } from './useWelcomeSlogan'
 import './agent.css'
 
+type CodingTarget = { agentId: string; chatSessionId?: string; projectId?: string; params: URLSearchParams }
+
+function homeCodingTarget(hash: string): CodingTarget | null {
+  if (routeFromHash(hash) !== '/') return null
+  const params = new URLSearchParams(hash.split('?')[1])
+  const id = params.get('codingRun'), agentId = params.get('agent')
+  if (!id || !agentId || !params.get('project')) return null
+  params.set('run', id)
+  return { agentId, params }
+}
+
 const LAST_SESSION_KEY = 'rukksh.agent.lastSession'
 const LAST_GROUP_KEY = 'rukksh.agent.lastGroup'
 
-function readHomeTargetFromHash(): { groupId: string | null; groupProject: string | null } {
-  const query = window.location.hash.split('?', 2)[1] ?? ''
+function readHomeTarget(hash: string): { groupId: string | null; groupProject: string | null } {
+  const query = routeFromHash(hash) === '/' ? hash.split('?', 2)[1] : undefined
   const params = new URLSearchParams(query)
   return {
     groupId: params.get('group') || null,
@@ -82,16 +99,19 @@ type ViewMsg = ChatMsg & { at?: string | null }
 type ComposerPreference = { modelId: string; effort?: ReasoningEffort }
 function toViewMsg(row: SessionMessage): ViewMsg {
   return { id: row.id, role: row.role === 'user' ? 'user' : 'assistant', content: row.content,
-    attachments: row.attachments,
+    attachments: row.attachments, stopped: row.stopped,
     reasoning: row.reasoning ?? undefined, trace: row.trace ?? undefined, kind: row.kind ?? undefined,
     subagent: row.subagent ?? undefined, at: row.createdAt }
 }
-function dayBucket(iso: string | null): string {
-  if (!iso) return '更早'
+function interactionTime(session: SessionItem) {
+  return session.lastInteractionAt ?? (Date.parse(session.updatedAt ?? '') || 0)
+}
+function newestFirst(a: SessionItem, b: SessionItem) { return interactionTime(b) - interactionTime(a) }
+function dayBucket(time: number): string {
+  if (!time) return '更早'
   const now = new Date()
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1)
-  const time = new Date(iso).getTime()
   return time >= today.getTime() ? '今天' : time >= yesterday.getTime() ? '昨天' : '更早'
 }
 function sessionTitle(session: SessionItem): string { return session.title?.trim() || '新对话' }
@@ -113,12 +133,15 @@ function canExpandBubble(event: ReactMouseEvent<HTMLElement>): boolean {
 
 /** 全屏阅读层在历史栈里那一格的标记：手机返回手势先消费这一格，不会直接退出页面。 */
 const READER_HISTORY_KEY = 'rukkshAgentReader'
-export default function AgentHome({ connErr, occluded = false, userSlot }: {
+export default function AgentHome({ connErr, occluded = false, userSlot, homeLocation, openDashboard }: {
+  homeLocation: { hash: string }
+  openDashboard: (href: string) => void
   connErr?: string | null
   occluded?: boolean
   userSlot?: (settings: SettingsView | null | undefined) => ReactNode
 }) {
   const { slogan, randomize: randomizeSlogan } = useWelcomeSlogan()
+  const [coding, setCoding] = useState<CodingTarget | null>(() => homeCodingTarget(homeLocation.hash))
   const [sessions, setSessions] = useState<SessionItem[]>([])
   const [peers, setPeers] = useState<MaPeer[]>([])
   const [projects, setProjects] = useState<Project[]>([])
@@ -126,7 +149,8 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   const [peersError, setPeersError] = useState(false)
   const [previews, setPreviews] = useState<Record<string, string>>({})
   const [selectedAgentId, setSelectedAgentId] = useRememberedState<string | null>('agent:home-selection', null)
-  const initialHashTarget = useMemo(() => readHomeTargetFromHash(), [])
+  const [initialCoding] = useState(Boolean(coding))
+  const [initialHashTarget] = useState(() => readHomeTarget(homeLocation.hash))
   const [activeMode, setActiveMode] = useState<'agent' | 'group'>(() => {
     if (initialHashTarget.groupId || initialHashTarget.groupProject) return 'group'
     if (!window.localStorage.getItem(LAST_SESSION_KEY) && window.localStorage.getItem(LAST_GROUP_KEY)) return 'group'
@@ -139,7 +163,8 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
     return null
   })
   const [projectGroupTarget, setProjectGroupTarget] = useState<string | null>(() => initialHashTarget.groupProject)
-  const explicitGroupFromUrl = useRef(Boolean(initialHashTarget.groupId || initialHashTarget.groupProject))
+  const [explicitGroup, setExplicitGroup] = useState(Boolean(initialHashTarget.groupId || initialHashTarget.groupProject))
+  const [lastHomeLocation, setLastHomeLocation] = useState(homeLocation)
   const [createPickerOpen, setCreatePickerOpen] = useState(false)
   const [groupModal, setGroupModal] = useState<null | { mode: 'create'; defaultProject: string } | { mode: 'edit'; group: GroupView }>(null)
   const [settings, setSettings] = useState<SettingsView | null>(null)
@@ -170,6 +195,8 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   }, [draftKey, setDrafts])
   const [query, setQuery] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [clearConfirm, setClearConfirm] = useState<{ agentId: string | null; agentName: string; clearableCount: number; runningCount: number } | null>(null)
+  const [clearingHistory, setClearingHistory] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   /** 手机端点开的气泡：全屏阅读层的数据（null=未打开）；桌面布局不启用。 */
   const [reader, setReader] = useState<{ message: ViewMsg; index: number } | null>(null)
@@ -189,7 +216,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   const [sessionsError, setSessionsError] = useState(false)
   const [messageError, setMessageError] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
+  const [confirmAction, actionDialog] = useChatConfirmation(JSON.stringify([
+    occluded, activeMode, selectedGroupId, projectGroupTarget, sessionId, selectedAgentId,
+  ]))
   const groupChats = useGroupChats({
+    confirmAction,
     selectedGroupId,
     projectTarget: projectGroupTarget,
     enabled: activeMode === 'group',
@@ -219,6 +250,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   const copyTimer = useRef<number | undefined>(undefined)
   const historyRef = useRef<HTMLDivElement>(null)
   const historyButtonRef = useRef<HTMLButtonElement>(null)
+  const clearHistoryButtonRef = useRef<HTMLButtonElement>(null)
   const composerPreferences = useRef(new Map<string, ComposerPreference>())
   const preferenceRef = useRef<ComposerPreference>({ modelId: '' })
   preferenceRef.current = { modelId, effort: reasoningEffort }
@@ -266,12 +298,17 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
     selectedAgentRef.current = id
     setSelectedAgentId(id)
   }, [setSelectedAgentId])
-  const reloadPeers = useCallback(() => {
-    setPeersLoading(true)
-    void listMaPeers().then(list => { setPeers(sortAgentPeers(list)); setPeersError(false) })
-      .catch(() => setPeersError(true)).finally(() => setPeersLoading(false))
+  const peersVersion = useRef(0)
+  const reloadPeers = useCallback((quiet = false) => {
+    const version = ++peersVersion.current
+    if (!quiet) setPeersLoading(true)
+    void listMaPeers().then(list => {
+      if (version === peersVersion.current) { setPeers(sortAgentPeers(list)); setPeersError(false) }
+    }).catch(() => {
+      if (!quiet && version === peersVersion.current) setPeersError(true)
+    }).finally(() => { if (version === peersVersion.current) setPeersLoading(false) })
   }, [])
-  useEffect(reloadPeers, [reloadPeers])
+  useEffect(() => reloadPeers(), [reloadPeers])
   useEffect(() => {
     void listProjects().then(setProjects).catch(() => { /* Projects remain optional in chat views. */ })
   }, [])
@@ -283,43 +320,52 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
     wasOccludedRef.current = occluded
     if (!wasOccluded || occluded) return
     let active = true
-    void listMaPeers().then(list => {
-      if (active) { setPeers(sortAgentPeers(list)); setPeersError(false) }
-    }).catch(() => { /* Keep existing peers when offline. */ })
+    reloadPeers(true)
     void listProjects().then(list => {
-      if (active) setProjects(list)
+      if (!active) return
+      setProjects(list)
+      // Draft conversations have no server-side session to detach during project deletion.
+      const ids = new Set(list.map(item => item.id))
+      setNewOptions(previous => {
+        const stale = Object.entries(previous).filter(([, option]) => option.project && !ids.has(option.project))
+        if (!stale.length) return previous
+        const next = { ...previous }
+        for (const [key, option] of stale) next[key] = { ...option, project: '' }
+        return next
+      })
     }).catch(() => { /* Keep existing projects when offline. */ })
     void getSettings().then(value => {
       if (active) { setSettings(value); setSettingsError(false) }
     }).catch(() => { /* Keep existing settings when offline. */ })
     return () => { active = false }
-  }, [occluded])
+  }, [occluded, reloadPeers, setNewOptions])
 
-  useEffect(() => {
-    const syncFromHash = () => {
-      if (routeFromHash(window.location.hash) !== '/') return
-      const { groupId, groupProject } = readHomeTargetFromHash()
-      if (!groupId && !groupProject) return
-      explicitGroupFromUrl.current = true
+  // Apply a new home target before revealing the chat, including repeated visits to the same project.
+  if (homeLocation !== lastHomeLocation) {
+    setLastHomeLocation(homeLocation)
+    const target = homeCodingTarget(homeLocation.hash)
+    setCoding(target && coding?.agentId === target.agentId && coding.params.get('run') === target.params.get('run')
+      ? { ...coding, params: target.params } : target)
+    const { groupId, groupProject } = readHomeTarget(homeLocation.hash)
+    if (groupId || groupProject) {
+      setExplicitGroup(true)
       setActiveMode('group')
       setSelectedGroupId(groupId)
       setProjectGroupTarget(groupProject)
       setHistoryOpen(false)
       setPanelOpen(false)
     }
-    window.addEventListener('hashchange', syncFromHash)
-    return () => window.removeEventListener('hashchange', syncFromHash)
-  }, [])
+  }
 
   useEffect(() => {
-    if (activeMode !== 'group' || projectGroupTarget || explicitGroupFromUrl.current) return
+    if (activeMode !== 'group' || projectGroupTarget || explicitGroup) return
     if (groupChats.metaState !== 'ready' || !selectedGroupId) return
     if (!groupChats.groups.some(g => g.id === selectedGroupId)) {
       window.localStorage.removeItem(LAST_GROUP_KEY)
       setSelectedGroupId(null)
       setActiveMode('agent')
     }
-  }, [activeMode, projectGroupTarget, groupChats.metaState, groupChats.groups, selectedGroupId])
+  }, [activeMode, projectGroupTarget, explicitGroup, groupChats.metaState, groupChats.groups, selectedGroupId])
 
   const reloadSessions = useCallback(() => {
     const version = ++sessionsVersion.current
@@ -356,7 +402,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
 
   /* 阅读层打开期间：锁住背景滚动、Esc 收起、Tab 在层内循环，关闭后把焦点还给被点的那只气泡。 */
   useEffect(() => {
-    if (!reader) return
+    if (!reader || occluded) return
     const trigger = readerTriggerRef.current
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -387,7 +433,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
       document.body.style.overflow = previousOverflow
       if (trigger?.isConnected) trigger.focus({ preventScroll: true })
     }
-  }, [closeReader, reader])
+  }, [closeReader, reader, occluded])
 
   const closeSidebar = useCallback(() => {
     setDrawerOpen(false)
@@ -404,9 +450,10 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
 
   const openSession = useCallback((id: string) => {
     if (creatingRef.current) return
+    setCoding(null)
     closeReader()
     rememberPreferences()
-    explicitGroupFromUrl.current = false
+    setExplicitGroup(false)
     setActiveMode('agent')
     setProjectGroupTarget(null)
     window.localStorage.removeItem(LAST_GROUP_KEY)
@@ -460,11 +507,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   }, [sessions, sessionId, selectIdentity])
 
   useEffect(() => {
-    const { groupId, groupProject } = readHomeTargetFromHash()
-    if (groupId || groupProject) return
+    const { groupId, groupProject } = initialHashTarget
+    if (groupId || groupProject || initialCoding) return
     const last = window.localStorage.getItem(LAST_SESSION_KEY)
     if (last) openSession(last)
-  }, [openSession])
+  }, [openSession, initialHashTarget, initialCoding])
   useEffect(() => {
     registerChatOpener(openSession)
     return () => registerChatOpener(null)
@@ -472,6 +519,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
 
   const newChat = useCallback(() => {
     if (creatingRef.current) return
+    setCoding(null)
     closeReader()
     const active = currentRef.current ? sessionsRef.current.find(session => session.id === currentRef.current) : null
     if (currentRef.current && !active && !messageError) { setToast('正在读取 Agent 信息，请稍后再试'); return }
@@ -497,16 +545,17 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
 
   const selectAgent = useCallback((id: string | null) => {
     if (creatingRef.current) return
+    setCoding(null)
     closeReader()
     const peer = peers.find(item => item.id === id)
-    if (peer && isCodingAgent(peer)) { window.location.hash = '#/coding'; return }
-    explicitGroupFromUrl.current = false
+    if (peer && isCodingAgent(peer)) { openDashboard('#/coding'); return }
+    setExplicitGroup(false)
     setActiveMode('agent')
     setProjectGroupTarget(null)
     window.localStorage.removeItem(LAST_GROUP_KEY)
     clearHomeHashQuery()
     const recent = [...sessionsRef.current].filter(session => agentOf(session) === id)
-      .sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0))[0]
+      .sort(newestFirst)[0]
     if (recent) { openSession(recent.id); return }
     rememberPreferences()
     setPanelOpen(false)
@@ -517,13 +566,14 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
     setHistoryOpen(false); setQuery(''); followBottom.current = true; setAwayFromBottom(false)
     window.localStorage.removeItem(LAST_SESSION_KEY)
     closeNarrowSidebar()
-  }, [closeReader, closeNarrowSidebar, peers, openSession, selectIdentity, rememberPreferences, restorePreferences, randomizeSlogan])
+  }, [closeReader, closeNarrowSidebar, peers, openDashboard, openSession, selectIdentity, rememberPreferences, restorePreferences, randomizeSlogan])
 
   const selectGroup = useCallback((id: string) => {
     if (creatingRef.current) return
+    setCoding(null)
     closeReader()
     rememberPreferences()
-    explicitGroupFromUrl.current = false
+    setExplicitGroup(false)
     setPanelOpen(false)
     setHistoryOpen(false)
     setActiveMode('group')
@@ -542,6 +592,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
       window.localStorage.removeItem(LAST_GROUP_KEY)
     }
     if (activeMode === 'group' && (groupChats.activeGroupId === group.id || selectedGroupId === group.id)) {
+      // A project deep link must stay scoped even after deleting its last group.
+      if (projectGroupTarget) {
+        setSelectedGroupId(null)
+        return true
+      }
       const next = groupChats.groups.find(g => g.id !== group.id)
       if (next) {
         selectGroup(next.id)
@@ -552,10 +607,10 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
       }
     }
     return true
-  }, [groupChats, activeMode, selectedGroupId, selectGroup])
+  }, [groupChats, activeMode, selectedGroupId, selectGroup, projectGroupTarget])
 
   useEffect(() => {
-    if (!historyOpen) return
+    if (!historyOpen || clearConfirm) return
     const onPointer = (event: PointerEvent) => {
       if (!historyRef.current?.contains(event.target as Node) && !historyButtonRef.current?.contains(event.target as Node)) setHistoryOpen(false)
     }
@@ -565,28 +620,47 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
     document.addEventListener('pointerdown', onPointer)
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey) }
-  }, [historyOpen])
+  }, [historyOpen, clearConfirm])
 
-  // Keep background delivery visible without replacing a newer turn with a stale history request.
-  useEffect(() => subscribeSessionEvents(event => {
-    if (event.kind === 'todo') return
-    const receipt = event.kind === AGENT_MESSAGE_SENT
-    if (!receipt) reloadSessions()
-    const id = currentRef.current
-    if (!id || event.sessionId !== id || (!receipt && (event.kind !== 'delivered' || getLive(id)?.running))) return
+  const { groups: sidebarGroups, loadMeta: reloadGroups, isGroupStreaming } = groupChats
+  const deferredDelivery = useRef<string | null>(null)
+  const refreshHistory = useCallback((id: string, receipt: boolean) => {
     const version = historyVersion.current
     void sessionMessages(id).then(rows => {
       if (currentRef.current !== id || historyVersion.current !== version) return
       if (receipt) setMsgs(previous => mergeAgentMessageReceipts(previous, rows))
-      else if (!getLive(id)?.running) setMsgs(rows.map(toViewMsg))
+      else if (!getLive(id)?.running) {
+        setMsgs(rows.map(toViewMsg))
+        setSessions(list => list.map(item => item.id === id ? { ...item, unread: false } : item))
+      }
     }).catch(() => { /* A later delivery or reopening can retry the request. */ })
-  }), [reloadSessions])
+  }, [])
+  useEffect(() => {
+    if (occluded || activeMode !== 'agent') return
+    const id = deferredDelivery.current
+    deferredDelivery.current = null
+    if (id && currentRef.current === id && !getLive(id)?.running) refreshHistory(id, false)
+  }, [occluded, activeMode, refreshHistory])
+  // Keep background delivery visible without replacing a newer turn with a stale history request.
+  useEffect(() => subscribeSessionEvents(event => {
+    if (event.kind === 'todo') return
+    if ((event.kind === 'delivered' || event.kind === 'project_work') && sidebarGroups.some(group => group.id === event.sessionId)) {
+      if (!isGroupStreaming(event.sessionId)) void reloadGroups()
+      return
+    }
+    const receipt = event.kind === AGENT_MESSAGE_SENT
+    if (!receipt) reloadSessions()
+    const id = currentRef.current
+    if (!id || event.sessionId !== id || (!receipt && (event.kind !== 'delivered' || getLive(id)?.running))) return
+    if (!receipt && (occluded || activeMode !== 'agent')) { deferredDelivery.current = id; return }
+    refreshHistory(id, receipt)
+  }), [reloadSessions, sidebarGroups, reloadGroups, isGroupStreaming, activeMode, occluded, refreshHistory])
 
   useEffect(() => {
     if (!live || live.running || settledRef.current === live || loading) return
     settledRef.current = live
     const id = live.sessionId
-    setMsgs(previous => mergeLiveChat(previous, live).filter(m => m.role === 'user' || m.content || m.trace?.length))
+    setMsgs(previous => mergeLiveChat(previous, live).filter(m => m.role === 'user' || m.content.trim()))
     clearLive(id)
     void sessionMessages(id).then(rows => {
       if (currentRef.current !== id || settledRef.current !== live || getLive(id)?.running) return
@@ -602,9 +676,9 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   }, [toast])
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
   useEffect(() => {
-    setActiveChatSession(activeMode === 'agent' ? sessionId : null)
+    setActiveChatSession(!coding && activeMode === 'agent' && !occluded ? sessionId : null)
     return () => setActiveChatSession(null)
-  }, [activeMode, sessionId])
+  }, [activeMode, sessionId, occluded, coding])
 
   // On phones the history is an actual drawer, including keyboard focus and Escape handling.
   useEffect(() => {
@@ -695,13 +769,13 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
         files: withAttachments ? pendingFiles : undefined,
         onAccepted: () => {
           accepted = true
+          reloadSessions()
           if (!withAttachments) return
           setAttachmentDrafts(current => writeAttachmentDraft(current, destination,
             (current[destination] ?? NO_FILES).filter(file => !pendingFiles.includes(file))))
           setDrafts(current => (current[destination] ?? '') === raw ? writeComposerDraft(current, destination, '') : current)
         },
       })
-      reloadSessions()
     } catch (error) {
       if (active?.running) {
         setToast(error instanceof ApiError && error.status === 409
@@ -732,8 +806,10 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
     input.setSelectionRange(position, position)
   }
 
-  const view = useMemo(() => live ? mergeLiveChat(msgs, live) : msgs, [live, msgs])
+  const history = useMemo(() => positionStopNotices(msgs), [msgs])
+  const view = useMemo(() => live ? mergeLiveChat(history, live) : history, [history, live])
   const empty = !loading && !messageError && view.length === 0
+  const notices = useProjectNotices(sessionId, view.findLast(m => m.kind === 'project_work')?.id)
   const latestTurn = view.findLastIndex(m => !isBackgroundReply(m))
   const scrollToBottom = () => {
     const element = scrollRef.current
@@ -742,25 +818,43 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   }
   useEffect(() => {
     if (followBottom.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-  }, [view, loading])
+  }, [view, loading, notices.receivedAt])
   useEffect(() => {
     const element = taRef.current
     if (element) { element.style.height = '0px'; element.style.height = `${Math.min(element.scrollHeight, 180)}px` }
   }, [text, empty])
 
+  const agentSessions = useMemo(
+    () => sessions.filter(s => agentOf(s) === selectedAgentId),
+    [sessions, selectedAgentId],
+  )
+  const runningAgentSessionsCount = useMemo(
+    () => agentSessions.filter(s => s.generating || (s.id === sessionId ? live?.running : getLive(s.id)?.running) === true).length,
+    [agentSessions, sessionId, live],
+  )
+  const clearableSessionsCount = agentSessions.length - runningAgentSessionsCount
+  const clearHistoryTitle = !agentSessions.length
+    ? '暂无历史对话可清空'
+    : !clearableSessionsCount
+      ? '当前历史对话正在回复中，请先停止后再清空'
+      : '清空历史对话'
   const groups = useMemo(() => {
     const search = query.trim().toLowerCase()
-    const list = [...sessions].filter(s => agentOf(s) === selectedAgentId && (!search || sessionTitle(s).toLowerCase().includes(search)))
-      .sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0))
-    return ['今天', '昨天', '更早'].map(label => ({ label, items: list.filter(s => dayBucket(s.updatedAt) === label) })).filter(group => group.items.length)
-  }, [query, sessions, selectedAgentId])
+    const list = [...agentSessions].filter(s => !search || sessionTitle(s).toLowerCase().includes(search))
+      .sort(newestFirst)
+    return ['今天', '昨天', '更早'].map(label => ({ label, items: list.filter(s => dayBucket(interactionTime(s)) === label) })).filter(group => group.items.length)
+  }, [query, agentSessions])
   const messageAction = async (action: 'rewind' | 'branch' | 'sources', message: ChatMsg, index: number) => {
     if (!sessionId || !message.id || creatingRef.current || busy || loading) return
     const reply = message.id
     if (action === 'sources' && evidence?.message === reply) { setEvidence(null); return }
     if (action === 'rewind') {
       if (text || files.length) { setToast('请先保存或清空当前草稿，避免覆盖'); return }
-      if (!window.confirm(`移除这条及后续共 ${view.length - index} 条消息？本条提问及附件会放回输入框，已执行的外部操作不会撤销。`)) return
+      if (!await confirmAction({
+        title: '回退对话', description: `移除这条及后续共 ${view.length - index} 条消息？本条提问及附件会放回输入框。`,
+        note: '已执行的外部操作不会撤销。', confirmLabel: '确认回退',
+      })) return
+      if (creatingRef.current || currentRef.current !== sessionId || getLive(sessionId)?.running) return
     }
     creatingRef.current = true
     setCreating(true)
@@ -795,10 +889,129 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   }
 
   const title = sessions.find(s => s.id === sessionId)
+  const currentProject = sessionId ? title?.projectId : initialProject
+  const projectName = currentProject && (projects.find(p => p.id === currentProject)?.name || '已选项目')
   const mainAgent = peers.find(peer => peer.id === CORE_AGENT_ID) ?? null
   const currentAgent = selectedAgentId ? peers.find(peer => peer.id === selectedAgentId) : mainAgent
   const peersById = useMemo(() => new Map(peers.map(peer => [peer.id, peer])), [peers])
   const agentName = currentAgent?.name || (selectedAgentId ? 'Agent' : BRAND.name)
+  const openClearHistoryConfirm = useCallback(() => {
+    if (creatingRef.current || clearingHistory || clearableSessionsCount === 0) return
+    setClearConfirm({
+      agentId: selectedAgentId,
+      agentName,
+      clearableCount: clearableSessionsCount,
+      runningCount: runningAgentSessionsCount,
+    })
+  }, [clearingHistory, clearableSessionsCount, runningAgentSessionsCount, selectedAgentId, agentName])
+
+  const closeClearHistoryConfirm = useCallback(() => {
+    if (clearingHistory) return
+    setClearConfirm(null)
+    requestAnimationFrame(() => clearHistoryButtonRef.current?.focus({ preventScroll: true }))
+  }, [clearingHistory])
+
+  const confirmClearHistory = useCallback(async () => {
+    if (!clearConfirm || creatingRef.current || clearingHistory) return
+    const target = clearConfirm
+    creatingRef.current = true
+    setCreating(true)
+    setClearingHistory(true)
+    try {
+      const result = await clearSessions(target.agentId ?? CORE_AGENT_ID)
+      const deletedSet = new Set(result.deletedIds ?? [])
+      for (const id of deletedSet) {
+        clearLive(id)
+        composerPreferences.current.delete(id)
+      }
+      if (deletedSet.size > 0) {
+        setDrafts(prev => {
+          let changed = false
+          const next = { ...prev }
+          for (const id of deletedSet) {
+            const key = sessionDraftKey(id)
+            if (key in next) { delete next[key]; changed = true }
+          }
+          return changed ? next : prev
+        })
+        setAttachmentDrafts(prev => {
+          let changed = false
+          const next = { ...prev }
+          for (const id of deletedSet) {
+            const key = sessionDraftKey(id)
+            if (key in next) { delete next[key]; changed = true }
+          }
+          return changed ? next : prev
+        })
+        const storedLast = window.localStorage.getItem(LAST_SESSION_KEY)
+        if (storedLast && deletedSet.has(storedLast)) {
+          window.localStorage.removeItem(LAST_SESSION_KEY)
+        }
+        sessionsRef.current = sessionsRef.current.filter(s => !deletedSet.has(s.id))
+        setSessions(sessionsRef.current)
+        setPreviews(prev => {
+          let changed = false
+          const next = { ...prev }
+          for (const id of deletedSet) {
+            if (id in next) { delete next[id]; changed = true }
+          }
+          return changed ? next : prev
+        })
+      }
+      const activeDeleted = Boolean(currentRef.current && deletedSet.has(currentRef.current))
+      if (activeDeleted) {
+        closeReader()
+        setPanelOpen(false)
+        setEvidence(null)
+        currentRef.current = null
+        historyVersion.current++
+        const nextKey = newDraftKey(selectedAgentRef.current)
+        restorePreferences(nextKey)
+        randomizeSlogan()
+        if (!drafts[nextKey] && !attachmentDrafts[nextKey]?.length) {
+          setNewOptions(prev => ({ ...prev, [nextKey]: { temporary: false, project: '' } }))
+        }
+        setSessionId(null)
+        setMsgs([])
+        setLoading(false)
+        setMessageError(false)
+        followBottom.current = true
+        setAwayFromBottom(false)
+        window.localStorage.removeItem(LAST_SESSION_KEY)
+      }
+      setClearConfirm(null)
+      setQuery('')
+      if (result.skippedRunning === 0) {
+        setHistoryOpen(false)
+        requestAnimationFrame(() => {
+          if (activeDeleted) taRef.current?.focus()
+          else historyButtonRef.current?.focus()
+        })
+      } else {
+        requestAnimationFrame(() => {
+          historyRef.current?.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus({ preventScroll: true })
+        })
+      }
+      if (result.deletedSessions > 0 && result.skippedRunning > 0) {
+        setToast(`已清空 ${result.deletedSessions} 条历史对话，保留 ${result.skippedRunning} 条正在回复的对话`)
+      } else if (result.deletedSessions > 0) {
+        setToast(`已清空与 ${target.agentName} 的 ${result.deletedSessions} 条历史对话`)
+      } else if (result.skippedRunning > 0) {
+        setToast('当前历史对话正在回复中，请先停止后再清空')
+      } else {
+        setToast('没有可清空的历史对话')
+      }
+      reloadSessions()
+    } catch {
+      setClearConfirm(null)
+      setToast('清空历史对话失败，请稍后重试')
+      reloadSessions()
+    } finally {
+      setClearingHistory(false)
+      creatingRef.current = false
+      setCreating(false)
+    }
+  }, [clearConfirm, clearingHistory, setDrafts, closeReader, restorePreferences, randomizeSlogan, drafts, attachmentDrafts, setNewOptions, reloadSessions])
   const composerDisabled = loading || messageError
   const composerPlaceholder = dictation.listening ? '正在听你说…' : uploadingAttachments ? '正在接收附件…'
     : busy ? '继续提问或调整当前任务…' : `和 ${agentName} 一起工作`
@@ -806,20 +1019,20 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
   const avatarBadge = <span className="sl-chat__agent-avatar" aria-hidden="true">
     {agentAvatar ? <img src={agentAvatar} alt="" /> : agentName.trim()[0]?.toUpperCase()}
   </span>
+  const recentSessions = useMemo(() => sessions.toSorted(newestFirst), [sessions])
   const agentPreviews = useMemo(() => {
     const result: Record<string, AgentPreview> = {}
-    const sorted = [...sessions].sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0))
-    for (const session of sorted) {
-      const key = agentOf(session) ?? 'main'
+    for (const session of recentSessions) {
+      const key = agentOf(session) ?? CORE_AGENT_ID
       const current = result[key]
       const snapshot = getLive(session.id)
       const local = session.id === sessionId ? view.findLast(message => message.kind !== AGENT_MESSAGE_SENT)?.content : snapshot?.content
       const running = session.generating || snapshot?.running === true
-      if (!current) result[key] = { text: previewSnippet(local) || previewSnippet(previews[session.id]) || previewSnippet(session.title), unread: Boolean(session.unread), running }
+      if (!current) result[key] = { lastInteractionAt: interactionTime(session), text: previewSnippet(local) || previewSnippet(previews[session.id]) || previewSnippet(session.title), unread: Boolean(session.unread), running }
       else { current.unread ||= Boolean(session.unread); current.running ||= running }
     }
     return result
-  }, [sessions, previews, sessionId, view])
+  }, [recentSessions, previews, sessionId, view])
   const copy = async (content: string, index: number) => {
     try {
       await navigator.clipboard.writeText(content)
@@ -850,6 +1063,15 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
     () => (settings?.models ?? []).map(model => ({ id: model.id, name: model.name })),
     [settings],
   )
+  const temporaryActive = Boolean(sessionId ? title?.memoryOff : temporary)
+  const enterCoding = (project?: string, run?: string) => {
+    const params = new URLSearchParams()
+    if (project) params.set('project', project)
+    if (run) params.set('run', run)
+    setHistoryOpen(false)
+    setCoding({ agentId: selectedAgentId || CORE_AGENT_ID, chatSessionId: sessionId || undefined,
+      projectId: currentProject || undefined, params })
+  }
 
   return (
     <div className={`rukksh-surface sl-chat${sidebarOpen ? ' is-sidebar-open' : ''}${activeMode === 'agent' && empty ? ' is-welcome' : ''}`}>
@@ -860,8 +1082,8 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
           agents={peers.filter(peer => peer.id !== CORE_AGENT_ID)}
           groups={groupChats.groups}
           projects={projects}
-          activeMode={activeMode}
-          selectedAgentId={selectedAgentId}
+          activeMode={coding ? 'agent' : activeMode}
+          selectedAgentId={coding ? (coding.agentId === CORE_AGENT_ID ? null : coding.agentId) : selectedAgentId}
           selectedGroupId={groupChats.activeGroupId ?? selectedGroupId}
           previews={agentPreviews}
           loading={peersLoading}
@@ -880,15 +1102,21 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
           onDeleteGroup={group => { void handleDeleteGroup(group) }}
           onOpenSearch={() => { setHistoryOpen(false); setSearchOpen(true) }}
           onOpenCreate={() => { setHistoryOpen(false); setCreatePickerOpen(true) }}
-          onReload={reloadPeers}
+          onReload={() => reloadPeers()}
           onReloadGroups={() => { void groupChats.loadMeta() }}
           onClose={closeSidebar}
         />
       </aside>
 
       <main ref={mainRef} className="sl-chat__main" aria-label={activeMode === 'group' ? '群聊' : '对话'} tabIndex={-1} inert={reader !== null || (narrow && sidebarOpen)}>
-        {activeMode === 'group' ? (
+        {coding ? (
+            <HomeCoding key={coding.agentId + ':' + (coding.chatSessionId || '')}
+              home={{ ...coding, paused: occluded, close: () => setCoding(null) }} params={coding.params}
+              navigate={href => setCoding(current => current === coding
+                ? { ...current, params: new URLSearchParams(href.split('?')[1]) } : current)} />
+        ) : activeMode === 'group' ? (
           <GroupChatPane
+            occluded={occluded}
             controller={groupChats}
             activeGroupId={groupChats.activeGroupId ?? selectedGroupId}
             projectTarget={projectGroupTarget}
@@ -904,30 +1132,33 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
           />
         ) : (<>
         <header className="sl-chat__header" data-tauri-drag-region>
-          {narrow && <button ref={menuRef} type="button" className={`sl-chat__icon sl-chat__menubtn${sidebarOpen ? ' is-hidden' : ''}`} title="展开 Agent 列表" aria-label="展开 Agent 列表" aria-expanded={sidebarOpen} aria-controls="rukksh-history" onClick={() => { setHistoryOpen(false); setDrawerOpen(true) }}><PanelLeftOpen size={19} /></button>}
+          {narrow && <button ref={menuRef} type="button" className={`sl-chat__icon sl-chat__menubtn${sidebarOpen ? ' is-hidden' : ''}`} title="展开会话列表" aria-label="展开会话列表" aria-expanded={sidebarOpen} aria-controls="rukksh-history" onClick={() => { setHistoryOpen(false); setDrawerOpen(true) }}><PanelLeftOpen size={19} /></button>}
           <button type="button" className="sl-chat__heading sl-chat__agent-heading" title="对话管理" aria-label="对话管理"
             aria-haspopup="dialog" disabled={creating || loading || (!!sessionId && !title)}
             onClick={() => { setHistoryOpen(false); setPanelOpen(true) }}>
             {avatarBadge}
-            <span className="sl-chat__agent-title"><strong>{agentName}</strong><small>{busy ? '处理中…' : title ? sessionTitle(title) : initialProject ? '新对话 · 已选项目' : '新对话'}</small></span>
+            <span className="sl-chat__agent-title"><strong>{agentName}</strong><small>{busy ? '处理中…' : <>{projectName && `${projectName} · `}{title ? sessionTitle(title) : '新对话'}</>}</small></span>
             {busy && <span className="sl-chat__running" aria-hidden="true" />}
             <ChevronDown size={14} />
           </button>
           <div className="sl-chat__headtools">
-            {!sessionId ? <label className="sl-memory-switch"><input type="checkbox" checked={temporary} disabled={creating}
+            {!sessionId ? <label className={`sl-memory-switch${temporary ? ' is-active' : ''}`}><input type="checkbox" checked={temporary} disabled={creating}
               onChange={e => {
                 const checked = e.target.checked
                 setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: checked, project: '' } }))
-              }} /> 临时</label> : title?.memoryOff && <span className="sl-memory-switch">临时</span>}
+              }} /><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></label> : title?.memoryOff && <span className="sl-memory-switch is-active is-readonly"><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></span>}
+            {!temporaryActive && <button type="button" className="sl-chat__icon" title="编程会话" aria-label="编程会话"
+              disabled={loading || creating || (!!sessionId && !title)} onClick={() => enterCoding()}><AppIcon name="code" size={18} /></button>}
             <RukkshAppearanceButton />
             <button ref={historyButtonRef} type="button" className="sl-chat__icon" title="历史对话" aria-label="历史对话" aria-expanded={historyOpen} aria-controls="rukksh-agent-history" onClick={() => { setHistoryOpen(!historyOpen); setQuery('') }}><History size={18} /></button>
             <button type="button" className="sl-chat__icon" title="新对话" aria-label="新对话" disabled={creating} onClick={newChat}><PenLine size={18} /></button>
           </div>
         </header>
-        {panelOpen && <SessionPanel key={draftKey} session={title} projectId={sessionId ? title?.projectId ?? '' : initialProject}
-          temporary={sessionId ? !!title?.memoryOff : temporary} running={busy || !!title?.generating}
+        {panelOpen && <SessionPanel occluded={occluded} key={draftKey} confirmAction={confirmAction} session={title} projectId={sessionId ? title?.projectId ?? '' : initialProject}
+          temporary={temporaryActive} running={busy || !!title?.generating}
           onClose={() => setPanelOpen(false)}
-          onProject={next => {
+          onProject={(next, created) => {
+            if (created) setProjects(prev => [...prev.filter(p => p.id !== created.id), created])
             if (!sessionId) setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: false, project: next } }))
             else if (currentRef.current === sessionId) {
               sessionsRef.current = sessionsRef.current.map(s => s.id === sessionId ? { ...s, projectId: next || null } : s)
@@ -948,17 +1179,45 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
             reloadSessions()
           }} />}
         {historyOpen && <div ref={historyRef} className="sl-chat__historypanel" id="rukksh-agent-history" role="dialog" aria-label={`${agentName} 的历史对话`}>
-          <div className="sl-chat__historypanel-head"><span>与 {agentName} 的对话</span><button type="button" className="sl-chat__icon" aria-label="关闭历史对话" onClick={() => { setHistoryOpen(false); historyButtonRef.current?.focus() }}><X size={16} /></button></div>
+          <div className="sl-chat__historypanel-head">
+            <span>与 {agentName} 的对话</span>
+            <div className="sl-chat__historypanel-actions">
+              <button
+                ref={clearHistoryButtonRef}
+                type="button"
+                className="sl-chat__icon sl-chat__icon--danger"
+                title={clearHistoryTitle}
+                aria-label="清空历史对话"
+                disabled={creating || clearingHistory || clearableSessionsCount === 0}
+                onClick={openClearHistoryConfirm}
+              >
+                <Trash2 size={15} />
+              </button>
+              <button
+                type="button"
+                className="sl-chat__icon"
+                title="关闭历史对话"
+                aria-label="关闭历史对话"
+                onClick={() => { setHistoryOpen(false); historyButtonRef.current?.focus() }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
           <label className="sl-chat__historypanel-search"><Search size={15} /><input autoFocus aria-label="搜索历史对话" placeholder="搜索对话…" value={query} onChange={event => setQuery(event.target.value)} /></label>
           <button type="button" className="sl-chat__historypanel-new" onClick={newChat} disabled={creating}><Plus size={16} />新对话</button>
           <div className="sl-chat__historypanel-list scrollbar-slim">
             {sessionsError ? <div className="sl-chat__nohistory">暂时无法加载历史<button type="button" onClick={reloadSessions}>重新加载</button></div>
               : !groups.length && <p className="sl-chat__nohistory">{query ? '没有找到相关对话' : '还没有历史对话，开始聊聊吧。'}</p>}
-            {groups.map(group => <div className="sl-chat__group" key={group.label}><p>{group.label}</p>{group.items.map(session => <button type="button" key={session.id} disabled={creating} aria-current={session.id === sessionId ? 'page' : undefined} className={`sl-chat__session${session.id === sessionId ? ' is-active' : ''}`} onClick={() => openSession(session.id)}><MessageSquare size={15} /><span>{sessionTitle(session)}</span>{(session.generating || session.unread) && <i aria-label={session.generating ? '正在回复' : '未读消息'} />}</button>)}</div>)}
+            {groups.map(group => <div className="sl-chat__group" key={group.label}><p>{group.label}</p>{group.items.map(session => <button type="button" key={session.id} disabled={creating} aria-current={session.id === sessionId ? 'page' : undefined} className={`sl-chat__session${session.id === sessionId ? ' is-active' : ''}`} onClick={() => openSession(session.id)}><MessageSquare size={15} /><span>{sessionTitle(session)}</span>{(session.generating || session.unread) && <i className={session.generating ? 'is-running' : undefined} aria-label={session.generating ? '正在回复' : '未读消息'} />}</button>)}</div>)}
           </div>
         </div>}
-        {(sessionId ? title?.memoryOff : temporary) && <div className="sl-chat__banner" role="status">不使用个人记忆与经验，停用跨任务委派。聊天历史、附件与工具执行记录仍会保存。</div>}
-        {connErr && <div className="sl-chat__banner" role="status">暂时连接不上服务，请检查后端是否已启动。</div>}
+        {(temporaryActive || connErr) && (
+          <div className={`sl-chat__banners${temporaryActive ? ' is-temporary' : ''}`}>
+            {temporaryActive && <div className="sl-chat__banner" role="status">不使用个人记忆与经验，停用跨任务委派。聊天历史、附件与工具执行记录仍会保存。</div>}
+            {connErr && <div className="sl-chat__banner" role="status">暂时连接不上服务，请检查后端是否已启动。</div>}
+          </div>
+        )}
         <div className="sl-chat__body scrollbar-slim">
           {empty ? <div className="sl-chat__welcome">
             <h1>{slogan.replaceAll('{agent}', agentName)}</h1>
@@ -972,10 +1231,13 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
               : messageError ? <div className="sl-chat__loading" role="status">暂时无法打开这段对话。<button type="button" onClick={() => sessionId && openSession(sessionId)}>重新加载</button></div>
               : <div className="sl-chat__thread" role="log" aria-label="对话消息">
                 {view.map((message, index) => {
+                  if (message.kind === 'project_work' && message.id && sessionId) {
+                    return <ProjectNotice key={message.id} messageId={message.id} session={sessionId} notices={notices} />
+                  }
                   if (message.kind === AGENT_MESSAGE_SENT) {
                     return sessionId ? <AgentMessageReceipt key={message.id} sessionId={sessionId} content={message.content} peers={peersById} /> : null
                   }
-                  const turn = questionTurn(message)
+                  const turn = message.stopped ? null : questionTurn(message)
                   /* 手机端：点气泡直接进全屏阅读。流式中的回复先不开放，避免点开时内容还在长；
                      气泡里的链接 / 按钮 / 输入控件和文本选择由 canExpandBubble 让行。 */
                   const expandable = narrow && Boolean(message.content) && !message.streaming
@@ -987,25 +1249,32 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
                   return <article key={message.id ?? `live-${index}`} className={`sl-chat__turn sl-chat__turn--${message.role}`} aria-label={message.role === 'user' ? '你的消息' : `${agentName} 的回复`}>
                     {message.role === 'user' ? <div className={`sl-chat__bubble${expandable ? ' is-expandable' : ''}`} onClick={expand} title={expandable ? '点按全屏查看' : undefined} tabIndex={expandable ? -1 : undefined}>
                       <ChatAttachmentPreviews attachments={message.attachments} sessionId={sessionId} messageId={message.id} />{message.content}
-                    </div> : <>
+                    </div> :
                       <div className={`sl-chat__answer${expandable ? ' is-expandable' : ''}`} onClick={expand} title={expandable ? '点按全屏查看' : undefined} tabIndex={expandable ? -1 : undefined}>
                         {turn ? <>{turn.before && <ChatMarkdown content={turn.before} />}<UserQuestionCard key={JSON.stringify(turn.question)} question={turn.question} active={!busy && !creating && !loading && !live?.error && index === latestTurn} onAnswer={sendText} />{turn.after && <ChatMarkdown content={turn.after} />}</>
                           : message.streaming ? message.content ? <div className="sl-chat__stream">{message.content}</div> : <span className="sl-chat__thinking" aria-hidden="true"><i /><i /><i /></span>
                           : <ChatMarkdown content={message.content} />}
-                      </div>
-                      {message.content && !message.streaming && <div className="sl-chat__message-actions"><button type="button" className="sl-chat__icon" aria-label={copied === index ? '已复制回复' : '复制回复'} title={copied === index ? '已复制' : '复制回复'} onClick={() => void copy(message.content, index)}>{copied === index ? <Check size={14} /> : <Copy size={14} />}</button></div>}
-                    </>}
-                    {message.id && !message.streaming && !busy && !isBackgroundReply(message) && (
+                      </div>}
+                    {message.stopped && <span className="sl-chat__stopped" role="status">
+                      <CircleStop size={15} aria-hidden="true" />你已停止生成
+                    </span>}
+                    {((message.role === 'assistant' && message.content && !message.streaming) || (message.id && !message.streaming && !busy && !isBackgroundReply(message))) && (
                       <div className="sl-chat__message-actions sl-history-actions">
-                        {message.role === 'user'
-                          ? <button type="button" disabled={creating} onClick={() => void messageAction('rewind', message, index)}>回退重发</button>
-                          : <><button type="button" disabled={creating} onClick={() => void messageAction('branch', message, index)}>从这里分支</button>
-                            {!title?.memoryOff && <button type="button" disabled={creating} onClick={() => void messageAction('sources', message, index)}>回答依据</button>}</>}
-                      </div>)}
+                        {message.role === 'assistant' && message.content && !message.streaming && (
+                          <button type="button" className="sl-chat__icon" aria-label={copied === index ? '已复制回复' : '复制回复'} title={copied === index ? '已复制' : '复制回复'} onClick={() => void copy(message.content, index)}>{copied === index ? <Check size={14} /> : <Copy size={14} />}</button>
+                        )}
+                        {message.id && !message.streaming && !busy && !isBackgroundReply(message) && (
+                          message.role === 'user'
+                            ? <button type="button" disabled={creating} onClick={() => void messageAction('rewind', message, index)}>回退重发</button>
+                            : <><button type="button" disabled={creating} onClick={() => void messageAction('branch', message, index)}>从这里分支</button>
+                              {!title?.memoryOff && <button type="button" disabled={creating} onClick={() => void messageAction('sources', message, index)}>回答依据</button>}</>
+                        )}
+                      </div>
+                    )}
                     {evidence?.session === sessionId && evidence?.message === message.id && evidence &&
                       <aside className="sl-evidence"><strong>请求中提供的记忆与经验</strong>
                         <p>经验来源按实际提交记录列出。请求摘录仅在留存时显示，无法确认模型是否采纳。</p>
-                        {evidence.sections.map((section, i) => <pre key={i}>{section}</pre>)}
+                        {evidence.sections.map((section, i) => <pre key={i} className="scrollbar-slim">{section}</pre>)}
                         {!evidence.sections.length && <p>未找到已留存的标记段落。</p>}
                         <a href={'#/multi-agent/' + encodeURIComponent(selectedAgentId || CORE_AGENT_ID)}>前往成员详情审阅经验</a>
                       </aside>}
@@ -1013,8 +1282,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
                 })}
               </div>}
           </div>}
-          {awayFromBottom && !empty && <button type="button" className="sl-chat__jump" aria-label="回到最新消息" onClick={scrollToBottom}><ArrowDown size={16} /><span>最新消息</span></button>}
           <div className="sl-chat__composearea">
+            {awayFromBottom && !empty && <button type="button" className="sl-chat__jump" aria-label="回到最新消息" onClick={scrollToBottom}><ArrowDown size={15} /><span>最新消息</span></button>}
+            {toast && <div className={`sl-chat__toast${toast.includes('失败') || toast.includes('错误') ? ' is-error' : ''}`} role="status"><span>{toast}</span><button type="button" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14} /></button></div>}
+            {!occluded && title && !temporaryActive && <ChatCodingProgress key={title.id} chat={title.id}
+              member={selectedAgentId || CORE_AGENT_ID} busy={busy} onOpen={enterCoding} />}
             <ComposerActivity key={sessionId} agentName={agentName} avatar={avatarBadge} live={live} />
             <form className={`sl-chat__composer${busy ? ' is-busy' : ''}`} onSubmit={event => { event.preventDefault(); void sendText(text, files) }}>
               {files.length > 0 && <ul className="sl-chat__attachments" aria-label="待发送附件">
@@ -1025,7 +1297,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
                       (current[draftKey] ?? NO_FILES).filter((_, i) => i !== index)))}><X size={14} /></button>
                 </li>)}
               </ul>}
-              <textarea ref={taRef} rows={1} value={text} onChange={event => setText(event.target.value)}
+              <textarea ref={taRef} className="scrollbar-slim" rows={1} value={text} onChange={event => setText(event.target.value)}
                 onKeyDown={event => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && !narrow) {
                     event.preventDefault(); void sendText(text, files)
@@ -1074,19 +1346,51 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
           </div>
         </div>
         </>)}
-        {toast && <div className="sl-chat__toast" role="status">{toast}<button type="button" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14} /></button></div>}
       </main>
 
-      {searchOpen && <HomeSearch onClose={() => setSearchOpen(false)} />}
-      {createPickerOpen && (
+      {actionDialog}
+      {!occluded && clearConfirm && (
+        <ConfirmDialog
+          id="rukksh-clear-history-confirm"
+          title="清空历史对话"
+          description={
+            <>
+              确定要清空与「<strong>{clearConfirm.agentName}</strong>」的全部 {clearConfirm.clearableCount} 条历史对话吗？
+              所有消息、附件与未发送草稿都将永久删除，无法恢复。
+            </>
+          }
+          note={
+            clearConfirm.runningCount > 0
+              ? `另有 ${clearConfirm.runningCount} 条正在回复中的对话会被保留，不受本次清空影响。`
+              : '已执行的外部操作与已保存的个人记忆不会被撤销。'
+          }
+          cancelLabel="取消"
+          confirmLabel="确认清空"
+          busyLabel="正在清空…"
+          busy={clearingHistory}
+          onCancel={closeClearHistoryConfirm}
+          onConfirm={() => { void confirmClearHistory() }}
+        />
+      )}
+      {!occluded && searchOpen && <HomeSearch onClose={() => setSearchOpen(false)} />}
+      {!occluded && createPickerOpen && (
         <HomeCreateDialog
           disableGroup={peers.length === 0}
+          onCreated={peer => {
+            if (peersLoading || peersError) reloadPeers()
+            else peersVersion.current++
+            setPeers(prev => sortAgentPeers([...prev.filter(p => p.id !== peer.id), peer]))
+            setCreatePickerOpen(false)
+            selectAgent(peer.id)
+            requestAnimationFrame(() => taRef.current?.focus())
+          }}
           onCreateGroup={() => setGroupModal({ mode: 'create', defaultProject: '' })}
           onClose={() => setCreatePickerOpen(false)}
         />
       )}
       {groupModal && (
         <GroupConfigModal
+          occluded={occluded}
           key={groupModal.mode === 'create' ? `new:${groupModal.defaultProject}` : groupModal.group.id}
           title={groupModal.mode === 'create' ? '新建群聊' : '编辑群聊配置'}
           initial={groupModal.mode === 'create' ? null : groupModal.group}
@@ -1114,7 +1418,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot }: {
 
       {/* 手机端气泡的全屏阅读层：铺满视口、独立滚动，关闭后焦点回到被点开的那只气泡。
           挂到 body 上，避免被会话页的 overflow 与层叠上下文裁掉。 */}
-      {reader && createPortal(
+      {!occluded && reader && createPortal(
         <section
           ref={readerRef}
           className="rukksh-surface sl-chat__reader"

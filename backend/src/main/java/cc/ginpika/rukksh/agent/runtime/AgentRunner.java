@@ -120,7 +120,8 @@ public class AgentRunner {
      * 不能等这次执行整个跑完才拿到；后台跑起来与回执无关，两边只在那一行上相遇。
      */
     public long openExec(Request req) {
-        ArrayNode context = req.messages().deepCopy();
+        // The project board owns private inputs and deliverables. Agent-wide diagnostics keep metadata only.
+        ArrayNode context = ExecStore.KIND_WORK.equals(req.kind()) ? om.createArrayNode() : req.messages().deepCopy();
         context.forEach(message -> {
             if (message instanceof ObjectNode node) {
                 node.remove(MemoryLiveContext.SNAPSHOT);
@@ -190,6 +191,7 @@ public class AgentRunner {
         AgentRuntime.RunState state = new AgentRuntime.RunState();
 
         /* 逐轮把这一轮产出就地落库，并在运行中写入结构化 JSON checkpoint（供 WorkingSetRestorer 崩溃恢复解析） */
+        boolean projectWork = ExecStore.KIND_WORK.equals(req.kind());
         int[] lastRound = {0};
         AgentRuntime.Listener listener = new AgentRuntime.Listener() {
             @Override
@@ -199,6 +201,7 @@ public class AgentRunner {
 
             @Override
             public void progress() {
+                if (projectWork) return;
                 execs.updateProgress(execId, state.reasoning(),
                         ChatTraceCodec.writeTrace(om, state.trace()),
                         ChatTraceCodec.writeRounds(om, state.toolRounds()));
@@ -229,12 +232,20 @@ public class AgentRunner {
                     },
                     listener, state, null, effectivePreparation, control, maxRounds));
         } catch (java.util.concurrent.CancellationException cancelled) {
+            if (projectWork) {
+                execs.finishExec(execId, TaskStore.ST_CANCELLED, null, null, null, "项目分析停止");
+                throw cancelled;
+            }
             execs.finishExec(execId, TaskStore.ST_CANCELLED, state.reasoning(),
                     ChatTraceCodec.writeTrace(om, state.trace()),
                     ChatTraceCodec.writeRounds(om, state.toolRounds()),
                     cancelled.getMessage() == null ? "执行已取消" : cancelled.getMessage());
             throw cancelled;
         } catch (RuntimeException error) {
+            if (projectWork) {
+                execs.failExec(execId, "项目分析失败");
+                throw error;
+            }
             execs.finishExec(execId, TaskStore.ST_FAILED, state.reasoning(),
                     ChatTraceCodec.writeTrace(om, state.trace()),
                     ChatTraceCodec.writeRounds(om, state.toolRounds()),
@@ -242,6 +253,12 @@ public class AgentRunner {
             throw error;
         }
 
+        if (projectWork) {
+            boolean ok = result.end() == AgentRuntime.End.ANSWERED;
+            String status = ok ? "done" : "failed";
+            execs.finishExec(execId, status, null, null, null, ok ? null : "未产出结论");
+            return new Outcome(execId, status, ok ? result.content() : null, null);
+        }
         if (result.end() != AgentRuntime.End.ANSWERED) {
             execs.finishExec(execId, "failed", state.reasoning(),
                     ChatTraceCodec.writeTrace(om, state.trace()),

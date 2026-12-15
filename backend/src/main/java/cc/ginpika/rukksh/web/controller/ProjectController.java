@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.web.controller;
 
+import cc.ginpika.rukksh.agent.work.ProjectDeletionService;
 import cc.ginpika.rukksh.ai.core.UserScope;
 import cc.ginpika.rukksh.coding.CodingService;
 import cc.ginpika.rukksh.coding.dto.CodingDtos;
@@ -34,9 +35,12 @@ public class ProjectController {
 
     private final ProjectStore projects;
     private final cc.ginpika.rukksh.agent.chat.ProjectWorkflowService workflows;
+    private final ProjectDeletionService deletion;
     private ProjectWorkspaceService workspaceService;
 
-    public ProjectController(ProjectStore projects, cc.ginpika.rukksh.agent.chat.ProjectWorkflowService workflows) {
+    public ProjectController(ProjectStore projects, cc.ginpika.rukksh.agent.chat.ProjectWorkflowService workflows,
+                             ProjectDeletionService deletion) {
+        this.deletion = deletion;
         this.projects = projects;
         this.workflows = workflows;
     }
@@ -47,8 +51,9 @@ public class ProjectController {
     }
 
     @GetMapping
-    public List<ProjectRow> list() {
-        return projects.list();
+    public List<ProjectRow> list(HttpServletRequest http) {
+        String owner = user(http).getId();
+        return projects.list().stream().filter(p -> p.userId() == null || owner.equals(p.userId())).toList();
     }
 
     @GetMapping("/workspaces")
@@ -71,12 +76,12 @@ public class ProjectController {
     }
 
     @PostMapping
-    public ProjectRow create(@RequestBody ProjectRequest req) {
+    public ProjectRow create(@RequestBody ProjectRequest req, HttpServletRequest http) {
         String name = req == null || req.name() == null ? "" : req.name().trim();
         if (name.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目名不能为空");
         }
-        return workflows.createProject(name, req.kind(), req.narrative(), req.note());
+        return workflows.createVisibleProject(user(http).getId(), name, req.kind(), req.narrative(), req.note());
     }
 
     @PutMapping("/{id}")
@@ -109,8 +114,8 @@ public class ProjectController {
     }
 
     @DeleteMapping("/{id}")
-    public CountResult delete(@PathVariable String id) {
-        return new CountResult(projects.delete(id));
+    public CountResult delete(@PathVariable String id, HttpServletRequest http) {
+        return new CountResult(deletion.delete(id, user(http).getId()));
     }
 
     private void requireWorkspaceService() {

@@ -9,7 +9,11 @@ public final class ChatDtos {
 
     /** POST /api/chat body：sessionId 缺省=最近会话或新建；modelId/promptId 缺省=设置页默认项 */
     public record ChatRequest(String sessionId, String input, String modelId, String promptId,
-                              String reasoningEffort) {
+                              String reasoningEffort, com.fasterxml.jackson.databind.JsonNode clientContext) {
+        public ChatRequest(String sessionId, String input, String modelId, String promptId, String reasoningEffort) {
+            this(sessionId, input, modelId, promptId, reasoningEffort, null);
+        }
+
         public ChatRequest(String sessionId, String input, String modelId, String promptId) {
             this(sessionId, input, modelId, promptId, null);
         }
@@ -49,13 +53,6 @@ public final class ChatDtos {
     public record ToolActivity(String callId, String name, String target, boolean running) {
     }
 
-    /**
-     * 个人待办清单的一项（plan-of-record，由 {@code write_todos} 覆盖式写入）：
-     * 会话页 TODO 卡片读取当前进度用（{@code GET /api/sessions/{id}/todos}）。
-     */
-    public record TodoItem(int seq, String content, String status, String note) {
-    }
-
     /** 在途生成快照（断点续传用）：running=true 表示此刻还在生成；
      *  userText/userMessageId=本次提问原文与落库行 id（供前端续看时贴回列表、定位回退区间）；
      *  content/reasoning/trace=已产出的正文 / 思维链 / 结构化分段；error=失败原因（null=没失败）。
@@ -63,13 +60,13 @@ public final class ChatDtos {
     public record LiveRun(String sessionId, boolean running, String userText, Long userMessageId,
                           String content, String reasoning, List<TraceSegment> trace, String error,
                           List<SteerMessage> steers, List<InterimReply> interims, int round,
-                          List<ToolActivity> activeTools) {
+                          List<ToolActivity> activeTools, boolean stopped) {
     }
 
     /** 补全结果（sessionId=本条消息实际落入的会话；messageId=本次提问落库的行 id，供回退定位；
      *  rawResponse 为流式聚合重组的 /chat/completions 等价 JSON，供调试/思维链扩展） */
     public record ChatReply(String sessionId, Long messageId, String message, String rawResponse,
-                            Boolean success, String error) {
+                            Boolean success, String error, boolean stopped) {
     }
 
     /** POST /api/sessions/{id}/rewind body：messageId=回退到该条提问之前（优先）；
@@ -92,7 +89,8 @@ public final class ChatDtos {
      *  generating=该会话此刻有在途生成（前端据此发现「刚答完」并弹通知，见 ChatLiveStore） */
     public record SessionItem(String id, String title, String modelId, String promptId, String agentId,
                               String projectId, Boolean showCot, Boolean contextTrace, Integer maxRounds,
-                              Boolean showRounds, Boolean unread, boolean generating, String updatedAt, boolean memoryOff) {
+                              Boolean showRounds, Boolean unread, boolean generating, String updatedAt, boolean memoryOff,
+                              long lastInteractionAt) {
     }
 
     /** 会话配置（「…」菜单在该会话的选择）：modelId/promptId=null 回退设置页默认项；
@@ -129,7 +127,7 @@ public final class ChatDtos {
      *  （子代理气泡的完整结论也在此，前端点开弹窗看它），subagent 为气泡元信息（普通对话为 null） */
     public record MessageRow(Long id, String role, String content, String reasoning,
                              List<TraceSegment> trace, String kind, SubagentBrief subagent,
-                             String createdAt, List<AttachmentInfo> attachments) {
+                             String createdAt, List<AttachmentInfo> attachments, boolean stopped) {
     }
 
     /** POST /api/sessions 返回（v6：带上项目绑定，前端据此显示项目标签） */
@@ -142,6 +140,11 @@ public final class ChatDtos {
 
     /** DELETE /api/sessions/{id} 返回：removed=一并删除的消息行数 */
     public record SessionDeleted(String sessionId, int removed) {
+    }
+
+    /** DELETE /api/sessions 返回：按 Agent 批量清空历史对话的结果 */
+    public record SessionsCleared(int deletedSessions, int removedMessages,
+                                  int skippedRunning, List<String> deletedIds) {
     }
 
     /** 一次 LLM 调用的完整留痕：round=该 Turn 内的第几轮（0 基）；request=当时真正发出的请求体 JSON

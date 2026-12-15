@@ -5,7 +5,9 @@ import ts from 'typescript'
 
 const desktop = 'data:text/javascript;base64,' + Buffer.from('export const apiFetch = (...args) => globalThis.__statsFetch(...args)').toString('base64')
 const source = readFileSync(new URL('../src/api/client.ts', import.meta.url), 'utf8')
-const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText.replace("'./desktop'", "'" + desktop + "'")
+const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
+  .replace("'./desktop'", "'" + desktop + "'")
+  .replace("'./clientEnvironment'", "'data:text/javascript,export const clientContext = async () => undefined'")
 const { getStats, saveStatsPrice, deleteStatsPrice } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
 let timerId = 0
 const timers = new Map()

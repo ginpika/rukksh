@@ -28,6 +28,7 @@ public class SchemaIndexes {
 
     /** 依赖 memory-v5 新列的索引（schema.sql 里刻意不建，见该文件注释） */
     private static final List<String> INDEXES = List.of(
+            "CREATE INDEX IF NOT EXISTS idx_usage_coding_run ON token_usage(coding_run_id) WHERE coding_run_id IS NOT NULL",
             "CREATE INDEX IF NOT EXISTS idx_memory_item_owner "
                     + "ON graph_claim(owner, project_id, agent_id, domain, status)",
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_item_fp "

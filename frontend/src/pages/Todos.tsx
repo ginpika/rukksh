@@ -7,12 +7,13 @@ import {
   type DayNote, type FocusInput, type PersonalFocus, type TodoAction, type TodoInput, type TodoItem,
 } from '../api/todo'
 import { AppIcon, type AppIconName } from '../components/AppIcon'
+import { DatePicker, MonthPicker } from '../components/DatePicker'
 import FloatWindow from '../components/FloatWindow'
 import { LoadState } from '../components/LoadState'
 import { PortalAppearanceContext } from '../components/portalAppearance'
 import { Select } from '../components/Select'
 import { Button } from '../components/ui'
-import { replacePageHash } from '../shell/pageHistory'
+import { useDashboardRoute } from './dashboard/dashboardContext'
 import { codingHref } from './coding/navigation'
 import DailyEffort from './todo/DailyEffort'
 import DayNoteForm from './todo/DayNoteForm'
@@ -25,7 +26,7 @@ import { currentMonth, isOpen, shiftMonth, todoError } from './todo/format'
 import type { PersonalProjectInput } from './todo/projectModel'
 import { useTodoResource } from './todo/useTodoResource'
 import { useTodos } from './todo/useTodos'
-import { useWorkSearchParams, workProjectsHref, workTasksHref } from './todo/workRoutes'
+import { workProjectsHref, workTasksHref } from './todo/workRoutes'
 import { shiftDay } from './todo/workTime'
 import './todo/todo.css'
 
@@ -44,7 +45,7 @@ const STATE_NOTICES: Record<TodoAction, string> = {
 }
 
 export default function Todos() {
-  const params = useWorkSearchParams()
+  const { params, navigate } = useDashboardRoute()
   const project = params.get('project') ?? ''
   const detailId = params.get('todo') || null
   const [view, setView] = useState<View>(() => project ? 'all' : 'today')
@@ -59,7 +60,6 @@ export default function Todos() {
   const [focusEditor, setFocusEditor] = useState<{ todoId: string; focus?: PersonalFocus } | null>(null)
   const [pastNote, setPastNote] = useState<DayNote | null>(null)
   const mutation = useRef(false)
-  const openedDetail = useRef('')
   const data = useTodos(project, month, { review: view === 'review', day: view === 'time' ? selectedDay : null })
   const { overview, review, loading, reload } = data
   const fetchDetail = useCallback((signal: AbortSignal) => getTodoDetail(detailId ?? '', signal), [detailId])
@@ -124,23 +124,13 @@ export default function Todos() {
   }
 
   const quiet = (work: Promise<unknown>) => { void work.catch(() => {}) }
-  const setProject = (id: string) => { window.location.hash = workTasksHref(id) }
+  const setProject = (id: string) => navigate(workTasksHref(id))
   const openDetail = (id: string) => {
     setAdding(false)
-    const href = workTasksHref(project, id)
-    if (window.location.hash === href) return
-    if (detailId) {
-      if (openedDetail.current === window.location.hash) openedDetail.current = href
-      replacePageHash(href)
-    } else {
-      openedDetail.current = href
-      window.location.hash = href
-    }
+    navigate(workTasksHref(project, id))
   }
   const closeDetail = () => {
-    if (busy) return
-    if (openedDetail.current === window.location.hash) window.history.back()
-    else replacePageHash(workTasksHref(project))
+    if (!busy) navigate(workTasksHref(project))
   }
   const openCreate = () => {
     if (detailId) closeDetail()
@@ -151,12 +141,11 @@ export default function Todos() {
   }
   const save = async (input: TodoInput) => {
     if (adding) {
-      const submittedFrom = window.location.hash
       const created = await mutate(() => createTodo(input), '待办已创建。')
       setAdding(false)
       setView(created.plannedOn === today ? 'today' : 'all')
       const createdScope = created.projectId ?? 'unassigned'
-      if (project && project !== createdScope && window.location.hash === submittedFrom) setProject(createdScope)
+      if (project && project !== createdScope) setProject(createdScope)
     } else if (detailId) {
       await mutate(() => saveTodo(detailId, input), '待办已保存。')
     }
@@ -239,19 +228,19 @@ export default function Todos() {
               <Select label="筛选项目" value={project} onChange={setProject} disabled={disabled} size="compact" searchable
                 className="todo-project-select" options={projectOptions} />
               {selectedProject && <a className="todo-project-link" href={workProjectsHref(project)} title="查看项目" aria-label="查看项目"><AppIcon name="arrow-right" /></a>}
-              {workspace && <a className="todo-project-link" href={codingHref({ projectId: workspace.repositoryId, globalProjectId: project })} title="在 AI IDE 中打开项目" aria-label="在 AI IDE 中打开项目"><AppIcon name="code" /></a>}
+              {workspace && <a className="todo-project-link" href={codingHref({ projectId: workspace.repositoryId, globalProjectId: project })} title="在 IDE 中打开文件夹" aria-label="在 IDE 中打开文件夹"><AppIcon name="code" /></a>}
             </div>
             {view === 'today' && overview && <time className="todo-date" dateTime={today}>
               {new Date(overview.dayStart).toLocaleDateString('zh-CN', { timeZone: overview.zone, month: 'long', day: 'numeric', weekday: 'long' })}
             </time>}
             {view === 'review' && <div className="todo-period-picker">
               <Button size="sm" className="todo-icon-button" disabled={busy} aria-label="上个月" onClick={() => setMonth(shiftMonth(month, -1))}><AppIcon name="chevron-left" /></Button>
-              <input aria-label="回顾月份" type="month" value={month} max={currentMonth()} disabled={busy} onChange={event => { if (event.target.value) setMonth(event.target.value) }} />
+              <MonthPicker label="回顾月份" size="sm" align="end" className="todo-period-input" value={month} max={currentMonth()} currentMonth={currentMonth()} disabled={busy} onChange={v => { if (v) setMonth(v) }} />
               <Button size="sm" className="todo-icon-button" disabled={busy || month >= currentMonth()} aria-label="下个月" onClick={() => setMonth(shiftMonth(month, 1))}><AppIcon name="chevron-right" /></Button>
             </div>}
             {view === 'time' && <div className="todo-period-picker">
               <Button size="sm" className="todo-icon-button" disabled={busy || !shownDay || shownDay <= '1970-01-01'} aria-label="前一天" onClick={() => selectDay(shiftDay(shownDay, -1))}><AppIcon name="chevron-left" /></Button>
-              <input aria-label="时间分配日期" type="date" value={shownDay} min="1970-01-01" max={today || undefined} disabled={disabled} onChange={event => selectDay(event.target.value)} />
+              <DatePicker label="时间分配日期" size="sm" align="end" className="todo-period-input todo-period-input--date" value={shownDay} min="1970-01-01" max={today || undefined} today={today || undefined} clearable={false} disabled={disabled} onChange={v => { if (v) selectDay(v) }} />
               <Button size="sm" className="todo-icon-button" disabled={busy || !shownDay || shownDay >= today} aria-label="后一天" onClick={() => selectDay(shiftDay(shownDay, 1))}><AppIcon name="chevron-right" /></Button>
               <Button size="sm" variant="quiet" disabled={busy || !selectedDay} onClick={() => setSelectedDay('')}>今天</Button>
             </div>}

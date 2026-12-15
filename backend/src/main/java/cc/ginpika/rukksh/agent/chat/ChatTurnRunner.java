@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.shared.error.DomainException;
 
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
@@ -180,7 +181,7 @@ public class ChatTurnRunner implements ChatExecution {
                                          String reasoningEffort, ChatStream sink,
                                          List<ChatAttachments.Content> attachments) {
         return runChat(this, hubId, input, modelId, promptId, reasoningEffort, sink,
-                sink == null ? null : sink.actorId(), attachments);
+                sink == null ? null : sink.actorId(), attachments, ClientEnvironmentTool.Snapshot.EMPTY);
     }
 
     public ChatDtos.ChatReply chatStream(ChatExecution exec, String hubId, String input,
@@ -248,12 +249,21 @@ public class ChatTurnRunner implements ChatExecution {
     private ChatDtos.ChatReply runChat(ChatExecution exec, String hubId, String input,
                                        String modelId, String promptId, String reasoningEffort, ChatStream sink,
                                        String actorId) {
-        return runChat(exec, hubId, input, modelId, promptId, reasoningEffort, sink, actorId, List.of());
+        return runChat(exec, hubId, input, modelId, promptId, reasoningEffort, sink, actorId, List.of(), ClientEnvironmentTool.Snapshot.EMPTY);
+    }
+
+    public ChatDtos.ChatReply chatFromClient(ChatDtos.ChatRequest req, String input, String actorId,
+                                             ChatStream sink, List<ChatAttachments.Content> attachments,
+                                             ClientEnvironmentTool.Snapshot environment) {
+        String sessionId = req.sessionId() == null || req.sessionId().isBlank() ? null : req.sessionId();
+        return runChat(this, sessionId, input, req.modelId(), req.promptId(), req.reasoningEffort(),
+                sink, actorId, attachments, environment);
     }
 
     private ChatDtos.ChatReply runChat(ChatExecution exec, String hubId, String input,
                                        String modelId, String promptId, String reasoningEffort, ChatStream sink,
-                                       String actorId, List<ChatAttachments.Content> attachments) {
+                                       String actorId, List<ChatAttachments.Content> attachments,
+                                       ClientEnvironmentTool.Snapshot environment) {
         HubRow row = exec.resolveOrCreate(hubId);
         if (exec == this && ("group".equals(row.mode()) || "multi-agent".equals(row.mode()))) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "请使用群聊专用的发送入口");
@@ -291,7 +301,7 @@ public class ChatTurnRunner implements ChatExecution {
                 taskId = chatTasks.begin(row.id(), taskAgentId, abbreviate(input), input);
             }
             return runChatInner(exec, row, target, resolvedModel.contextWindow(), input, modelId, requestedModel, promptId, effort,
-                    sink, stopHandle, steerable, actorId, attachments, taskAgentId, taskId);
+                    sink, stopHandle, steerable, actorId, attachments, taskAgentId, taskId, environment);
         } catch (RuntimeException error) {
             // 覆盖输入、装配、模型、工具和回复结算。条件更新不会覆盖已提交的取消或成功。
             if (taskId > 0) {
@@ -329,7 +339,7 @@ public class ChatTurnRunner implements ChatExecution {
                                             String input, String modelId, String requestedModel, String promptId,
                                             String reasoningEffort, ChatStream sink, StopHandle stopHandle,
                                             boolean steerable, String actorId, List<ChatAttachments.Content> attachments,
-                                            String taskAgentId, long taskId) {
+                                            String taskAgentId, long taskId, ClientEnvironmentTool.Snapshot environment) {
         AtomicBoolean stopFlag = stopHandle == null ? null : stopHandle.flag();
         OpenAiChatClient.CallControl callControl = stopHandle == null ? null : stopHandle.control();
         /* 记住本次使用的模型/提示词（会话级「…」菜单配置），下次进入该会话自动回显 */
@@ -545,6 +555,9 @@ public class ChatTurnRunner implements ChatExecution {
 
                     private String execute(JsonNode call, String name) {
                         String taskRef = taskId > 0 ? Long.toString(taskId) : null;
+                        if (ClientEnvironmentTool.NAME.equals(name)) {
+                            return toolExecs.record(row.id(), taskRef, subagentBatch[0], call, environment::json);
+                        }
                         if (cc.ginpika.rukksh.ai.core.tool.LoadToolsTool.NAME.equals(name)) {
                             return toolExecs.record(row.id(), taskRef, subagentBatch[0], call,
                                     () -> loadDeferredTools(row, body, call));
@@ -636,7 +649,7 @@ public class ChatTurnRunner implements ChatExecution {
             }
             settleReply(exec, row, partial, state, turnKey, contextRun, memScope, turnId, taskId, true);
             return new ChatDtos.ChatReply(row.id(), userMsgId, partial, state.lastRawResponse(),
-                    true, null);
+                    true, null, true);
         } finally {
             if (previousStop == null) currentStop.remove();
             else currentStop.set(previousStop);
@@ -674,7 +687,7 @@ public class ChatTurnRunner implements ChatExecution {
         }
 
         return new ChatDtos.ChatReply(row.id(), userMsgId, result.content(), result.rawResponse(),
-                true, null);
+                true, null, false);
     }
 
     /** Only display selected identifiers, never command lines or whole URLs. */

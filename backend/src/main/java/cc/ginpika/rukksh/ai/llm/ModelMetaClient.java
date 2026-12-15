@@ -1,10 +1,12 @@
 package cc.ginpika.rukksh.ai.llm;
 
+import cc.ginpika.rukksh.config.ModelApiFormat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -13,11 +15,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * 模型元信息客户端：GET {base}/models，尽力解析模型的上下文窗口。
+ * 模型元信息客户端：尽力解析模型的上下文窗口。
  *
- * <p>OpenAI 官方 /models 不返回上下文长度；部分供应商会附带，字段名各异
- * （OpenRouter: context_length、vLLM: max_model_len、部分网关: context_window /
- * max_context_length）。本类逐个尝试，取不到返回 null，由调用方兜底默认值。
+ * <ul>
+ *   <li>OpenAI Chat Completions：GET {base}/models，尝试 context_window / context_length /
+ *       max_context_length / max_model_len / top_provider.context_length；</li>
+ *   <li>Google AI API：GET {root}/models/{model}（回退 GET {root}/models），读取 inputTokenLimit。</li>
+ * </ul>
+ * 取不到返回 null，由调用方兜底默认值。
  */
 @Component
 public class ModelMetaClient {
@@ -30,6 +35,7 @@ public class ModelMetaClient {
 
     private final ObjectMapper objectMapper;
     private final OkHttpClient client;
+    private final OkHttpClient noRedirectClient;
 
     public ModelMetaClient(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
@@ -37,13 +43,28 @@ public class ModelMetaClient {
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(5, TimeUnit.SECONDS)
                 .build();
+        this.noRedirectClient = this.client.newBuilder().followRedirects(false).build();
     }
 
-    /** 尽力获取模型的上下文窗口（token 数）；接口不返回或调用失败时返回 null */
+    /** 尽力获取模型的上下文窗口（OpenAI 兼容接口）；接口不返回或调用失败时返回 null */
     public Integer fetchContextWindow(String baseUrl, String apiKey, String model) {
+        return fetchContextWindow(baseUrl, apiKey, model, ModelApiFormat.OPENAI_CHAT_COMPLETIONS);
+    }
+
+    /** 按协议尽力获取模型的上下文窗口（token 数）；接口不返回或调用失败时返回 null */
+    public Integer fetchContextWindow(String baseUrl, String apiKey, String model, ModelApiFormat apiFormat) {
         if (isBlank(baseUrl) || isBlank(apiKey) || isBlank(model)) {
             return null;
         }
+        ModelApiFormat format = apiFormat == null ? ModelApiFormat.OPENAI_CHAT_COMPLETIONS : apiFormat;
+        return switch (format) {
+            case OPENAI_CHAT_COMPLETIONS -> fetchOpenAiContextWindow(baseUrl, apiKey, model);
+            case GOOGLE_AI -> fetchGoogleContextWindow(baseUrl, apiKey, model);
+            case ANTHROPIC_MESSAGES -> null;
+        };
+    }
+
+    private Integer fetchOpenAiContextWindow(String baseUrl, String apiKey, String model) {
         try {
             Request request = new Request.Builder()
                     .url(join(baseUrl, "models"))
@@ -58,10 +79,67 @@ public class ModelMetaClient {
                 JsonNode root = objectMapper.readTree(response.body().string());
                 return extract(root.path("data"), model);
             }
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
             log.debug("模型元信息获取失败 {}: {}", model, e.getMessage());
             return null;
         }
+    }
+
+    private Integer fetchGoogleContextWindow(String baseUrl, String apiKey, String model) {
+        try {
+            String normalized = GoogleGenerateContentRequest.normalizeModelId(model);
+            Integer direct = queryGoogleModelLimit(
+                    GoogleGenerateContentRequest.modelInfoUrl(baseUrl, normalized), apiKey, normalized, false);
+            if (direct != null) {
+                return direct;
+            }
+            return queryGoogleModelLimit(
+                    GoogleGenerateContentRequest.modelsListUrl(baseUrl), apiKey, normalized, true);
+        } catch (IllegalArgumentException e) {
+            log.debug("Google AI 模型元信息地址无效 {}: {}", model, e.getMessage());
+            return null;
+        }
+    }
+
+    private Integer queryGoogleModelLimit(HttpUrl url, String apiKey, String normalizedModel, boolean listEndpoint) {
+        Request request = new Request.Builder()
+                .url(url)
+                .header("x-goog-api-key", apiKey.strip())
+                .get()
+                .build();
+        try (Response response = noRedirectClient.newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) {
+                log.debug("Google AI 模型元信息获取失败 HTTP {}: {}", response.code(), normalizedModel);
+                return null;
+            }
+            JsonNode root = objectMapper.readTree(response.body().string());
+            if (!listEndpoint) {
+                return readGoogleInputLimit(root);
+            }
+            JsonNode models = root.path("models");
+            if (!models.isArray()) {
+                return null;
+            }
+            String fullName = "models/" + normalizedModel;
+            for (JsonNode item : models) {
+                String name = item.path("name").asText("");
+                String baseId = item.path("baseModelId").asText("");
+                if (fullName.equalsIgnoreCase(name)
+                        || normalizedModel.equalsIgnoreCase(name)
+                        || normalizedModel.equalsIgnoreCase(baseId)) {
+                    return readGoogleInputLimit(item);
+                }
+            }
+            return null;
+        } catch (IOException e) {
+            log.debug("Google AI 模型元信息获取失败 {}: {}", normalizedModel, e.getMessage());
+            return null;
+        }
+    }
+
+    private static Integer readGoogleInputLimit(JsonNode node) {
+        int limit = node.path("inputTokenLimit").asInt(0);
+        return limit > 0 ? limit : null;
     }
 
     /** 在 data[] 中定位 model 条目并取上下文窗口；无匹配且仅一条时用该条 */

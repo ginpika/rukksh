@@ -22,6 +22,9 @@ impl Default for Mode {
 /// 壳的持久化配置（{AppConfigDir}/config.json）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
+    /// 本地实例使用随机端口，按本地 / 远程站点分别保存共享选择。
+    #[serde(default, rename = "clientSharing")]
+    pub client_sharing: std::collections::BTreeMap<String, crate::client_info::Sharing>,
     /// 上次使用的模式（引导页据此默认高亮，不自动连）
     #[serde(default)]
     pub mode: Mode,
@@ -66,6 +69,7 @@ fn default_current_user() -> String {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            client_sharing: Default::default(),
             mode: Mode::default(),
             remote_base_url: String::new(),
             local_user_name: String::new(),

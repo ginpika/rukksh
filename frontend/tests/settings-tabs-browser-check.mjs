@@ -56,7 +56,11 @@ try {
     const tabs = page.getByRole('tablist')
     const tab = name => tabs.getByRole('tab', { name, exact: true })
     const selector = page.getByRole('combobox', { name: '设置分类', exact: true })
-    const selectPanel = name => desktop ? tab(name).click() : selector.selectOption({ label: name })
+    const selectPanel = async name => {
+      if (desktop) { await tab(name).click(); return }
+      await selector.click()
+      await page.getByRole('listbox', { name: '设置分类', exact: true }).getByRole('option', { name, exact: true }).click()
+    }
     await page.getByRole('tabpanel', { name: '大模型' }).waitFor()
     assert.equal(await page.getByRole('tabpanel').count(), 1)
     if (desktop) {
@@ -88,6 +92,26 @@ try {
     await selectPanel('记忆')
     assert.equal(await cap.inputValue(), '8', 'saving another tab leaves the memory draft intact')
     assert.equal(await page.getByRole('tabpanel').count(), 1)
+    await selectPanel('设备信息')
+    const sharing = name => page.getByRole('checkbox', { name, exact: true })
+    await page.waitForFunction(() => document.querySelector('[aria-label="基本信息"]')?.checked)
+    await page.getByText(/网页端 · Chrome/).waitFor()
+    if (process.env.RUKKSH_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.RUKKSH_SCREENSHOT_DIR, `client-info-${width}.png`) })
+    }
+    assert.equal(await sharing('详细硬件').isChecked(), false)
+    assert.equal(await sharing('代理线索').isDisabled(), true)
+    assert.equal(await sharing('连接 IP').isChecked(), false)
+    const initialTop = (await sharing('基本信息').boundingBox()).y
+    await sharing('连接 IP').check()
+    await sharing('基本信息').uncheck()
+    await page.getByText('连接 IP 由服务器补充', { exact: true }).waitFor()
+    assert.equal((await sharing('基本信息').boundingBox()).y, initialTop)
+    await selectPanel('记忆')
+    await selectPanel('设备信息')
+    await page.waitForFunction(() => document.querySelector('[aria-label="连接 IP"]')?.checked)
+    assert.equal(await sharing('基本信息').isChecked(), false)
+    await page.getByText('连接 IP 由服务器补充', { exact: true }).waitFor()
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true)
     assert.deepEqual(errors, [])
     await page.close()

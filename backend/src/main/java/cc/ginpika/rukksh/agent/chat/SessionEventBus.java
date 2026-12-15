@@ -29,7 +29,7 @@ public class SessionEventBus {
     public static final String KIND_DELIVERED = "delivered";
     public static final String KIND_ANSWERED = "answered";
     public static final String KIND_AGENT_MESSAGE_SENT = "agent_message_sent";
-    /** 个人待办清单（write_todos）更新：前端据此即时刷新会话页的 TODO 卡片 */
+    /** 会话关联的待办或临时执行步骤发生变化 */
     public static final String KIND_TODO = "todo";
     /** 会话标题被自动生成：前端据此即时更新列表 / 会话头的标题 */
     public static final String KIND_TITLE = "title";

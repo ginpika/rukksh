@@ -37,6 +37,7 @@ public class ExecStore {
 
     /** 执行种类：心跳主会话 */
     public static final String KIND_HEARTBEAT = "heartbeat";
+    public static final String KIND_WORK = "project_work";
     /** 执行种类：任务计划（被派出） */
     public static final String KIND_PLAN = "plan";
     /** 执行种类：子代理（匿名 worker） */

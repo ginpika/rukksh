@@ -144,7 +144,7 @@ export default function ComposerModelPicker({ models, value, inheritedLabel, inh
       onKeyDown={event => {
         if (!visible && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); show() }
       }}>
-      {visible ? <span>选择推理强度</span> : <><span className="sl-model__trigger-name">{name}</span><span className="sl-model__trigger-level">· {level}</span></>}
+      <span className="sl-model__trigger-name">{name}</span><span className="sl-model__trigger-level">· {level}</span>
       <ChevronDown size={12} className={visible ? 'is-open' : ''} aria-hidden="true" />
     </button>
 

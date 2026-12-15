@@ -1,6 +1,7 @@
 import { ApiError } from '../../api/client'
 import type { PersonalFocus, TodoItem } from '../../api/todo'
 
+export const todoStateLabel = { idea: '待安排', ready: '已计划', doing: '进行中', done: '已完成', dropped: '已放下' }
 export const isOpen = (todo: TodoItem) => todo.state !== 'done' && todo.state !== 'dropped'
 export function duration(millis: number): string {
   const minutes = Math.floor(Math.max(0, millis) / 60000)

@@ -42,6 +42,7 @@ import {
 } from '../api/client'
 import FloatWindow from '../components/FloatWindow'
 import Toast from '../components/Toast'
+import { useConfirmDialog } from '../components/useConfirmDialog'
 import { btnPrimary, btnQuiet, miniBtn, Control } from '../components/ui'
 import { usePageKit } from '../kit'
 import { resetWindowStates, useDraftState, useRememberedState } from '../components/windowState'
@@ -74,7 +75,7 @@ function effective(slot: PromptSlot): { content: string; from: string } {
   if (active) return { content: active.content, from: `版本「${active.name}」` }
   return {
     content: slot.builtin,
-    from: slot.builtinSource === 'env' ? '内置 .env' : '内置代码',
+    from: slot.builtinSource === 'global' ? '跟随全局版本' : slot.builtinSource === 'env' ? '内置 .env' : '内置代码',
   }
 }
 
@@ -233,7 +234,7 @@ function NameDialog({
             value={name}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') void submit()
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) void submit()
             }}
             placeholder="如 严谨助手 / 精简版"
             autoFocus
@@ -266,10 +267,12 @@ function NameDialog({
 
 function MenuItem({
   active,
+  danger,
   onClick,
   children,
 }: {
   active?: boolean
+  danger?: boolean
   onClick: () => void
   children: ReactNode
 }) {
@@ -278,7 +281,11 @@ function MenuItem({
       type="button"
       onClick={onClick}
       className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition ${
-        active ? 'bg-accent/10 font-medium text-fg' : 'text-muted hover:bg-fg/5 hover:text-fg'
+        danger
+          ? 'text-danger hover:bg-danger-soft'
+          : active
+            ? 'bg-accent-soft font-medium text-fg'
+            : 'text-muted hover:bg-fg/5 hover:text-fg'
       }`}
     >
       <span className="flex-1 truncate">{children}</span>
@@ -337,7 +344,7 @@ function EllipsisMenu({
         <Dots />
       </button>
       {open && (
-        <div className="prompt-more__menu absolute right-0 top-[calc(100%+6px)] z-20 w-[268px] rounded-xl border border-line bg-bg p-1.5 shadow-xl">
+        <div className="prompt-more__menu absolute right-0 top-[calc(100%+6px)] z-20 w-[268px] rounded-xl border border-line bg-[var(--sl-panel,var(--c-bg))] p-1.5 shadow-[var(--sl-shadow-popover,var(--ui-e4))]">
           {children}
         </div>
       )}
@@ -442,19 +449,19 @@ function SlotBar({
         <p className="px-2 pb-1.5 text-xs leading-relaxed text-muted">{slot.description}</p>
 
         <MenuLabel>生效版本</MenuLabel>
-        <MenuItem active={slot.activeVersionId == null} onClick={() => onBind(null)}>
-          {slot.builtinSource === 'env' ? '内置（.env）' : '内置（代码）'}
+        <MenuItem active={slot.activeVersionId == null} onClick={() => { setMenuOpen(false); onBind(null) }}>
+          {slot.builtinSource === 'global' ? '跟随全局版本' : slot.builtinSource === 'env' ? '内置（.env）' : '内置（代码）'}
         </MenuItem>
         {slot.versions.map((v) => (
-          <MenuItem key={v.id} active={slot.activeVersionId === v.id} onClick={() => onBind(v.id)}>
+          <MenuItem key={v.id} active={slot.activeVersionId === v.id} onClick={() => { setMenuOpen(false); onBind(v.id) }}>
             {v.name}
           </MenuItem>
         ))}
 
         <MenuLabel>管理</MenuLabel>
-        <MenuItem onClick={onCreate}>+ 新建版本</MenuItem>
-        {active && <MenuItem onClick={() => onRename(active)}>重命名当前版本</MenuItem>}
-        {active && <MenuItem onClick={() => onDelete(active)}>删除当前版本</MenuItem>}
+        <MenuItem onClick={() => { setMenuOpen(false); onCreate() }}>+ 新建版本</MenuItem>
+        {active && <MenuItem onClick={() => { setMenuOpen(false); onRename(active) }}>重命名当前版本</MenuItem>}
+        {active && <MenuItem danger onClick={() => { setMenuOpen(false); onDelete(active) }}>删除当前版本</MenuItem>}
       </EllipsisMenu>
     </div>
   )
@@ -538,6 +545,7 @@ type PromptApi = {
  */
 export default function PromptsPanel({ peerId, embedded = false }: { peerId?: string; embedded?: boolean } = {}) {
   const kit = usePageKit()
+  const { confirm: confirmDelete, dialog: deleteConfirmDialog } = useConfirmDialog()
   const [data, setData] = useRememberedState<PromptsView | null>(`prompts:${peerId ?? 'system'}:data`, null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useRememberedState(`prompts:${peerId ?? 'system'}:busy`, false)
@@ -708,8 +716,14 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
     if (saved) setDlg(null)
   }
 
-  const removeVersion = (slot: PromptSlot, v: PromptVersion) => {
-    if (!window.confirm(`删除「${slot.name}」的版本「${v.name}」？`)) return
+  const removeVersion = async (slot: PromptSlot, v: PromptVersion) => {
+    const ok = await confirmDelete({
+      title: '删除提示词版本',
+      description: `删除「${slot.name}」的版本「${v.name}」？此操作无法撤销。`,
+      confirmLabel: '删除版本',
+      danger: true,
+    })
+    if (!ok) return
     void run(() => api.deleteVersion(v.id), '版本已删除').then(saved => {
       if (saved) resetWindowStates(`prompt:${peerId ?? 'system'}:${slot.key}:${v.id}`, `prompt:${peerId ?? 'system'}:${slot.key}:${v.id}:`)
     })
@@ -752,7 +766,7 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
           <section key={ctx.key} className={embedded ? 'ad-section' : 'flex flex-col gap-2.5'}>
             {/* 一个大类下多个上下文时才需要小标题；只有一个时描述已足够说明 */}
             {(embedded || category.contexts.length > 1) && (
-              <h3 className={peerId ? 'ui-heading text-base' : undefined}>{ctx.name}</h3>
+              <h3 className={!embedded && peerId ? 'ui-heading text-base' : undefined}>{ctx.name}</h3>
             )}
             {ctx.description && <p className={embedded ? 'ad-hint' : 'text-xs leading-relaxed text-faint'}>{ctx.description}</p>}
 
@@ -823,6 +837,7 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
         />
       )}
 
+      {deleteConfirmDialog}
       <Toast message={toast?.msg ?? null} kind={toast?.kind} onClose={() => setToast(null)} />
     </div>
   )

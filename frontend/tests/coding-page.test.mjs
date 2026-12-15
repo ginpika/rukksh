@@ -11,8 +11,8 @@ function moduleUrl(relative, rewrite = source => source) {
 const navUrl = moduleUrl('../src/shell/nav.ts')
 const { NAV } = await import(navUrl)
 const { routeFromHash, isKnownRoute } = await import(moduleUrl('../src/shell/routes.ts', source => source.replace("'./nav'", `'${navUrl}'`)))
-const { currentAttemptText } = await import(moduleUrl('../src/pages/coding/state.ts'))
-const { codingTimeline, toolPresentation } = await import(moduleUrl('../src/pages/coding/timeline.ts'))
+const { currentAttemptText, mergeCodingEvents, codingStatus } = await import(moduleUrl('../src/pages/coding/state.ts'))
+const { codingTimeline, toolPresentation, pendingCommand } = await import(moduleUrl('../src/pages/coding/timeline.ts'))
 const { nextSelectValue } = await import(moduleUrl('../src/components/selectModel.ts'))
 const { readCodingProject, rememberCodingProject, resolveCodingProject } = await import(moduleUrl('../src/pages/coding/projectSession.ts'))
 const { sortAgentPeers, agentProfileHref } = await import(moduleUrl('../src/api/agentRuntime.ts'))
@@ -152,4 +152,23 @@ test('model retries reset only the failed request text and reasoning for the mat
   const timeline = codingTimeline(events)
   assert.deepEqual(timeline.filter(item => item.kind === 'reasoning').map(item => item.text), ['new thought'])
   assert.equal(timeline.filter(item => item.kind === 'event' && item.event.type === 'model.retry').length, 2)
+})
+
+test('coding feed merges stream and REST replay without duplicating or dropping late entries', () => {
+  const first = [{ id: 1 }, { id: 4, payload: 'sse' }]
+  const next = mergeCodingEvents(first, [{ id: 3 }, { id: 2 }, { id: 4, payload: 'rest' }])
+  assert.deepEqual(next.map(item => item.id), [1, 2, 3, 4])
+  assert.equal(next.at(-1).payload, 'sse')
+  assert.equal(mergeCodingEvents(next, first), next)
+})
+
+test('command approvals only show for the current unresolved request', () => {
+  const row = { attempt: 2, requestId: 'one', command: 'npm test' }
+  const events = [{ type: 'command.requested', payload: JSON.stringify(row) }]
+  assert.deepEqual(pendingCommand(events, 2), { requestId: 'one', command: 'npm test' })
+  assert.equal(pendingCommand(events, 3), null)
+  events.push({ type: 'command.resolved', payload: JSON.stringify(row) })
+  assert.equal(pendingCommand(events, 2), null)
+  assert.equal(codingStatus({ mode: 'INTERACTIVE', status: 'COMPLETED', artifactHash: null }), '已完成')
+  assert.equal(codingStatus({ mode: 'INTERACTIVE', status: 'COMPLETED', artifactHash: 'hash' }), '变更已应用')
 })

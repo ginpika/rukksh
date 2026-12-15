@@ -1,3 +1,4 @@
+import { useDashboardRoute } from './dashboard/dashboardContext'
 import { AppIcon } from '../components/AppIcon'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
@@ -17,7 +18,9 @@ import {
   type DocType,
 } from '../api/client'
 import FloatWindow from '../components/FloatWindow'
+import { PortalAppearanceContext } from '../components/portalAppearance'
 import Toast from '../components/Toast'
+import { useConfirmDialog } from '../components/useConfirmDialog'
 import ExtractStep, { type ExtractCtx } from './ExtractStep'
 import EnhanceStep, { type EnhanceCtx } from './EnhanceStep'
 import { LoadState } from '../components/LoadState'
@@ -190,14 +193,14 @@ function ChunkTable({
   }
   return (
     <div className="scrollbar-slim kn-table-wrap">
-      <table className="kn-table min-w-[980px] table-fixed">
+      <table className="kn-table min-w-[640px] w-full">
         <colgroup>
-          <col className="w-14" />
-          <col className="w-36" />
+          <col className="w-12" />
+          <col className="w-32" />
           <col className="w-20" />
-          <col className="w-[24%]" />
-          <col className="w-[28%]" />
-          <col className="w-72" />
+          <col />
+          <col />
+          <col className="w-56" />
         </colgroup>
         <thead>
           <tr>
@@ -412,7 +415,8 @@ export default function Analyze() {
   const [docsLoading, setDocsLoading] = useState(true)
   const [docsError, setDocsError] = useState<string | null>(null)
   const docsRequest = useRef(0)
-  const requestedDoc = useRef(Number(new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('doc')))
+  const { params } = useDashboardRoute()
+  const requestedDoc = useRef(Number(params.get('doc')))
   /** 展开的文档行（折叠面板；同一时间仅一行展开） */
   const [openDocs, setOpenDocs] = useState<Record<number, boolean>>({})
   /** chunk 惰性加载缓存（docId → chunks；父子关系 doc→chunk 的前端镜像） */
@@ -515,9 +519,17 @@ export default function Analyze() {
     }
   }
 
+  const { confirm: confirmAnalyze, dialog: confirmDialog } = useConfirmDialog()
+
   /** 删除 chunk（确认后）：从子表移除并刷新文档统计；若悬浮窗正展示它则一并关闭 */
   const removeChunk = async (chunk: ChunkItem) => {
-    if (!window.confirm(`确定删除 chunk #${chunk.id}？其承载的关系与向量/实体链接将被一并清除。`)) {
+    const ok = await confirmAnalyze({
+      title: `删除 chunk #${chunk.id}？`,
+      description: '其承载的关系与向量/实体链接将被一并清除，无法恢复。',
+      confirmLabel: '确认删除',
+      danger: true,
+    })
+    if (!ok) {
       return
     }
     try {
@@ -546,9 +558,15 @@ export default function Analyze() {
     if (rechunkBusy) return
     const hint =
       doc.chunkCount > 0
-        ? `「${doc.title}」已有 ${doc.chunkCount} 个 chunk，重新分块将先禁用已启用块并从向量库移除，再删除旧块及其关联的关系/向量/实体链接。继续？`
-        : `为「${doc.title}」重新分块？`
-    if (!window.confirm(hint)) {
+        ? `「${doc.title}」已有 ${doc.chunkCount} 个 chunk，重新分块将先禁用已启用块并从向量库移除，再删除旧块及其关联的关系/向量/实体链接。`
+        : `将为「${doc.title}」重新切分文档分块。`
+    const ok = await confirmAnalyze({
+      title: '重新分块',
+      description: hint,
+      confirmLabel: '继续分块',
+      danger: doc.chunkCount > 0,
+    })
+    if (!ok) {
       return
     }
     setRechunkBusy(doc.id)
@@ -618,9 +636,12 @@ export default function Analyze() {
       enter(doc.contextualizing, doc.docType)
       return
     }
-    const ok = window.confirm(
-      `「${doc.title}」尚未生成全文概述（同一文档的 chunk 共用同一概述），是否现在生成？`,
-    )
+    const ok = await confirmAnalyze({
+      title: '生成全文概述',
+      description: `「${doc.title}」尚未生成全文概述（同一文档的 chunk 共用同一概述），是否现在生成？`,
+      confirmLabel: '立即生成',
+      danger: false,
+    })
     if (!ok) return
     setSummaryPending(doc.id)
     try {
@@ -682,12 +703,17 @@ export default function Analyze() {
   }
 
   return (
+    <PortalAppearanceContext value="rukksh-surface kn-surface">
     <div className="kn-page kn-page--wide">
       {/* 错误轻提示（message box）：视口顶部居中悬浮，自动/点击关闭 */}
       <Toast kind="error" message={toast} onClose={() => setToast(null)} />
+      {confirmDialog}
 
       <div className="kn-head">
-        <p className="kn-head__desc">按「选择 Chunk → 知识提取 → Chunk 增强」处理文档分块。</p>
+        <div>
+          <h2 className="kn-head__title">文档分析</h2>
+          <p className="kn-head__desc">按「选择 Chunk → 知识提取 → Chunk 增强」处理文档分块。</p>
+        </div>
         <span className="kn-head__meta">{docs?.length ?? 0} 篇文档</span>
       </div>
 
@@ -785,7 +811,7 @@ export default function Analyze() {
                             </td>
                           </tr>
                           {isOpen && (
-                            <tr>
+                            <tr className="kn-table__detail-row">
                               <td colSpan={4} className="bg-fg/[0.02]" style={{ padding: 0 }}>
                                 <LoadState loading={!!loadingDocs[doc.id]} error={chunkErrors[doc.id] ?? null} hasData={!!chunksCache[doc.id]} onRetry={() => fetchChunks(doc.id)} label="Chunk 列表" />
                                 {chunksCache[doc.id] && <ChunkTable
@@ -825,5 +851,6 @@ export default function Analyze() {
       {/* 全文摘要窗（可拖动） */}
       {summaryWin && <SummaryWindow state={summaryWin} onClose={() => setSummaryWin(null)} />}
     </div>
+    </PortalAppearanceContext>
   )
 }

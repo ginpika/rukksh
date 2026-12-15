@@ -9,8 +9,10 @@ public final class SearchDtos {
     private SearchDtos() {
     }
 
-    /** rag=true：RAG 检索模式（测试暗门）——全量召回且只返回 chunk 命中 */
-    public record SearchRequest(String query, Boolean rag) {
+    /** 首页明确限定来源。未传 scope 的旧调用沿用 rag 和联网补充设置。 */
+    public enum Scope { WEB, RAG }
+
+    public record SearchRequest(String query, Boolean rag, Scope scope) {
     }
 
     public record SearchResponse(String query, List<Hit> hits, Graph graph, Web web) {

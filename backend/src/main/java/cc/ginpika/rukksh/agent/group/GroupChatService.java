@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.group;
 
+import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.agent.chat.ChatToolDispatcher;
 import cc.ginpika.rukksh.agent.chat.ChatTraceCodec;
 import cc.ginpika.rukksh.agent.chat.SessionEventBus;
@@ -20,6 +21,7 @@ import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
 import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
 import cc.ginpika.rukksh.ai.memory.MemoryIngest;
+import cc.ginpika.rukksh.ai.runtime.AgentActivitySource;
 import cc.ginpika.rukksh.config.ModelTarget;
 import cc.ginpika.rukksh.config.SettingsService;
 import cc.ginpika.rukksh.project.ProjectWorkspaceService;
@@ -57,7 +59,7 @@ import org.springframework.stereotype.Service;
  * </ul>
  */
 @Service
-public class GroupChatService {
+public class GroupChatService implements AgentActivitySource {
 
     private static final Logger log = LoggerFactory.getLogger(GroupChatService.class);
 
@@ -80,6 +82,7 @@ public class GroupChatService {
     private static final class ActiveRun {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final java.util.concurrent.CompletableFuture<Void> done = new java.util.concurrent.CompletableFuture<>();
+        volatile String currentSpeaker;
         volatile OpenAiChatClient.CallControl currentControl;
 
         void cancel() {
@@ -111,6 +114,16 @@ public class GroupChatService {
     private SessionEventBus sessionEvents;
 
     private final ConcurrentHashMap<String, ActiveRun> activeRuns = new ConcurrentHashMap<>();
+    /** 群聊与单聊共用名册，只计正在生成的发言者。 */
+    @Override
+    public List<Activity> activities(String owner, String sessionId) {
+        return activeRuns.entrySet().stream()
+                .filter(entry -> sessionId == null || sessionId.equals(entry.getKey()))
+                .map(entry -> entry.getValue().currentSpeaker)
+                .filter(java.util.Objects::nonNull)
+                .map(id -> new Activity(id, 0, 1, 0)).toList();
+    }
+
     private final Set<String> compacting = ConcurrentHashMap.newKeySet();
     private final ExecutorService asyncPool = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -239,6 +252,10 @@ public class GroupChatService {
         }
     }
 
+    public boolean isRunning(String sessionId) {
+        return activeRuns.containsKey(sessionId);
+    }
+
     private void claim(String id, ActiveRun next) {
         if (activeRuns.putIfAbsent(id, next) != null) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "群聊正在更新，请稍后重试");
@@ -292,6 +309,11 @@ public class GroupChatService {
      * 向群聊发送一条用户消息并执行多 Agent 协同应答（同步阻塞执行，调用方可放虚拟线程以支持 SSE 推流）。
      */
     public GroupDtos.TurnResult sendMessage(String sessionId, GroupDtos.SendRequest req, StreamListener listener) {
+        return sendMessage(sessionId, req, listener, ClientEnvironmentTool.Snapshot.EMPTY);
+    }
+
+    public GroupDtos.TurnResult sendMessage(String sessionId, GroupDtos.SendRequest req, StreamListener listener,
+                                             ClientEnvironmentTool.Snapshot environment) {
         StreamListener sink = listener == null ? new StreamListener() {} : listener;
         String input = req == null || req.input() == null ? "" : req.input().strip();
         if (input.isEmpty()) {
@@ -382,7 +404,7 @@ public class GroupChatService {
                 // 缓冲前若干字符以识别 [PASS]，避免静默让过指令闪现泄露到 SSE 前端
                 StringBuilder passBuffer = new StringBuilder();
                 boolean[] passConfirmedNotPass = {false};
-                AgentRuntime.ToolDispatch dispatch = buildToolDispatch(speaker, latestGroup, assembled, input);
+                AgentRuntime.ToolDispatch dispatch = buildToolDispatch(speaker, latestGroup, assembled, input, environment);
                 AgentRuntime.Listener rtListener = new AgentRuntime.Listener() {
                     @Override
                     public void round(int round) {
@@ -436,6 +458,7 @@ public class GroupChatService {
 
                 String replyText = null;
                 boolean cancelledMidTurn = false;
+                active.currentSpeaker = speaker.id();
                 try {
                     AgentRuntime.Result result = AgentScope.run(speaker.id(), () ->
                             MemoryScopeCtx.run(assembled.exec(), () -> runtime.run(new AgentRuntime.Spec(
@@ -445,6 +468,8 @@ public class GroupChatService {
                 } catch (CancellationException stopped) {
                     cancelledMidTurn = true;
                     replyText = partialContent.toString();
+                } finally {
+                    active.currentSpeaker = null;
                 }
 
                 // 静默让过（[PASS]）：不落库、不推流、不污染时间线
@@ -543,7 +568,8 @@ public class GroupChatService {
     }
 
     private AgentRuntime.ToolDispatch buildToolDispatch(AgentRow speaker, GroupRow group,
-                                                        AssembledTurn assembled, String userInput) {
+                                                        AssembledTurn assembled, String userInput,
+                                                        ClientEnvironmentTool.Snapshot environment) {
         Set<String> allowedTerminals = new LinkedHashSet<>(agents.declaredTerminals(speaker));
         String actorId = UserScope.get();
         return new AgentRuntime.ToolDispatch() {
@@ -566,7 +592,8 @@ public class GroupChatService {
                                     ? workspaceService.projectResult(call, group.projectId(), allowedTerminals, terminal)
                                     : terminal.run(call, TerminalService.SOURCE_CHAT, allowedTerminals));
                 }
-                java.util.function.Supplier<String> exec = () -> executeGroupTool(
+                java.util.function.Supplier<String> exec = ClientEnvironmentTool.NAME.equals(name)
+                        ? environment::json : () -> executeGroupTool(
                         name, call, group, assembled, allowedTerminals, actorId, userInput);
                 if (toolExecs != null) {
                     return toolExecs.record(group.id(), null, null, call, exec);
@@ -701,9 +728,11 @@ public class GroupChatService {
                 .toList();
         List<String> ids = members.stream().map(AgentRow::id).toList();
         boolean hasStage = store.readStage(row.contextStage()) != null;
+        var messages = store.messageStats(row);
         return new GroupDtos.GroupView(row.id(), row.title(), row.projectId(), row.modelId(),
-                row.routingMode(), ids, briefs, store.countMessages(row.id()), hasStage,
-                activeRuns.containsKey(row.id()), row.createdAt(), row.updatedAt(),row.memoryOff());
+                row.routingMode(), ids, briefs, messages.count(), hasStage,
+                activeRuns.containsKey(row.id()), row.createdAt(), row.updatedAt(), row.memoryOff(),
+                messages.lastInteractionAt());
     }
 
     private GroupDtos.GroupMessageView toMessageView(GroupMessageRow row) {

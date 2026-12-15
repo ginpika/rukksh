@@ -18,6 +18,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
@@ -92,8 +93,8 @@ public class ChatSessionService {
 
     /** 会话列表（最近在前）：带「此刻是否在生成」标记 */
     public List<ChatDtos.SessionItem> list() {
-        return sessions.listAll().stream()
-                .map(row -> toItem(row, live.isRunning(row.id())))
+        return sessions.listWithActivity().stream()
+                .map(item -> toItem(item.session(), live.isRunning(item.session().id()), item.lastInteractionAt()))
                 .toList();
     }
 
@@ -137,7 +138,7 @@ public class ChatSessionService {
      * 会话对话归属 Agent：{@code agent_id} 为空 = 内置 Agent。
      *
      * <p>这是<b>「按会话归属」数据的唯一口径</b>：待办清单的写入侧（{@code ChatTurnRunner#agentOf}）
-     * 与读取侧（{@code cc.ginpika.rukksh.web.controller.ChatController#todos}）都委托本方法，两处不再各写一份 fallback——
+     * 与读取侧（{@code SessionTasks#steps}）都委托本方法，两处不再各写一份 fallback——
      * 否则会话一旦在「…」菜单绑了某位成员，写进去的清单会读不回来。
      */
     public static String ownerOf(String agentId) {
@@ -187,14 +188,66 @@ public class ChatSessionService {
         if (live.isRunning(hubId)) {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "请先停止当前回复再删除会话");
         }
+        return new ChatDtos.SessionDeleted(hubId, deleteSessionContents(hubId));
+    }
+
+    /**
+     * 清空指定 Agent（null / 空白 / builtin 均指向主 Agent）的全部单聊历史会话。
+     * 正在生成回复的会话不会被强删，而是跳过并在返回中记录 {@code skippedRunning}。
+     */
+    @Transactional
+    public ChatDtos.SessionsCleared clearByAgent(String agentId) {
+        String targetOwner = ownerOf(agentId);
+        List<HubRow> candidates = sessions.listAll().stream()
+                .filter(row -> targetOwner.equals(ownerOf(row.agentId())))
+                .toList();
+        List<String> deletedIds = new ArrayList<>();
+        List<String> reserved = new ArrayList<>();
+        int removedMessages = 0;
+        int skippedRunning = 0;
+        boolean deferredRelease = false;
+        try {
+            for (HubRow row : candidates) {
+                String hubId = row.id();
+                if (live.isRunning(hubId) || !live.reserve(hubId)) {
+                    skippedRunning++;
+                    continue;
+                }
+                reserved.add(hubId);
+                if (live.snapshot(hubId).running()) {
+                    skippedRunning++;
+                    continue;
+                }
+                removedMessages += deleteSessionContents(hubId);
+                deletedIds.add(hubId);
+            }
+            if (!reserved.isEmpty() && TransactionSynchronizationManager.isSynchronizationActive()) {
+                List<String> toRelease = List.copyOf(reserved);
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        toRelease.forEach(live::release);
+                    }
+                });
+                deferredRelease = true;
+            }
+        } finally {
+            if (!deferredRelease) {
+                reserved.forEach(live::release);
+            }
+        }
+        return new ChatDtos.SessionsCleared(deletedIds.size(), removedMessages, skippedRunning, deletedIds);
+    }
+
+    private int deleteSessionContents(String hubId) {
         if (subagents != null) subagents.cancelSession(hubId);
         turns.deleteBySession(hubId);
         int removed = messages.deleteBySession(hubId);
         todo.clear(hubId);
-        projectProgress.clear(hubId);
-        projectWorkflows.clearProposal(hubId);
+        if (projectProgress != null) projectProgress.clear(hubId);
+        if (projectWorkflows != null) projectWorkflows.clearProposal(hubId);
         sessions.delete(hubId);
-        return new ChatDtos.SessionDeleted(hubId, removed);
+        return removed;
     }
 
     /** 历史：user/assistant 行与 Agent 消息发送标签；assistant 带思维链与分段供回放；
@@ -204,13 +257,15 @@ public class ChatSessionService {
         sessions.findById(hubId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
         sessions.clearUnread(hubId);
+        Set<Long> stopped = turns.cancelledMessageIds(hubId);
         return messages.listBySession(hubId).stream()
                 .filter(m -> "user".equals(m.role()) || "assistant".equals(m.role())
                         || ChatMessageStore.KIND_AGENT_MESSAGE_SENT.equals(m.kind()))
                 .map(m -> new ChatDtos.MessageRow(m.id(), m.role(), m.content(), m.reasoning(),
                         ChatTraceCodec.readTrace(om, m.trace()), m.kind(),
                         ChatProtocol.readSubagentBrief(om, m.kind(), m.meta()),
-                        iso(m.createdAt()), ChatAttachments.info(ChatAttachments.read(om, m.attachments()))))
+                        iso(m.createdAt()), ChatAttachments.info(ChatAttachments.read(om, m.attachments())),
+                        stopped.contains(m.id())))
                 .toList();
     }
 
@@ -330,10 +385,10 @@ public class ChatSessionService {
         return new ChatDtos.NewSession(newId, src.projectId());
     }
 
-    private static ChatDtos.SessionItem toItem(HubRow row, boolean generating) {
+    private static ChatDtos.SessionItem toItem(HubRow row, boolean generating, long lastInteractionAt) {
         return new ChatDtos.SessionItem(row.id(), row.title(), row.modelId(), row.promptId(), row.agentId(),
                 row.projectId(), row.showCot(), row.contextTrace(), 0, row.showRounds(),
-                row.unread(), generating, iso(row.updatedAt() != null ? row.updatedAt() : row.createdAt()), row.memoryOff());
+                row.unread(), generating, iso(row.updatedAt() != null ? row.updatedAt() : row.createdAt()), row.memoryOff(), lastInteractionAt);
     }
 
     /** 空串 / 空白 → null（项目绑定：空 = 无项目） */

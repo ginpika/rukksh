@@ -39,11 +39,11 @@ public class CodingTools {
             fields.putObject("delete").put("type","boolean"); item.putArray("required").add("path").add("expectedHash"); params.putArray("required").add("patches");
             add(tools,"apply_patch","原子修改最多 16 个 UTF-8 文件。expectedHash 使用 read_file 的 hash；创建新文件用 MISSING 和空 oldText。已有文件 oldText 必须唯一匹配，newText 替换该片段。删除需 delete=true。冲突后重新读取，不得猜 hash。",params);
         }
-        if(mode==Mode.EXECUTE) {
-            schema(tools,"start_process","在已授权任务执行环境中启动命令，返回 processId。默认 Docker 无网络、无宿主凭证。使用 read_process 查看进展，避免反复启动同一命令。",Map.of("command","string","timeoutSeconds","integer"),List.of("command"));
+        if(mode==Mode.EXECUTE || mode==Mode.INTERACTIVE) {
+            schema(tools,"start_process","在任务执行环境中请求启动命令，返回 processId。使用 read_process 查看进展，避免反复启动同一命令。",Map.of("command","string","timeoutSeconds","integer"),List.of("command"));
             schema(tools,"read_process","读取一个本任务进程的累计或增量输出，offset 默认 0；running=true 时应继续检查而非宣称通过。",Map.of("processId","string","offset","integer"),List.of("processId"));
             schema(tools,"stop_process","停止任务进程。Docker 模式停止整个任务沙箱中的全部进程，代码副本保留。",Map.of("processId","string"),List.of("processId"));
-            schema(tools,"run_validation","运行验证并绑定当前代码版本。普通任务使用项目固定命令；协作派工在项目未配置命令时可提供 command（例如构建并运行本步测试）。独立检查会重新执行同一命令。",Map.of("command","string"),List.of());
+            schema(tools,"run_validation","运行验证并绑定当前代码版本。优先使用项目固定命令；交互任务与协作派工在项目未配置命令时可提供 command（例如构建并运行本步测试）。独立检查会重新执行同一命令。",Map.of("command","string"),List.of());
         }
         return tools;
     }
@@ -58,6 +58,42 @@ public class CodingTools {
     public static final Set<String> READ_ONLY_TOOLS = Set.of(
             "list_files", "read_spill", "read_file", "search_text", "git_status", "git_diff");
 
+    public static final Set<String> COMMANDS=Set.of("start_process","run_validation");
+
+    /** Resolve the actual command before asking. Never hold the workspace lock while waiting for the user. */
+    public String interactiveCommand(Run run,Repository repository,JsonNode call,AtomicBoolean stopped,
+                                     java.util.function.Predicate<String> approve) {
+        String name=call.path("function").path("name").asText();
+        if(run.mode()!=Mode.INTERACTIVE || run.runner()!=Runner.WORKSPACE || !COMMANDS.contains(name))
+            throw new IllegalArgumentException("无效的命令请求");
+        JsonNode args;
+        try { args=json.readTree(call.path("function").path("arguments").asText()); }
+        catch(java.io.IOException malformed){return encode(Map.of("status","FAILED","error","命令参数无效"));}
+        if(!args.isObject()) return encode(Map.of("status","FAILED","error","命令参数必须是对象"));
+        String command=args.path("command").asText("");
+        if("run_validation".equals(name) && repository.validationCommand()!=null && !repository.validationCommand().isBlank())
+            command=repository.validationCommand();
+        if(command.isBlank() || command.length()>16000 || command.indexOf(0)>=0)
+            return encode(Map.of("status","FAILED","error","请提供有效的命令"));
+        // The confirmation, operation log and process must all refer to the same resolved command.
+        ObjectNode resolved=json.createObjectNode().put("id",call.path("id").asText());
+        String arguments=((ObjectNode)args).put("command",command).toString();
+        resolved.putObject("function").put("name",name).put("arguments",arguments);
+        if(!approve.test(command)) {
+            String reason="用户拒绝运行这条命令，不要重复请求或绕过拒绝。";
+            store.event(run.id(),"tool.denied",Map.of("tool",name,"args",arguments,"attempt",run.attempt(),
+                    "status","DENIED","error",reason));
+            return encode(Map.of("status","DENIED","error",reason));
+        }
+        // Scope EXECUTE to this one dispatch. Neither the stored run nor the remaining batch is elevated.
+        Run once=new Run(run.id(),run.taskId(),run.ownerId(),run.repositoryId(),run.prompt(),run.modelId(),Mode.EXECUTE,
+                run.runner(),run.status(),run.attempt(),run.round(),run.answer(),run.error(),run.validationStatus(),run.artifactHash(),
+                run.createdAt(),run.updatedAt(),run.sessionId(),run.agentId(),run.chatSessionId());
+        Repository fixed=new Repository(repository.id(),repository.ownerId(),repository.name(),repository.path(),
+                repository.projectId(),command,repository.createdAt());
+        return execute(once,fixed,List.of(resolved),stopped).getFirst();
+    }
+
     public List<String> execute(Run run,Repository repository,List<JsonNode> calls,AtomicBoolean stopped) {
         // 纯只读批次不抢写锁，支持并行读文件/搜代码；混入写或命令执行时串行持锁保证一致性
         if (calls.size() == 1 && READ_ONLY_TOOLS.contains(calls.getFirst().path("function").path("name").asText(""))) {
@@ -71,7 +107,7 @@ public class CodingTools {
         for(JsonNode call:calls) {
             if(stopped.get()){ throw new CancellationException("任务已停止"); }
             String name=call.path("function").path("name").asText(), args=call.path("function").path("arguments").asText("{}");
-            if(!granted.contains(name)){ results.add(encode(Map.of("status","DENIED","error","本任务未授权工具："+name))); continue; }
+            if(!granted.contains(name) || (run.mode()==Mode.INTERACTIVE && COMMANDS.contains(name))){ results.add(encode(Map.of("status","DENIED","error","本任务未授权工具："+name))); continue; }
             long operation=store.beginOperation(run,call.path("id").asText(),name,args);
             store.event(run.id(),"tool.started",Map.of("operationId",operation,"tool",name,"args",args,"attempt",run.attempt()));
             try {

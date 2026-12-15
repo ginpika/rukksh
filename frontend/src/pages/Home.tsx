@@ -41,7 +41,7 @@ import {
   sessionLive,
   sessionMessages,
   sessionRawContext,
-  sessionTodos,
+  sessionSteps,
   updateSessionConfig,
   endScene,
   forkScene,
@@ -57,7 +57,7 @@ import {
   type SceneState,
   type SessionItem,
   type SessionMessage,
-  type SessionTodo,
+  type SessionStep,
   type SettingsView,
   type TraceSegment,
 } from '../api/client'
@@ -503,7 +503,7 @@ function TodoMark({ status }: { status: string }) {
 
 /** 会话 TODO 卡片：把 agent 的 plan-of-record（write_todos 覆盖式写入）显示成一张进度卡。
  *  可折叠——窄屏默认收起、全部完成自动收起，避免悬浮卡长期压住对话区；内容为空时不渲染（由调用处判空）。 */
-const TodoCard = memo(function TodoCard({ todos }: { todos: SessionTodo[] }) {
+const TodoCard = memo(function TodoCard({ todos }: { todos: SessionStep[] }) {
   const done = todos.filter((t) => t.status === 'done').length
   const failed = todos.filter((t) => t.status === 'failed').length
   const allDone = failed === 0 && done === todos.length
@@ -521,14 +521,14 @@ const TodoCard = memo(function TodoCard({ todos }: { todos: SessionTodo[] }) {
       <button
         type="button"
         onClick={() => setCollapsed(false)}
-        title="展开待办清单"
+        title="展开执行步骤"
         className="ui-surface flex items-center gap-2 rounded-full border border-line px-3 py-1.5 text-xs text-muted shadow-xl transition hover:border-line-strong hover:text-fg"
       >
         <span
           className={`h-2 w-2 shrink-0 rounded-full bg-accent ${allDone ? '' : 'animate-pulse'}`}
           aria-hidden="true"
         />
-        <span>待办</span>
+        <span>执行步骤</span>
         <span className="tabular-nums">{done}/{todos.length}</span>
         {failed > 0 && <span className="text-red-500">{failed} 失败</span>}
       </button>
@@ -538,13 +538,13 @@ const TodoCard = memo(function TodoCard({ todos }: { todos: SessionTodo[] }) {
   return (
     <div className="ui-surface flex max-h-[70vh] w-[min(20rem,calc(100vw-2rem))] flex-col rounded-xl border border-line px-4 py-3 shadow-xl">
       <div className="mb-2 flex shrink-0 items-center gap-2 text-xs font-medium uppercase tracking-[0.12em] text-faint">
-        <span>待办清单</span>
+        <span>执行步骤</span>
         <span className="tabular-nums">{done}/{todos.length}</span>
         {failed > 0 && <span className="normal-case tracking-normal text-red-500">{failed} 步失败</span>}
         <button
           type="button"
           onClick={() => setCollapsed(true)}
-          title="收起待办清单"
+          title="收起执行步骤"
           className="ui-btn ui-btn--icon -mr-1 ml-auto h-6 w-6 shrink-0 rounded-full"
         >
           <AppIcon name="chevron-down" className="h-3.5 w-3.5" />
@@ -552,7 +552,7 @@ const TodoCard = memo(function TodoCard({ todos }: { todos: SessionTodo[] }) {
       </div>
       <ul className="scrollbar-slim min-h-0 space-y-1.5 overflow-y-auto">
         {todos.map((t) => (
-          <li key={t.seq} className="flex items-start gap-2 text-base leading-relaxed">
+          <li key={t.id} className="flex items-start gap-2 text-base leading-relaxed">
             <TodoMark status={t.status} />
             <span className={`min-w-0 flex-1 ${TODO_TONE[t.status] ?? TODO_TONE.pending}`}>
               {t.content}
@@ -882,9 +882,9 @@ export default function Home({ connErr }: Props) {
   /** 当前可见屏幕独立于会话是否存在；返回首页保留会话，但后台更新不能再切屏。 */
   const [homeView, setHomeView] = useState<'search' | 'conversation'>('search')
   const [msgs, setMsgs] = useState<ChatMsg[]>([])
-  /** 当前会话的个人待办清单（plan-of-record）：TODO 卡片的数据源；
+  /** 当前会话的个人执行步骤（plan-of-record）：TODO 卡片的数据源；
    *  由会话事件（kind=todo）与生成结束（busy→false）驱动刷新（见下方两个效应） */
-  const [todos, setTodos] = useState<SessionTodo[]>([])
+  const [todos, setTodos] = useState<SessionStep[]>([])
   /** 任务段状态（R1）：当前活动段与可恢复段；随会话切换拉取，kind=scene 事件即时刷新 */
   const [sceneState, setSceneState] = useState<SceneState | null>(null)
   const [sceneBusy, setSceneBusy] = useState(false)
@@ -1169,7 +1169,7 @@ export default function Home({ connErr }: Props) {
     })
   }, [sessionId, busy])
 
-  /* 个人待办清单（plan-of-record）：切会话时拉一次，本次生成收尾（busy→false）后再拉一次——
+  /* 个人执行步骤（plan-of-record）：切会话时拉一次，本次生成收尾（busy→false）后再拉一次——
      把生成期间 write_todos 覆盖写入的最终清单刷进来（生成中不刷，免得与在途视图交叠） */
   useEffect(() => {
     if (sessionId === null) {
@@ -1177,7 +1177,7 @@ export default function Home({ connErr }: Props) {
       return
     }
     let alive = true
-    void sessionTodos(sessionId)
+    void sessionSteps(sessionId)
       .then((rows) => {
         if (alive) setTodos(rows)
       })
@@ -1195,7 +1195,7 @@ export default function Home({ connErr }: Props) {
     let alive = true
     const unsubscribe = subscribeSessionEvents((e) => {
       if (e.sessionId !== sessionId || e.kind !== 'todo') return
-      void sessionTodos(sessionId)
+      void sessionSteps(sessionId)
         .then(rows => { if (alive) setTodos(rows) })
         .catch(() => {
           /* 静默：下一轮事件或生成结束时兜底 */
@@ -2090,7 +2090,7 @@ export default function Home({ connErr }: Props) {
           className="relative flex h-[calc(100dvh-8.5rem)] flex-col"
           style={{ height: pageH || undefined, display: showingChat ? undefined : 'none' }}
         >
-          {/* 待办清单悬浮卡片（plan-of-record）：固定在视口右侧、垂直居中，不随消息列表滚动。
+          {/* 执行步骤悬浮卡片（plan-of-record）：固定在视口右侧、垂直居中，不随消息列表滚动。
               外层 pointer-events-none 让卡片四周的空白不挡交互，只有卡片本身可点/可滚 */}
           {todos.length > 0 && (
             <div className="pointer-events-none fixed right-4 top-1/2 z-40 -translate-y-1/2">

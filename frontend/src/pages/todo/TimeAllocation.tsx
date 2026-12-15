@@ -6,7 +6,14 @@ import { duration } from './format'
 import { dayTimeline, type WorkBar } from './workTime'
 import { useServerClock } from './useServerClock'
 
-const COLORS = ['#2f81f7', '#2da44e', '#8250df', '#bf8700', '#db61a2', '#0088a9']
+const COLORS = [
+  'var(--todo-alloc-0)',
+  'var(--todo-alloc-1)',
+  'var(--todo-alloc-2)',
+  'var(--todo-alloc-3)',
+  'var(--todo-alloc-4)',
+  'var(--todo-alloc-5)',
+]
 
 export default function TimeAllocation({ day, receivedAt, filtered, busy, onDetail, onEdit }: {
   day: TodoDayWork; receivedAt: number; filtered: boolean; busy: boolean
@@ -36,7 +43,7 @@ export default function TimeAllocation({ day, receivedAt, filtered, busy, onDeta
     <header className="todo-section-heading"><div><h2>专注时间轴</h2><p className="todo-secondary">{day.day} · {day.zone}</p></div><div className="todo-timeline-zoom" role="group" aria-label="时间轴缩放">{[1, 2, 4].map(value => <button key={value} type="button" aria-pressed={zoom === value} onClick={() => setZoom(value)}>{value === 1 ? '全天' : `${value}×`}</button>)}</div></header>
     <div className="todo-time-summary"><p><strong>{duration(model.total)}</strong><span>{filtered ? '此项目已记录投入' : '已记录投入'}</span></p><p><strong>{model.rows.length}</strong><span>个任务</span></p><p><strong>{model.bars.length}</strong><span>段投入</span></p><p><strong>{duration(model.bars.length ? model.total / model.bars.length : 0)}</strong><span>平均每段</span></p></div>
     <p className="todo-timeline-caption todo-secondary">已记录时长占已过时间 {model.elapsed ? (model.total / model.elapsed * 100).toFixed(1) : '0'}%。{day.hours.length !== 24 ? ` 当日实际为 ${day.hours.length} 小时，重复小时标有时区偏移。` : ''}</p>
-    <div className="todo-timeline-scroll" role="region" aria-label="全天任务时间分布，可横向滚动" tabIndex={0} style={{ '--todo-timeline-axis-width': `${720 * zoom}px` } as CSSProperties}>
+    <div className="todo-timeline-scroll scrollbar-slim" role="region" aria-label="全天任务时间分布，可横向滚动" tabIndex={0} style={{ '--todo-timeline-axis-width': `${720 * zoom}px` } as CSSProperties}>
       <table className="todo-timeline-table"><caption className="sr-only">{day.day} 任务时间分布，上方为时间，左侧为任务</caption><colgroup><col className="todo-timeline-task-col" /><col /></colgroup><thead><tr><th scope="col" className="todo-timeline-corner">任务 / 当日投入</th><th scope="col" className="todo-timeline-axis"><span className="sr-only">时间轴 00:00 至 24:00</span>{ticks.map((tick, index) => <span key={tick.at} className={`todo-timeline-tick${index === 0 ? ' todo-timeline-tick--first' : index === ticks.length - 1 ? ' todo-timeline-tick--last' : ''}`} style={{ left: `${model.at(tick.at)}%` }}>{(zoom > 1 || index % 2 === 0 || index === ticks.length - 1) ? `${tick.label}${day.hours.length !== 24 && index < day.hours.length ? ` ${day.hours[index].label.match(/\((.*)\)/)?.[1] ?? ''}` : ''}` : ''}</span>)}</th></tr></thead><tbody>
         {model.rows.map(row => <tr key={row.id} data-todo-id={row.id}><th scope="row"><button type="button" onClick={() => onDetail(row.id)}>{row.title}</button><small>{row.projectName || '未分类'} · {duration(row.total)} · {row.bars.length} 段</small>{row.completedAt !== null && <small className="todo-timeline-completed-text"><AppIcon name="check" size={12} />{time(row.completedAt)} 完成</small>}</th><td><div className="todo-timeline-track">{grid()}{row.bars.map(bar => barButton(bar))}{row.completedAt !== null && <button type="button" className="todo-timeline-completed" aria-label={`${row.title}，${time(row.completedAt)} 完成`} title={`${time(row.completedAt)} 完成`} style={{ left: `${model.at(row.completedAt)}%` }} onClick={() => onDetail(row.id)}><AppIcon name="check" size={12} /></button>}</div></td></tr>)}
       </tbody></table>

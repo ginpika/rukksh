@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.web.controller;
 
 import cc.ginpika.rukksh.ai.core.MemoryExec;
+import cc.ginpika.rukksh.ai.knowledge.store.GraphStore;
 import cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,9 +17,17 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/memory/graph")
 public class MemoryGraphController {
     private final MemoryGraphStore graph;
+    private final GraphStore knowledge;
 
-    public MemoryGraphController(MemoryGraphStore graph) {
+    public MemoryGraphController(MemoryGraphStore graph, GraphStore knowledge) {
         this.graph = graph;
+        this.knowledge = knowledge.administrativeView();
+    }
+
+    @GetMapping("/topology")
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public GraphStore.Topology topology() {
+        return knowledge.topology();
     }
 
     @GetMapping("/claims/{id}/evidence")

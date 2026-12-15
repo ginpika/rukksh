@@ -2,12 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom'
 import { ChevronRight, Ellipsis, LayoutGrid, Plus, X } from 'lucide-react'
 import { interactLiveBrowser } from '../../api/webSnapshots'
-import { BRAND } from '../../branding'
 import { AppIcon } from '../../components/AppIcon'
 import { removeLiveBrowser, useLiveBrowsers } from '../../components/browserLive'
 import InternalWindow from '../../components/InternalWindow'
-import { RukkshAppearanceButton } from '../../components/RukkshAppearance'
-import { replacePageHash } from '../../shell/pageHistory'
+import { PortalAppearanceContext } from '../../components/portalAppearance'
 import { PageSlot } from '../../theme/overrides'
 import Dashboard from '../Dashboard'
 import Knowledge from '../Knowledge'
@@ -44,6 +42,7 @@ import {
   closeDashboardTab,
   closeOtherDashboardTabs,
   isDraftBrowserRoute,
+  openOrActivateDashboardTab,
   renameDashboardTab,
   type DashboardTab,
   type DashboardTabState,
@@ -51,14 +50,13 @@ import {
 import './dashboardWindow.css'
 
 type Props = {
-  route: string
   tabState: DashboardTabState
   setTabState: React.Dispatch<React.SetStateAction<DashboardTabState>>
   onClose: () => void
 }
 
 function isBleedRoute(route: string): boolean {
-  return route === '/coding' || route === '/graph' || route === '/browser' || route.startsWith('/browser/')
+  return route === '/coding' || route === '/browser' || route.startsWith('/browser/')
 }
 
 function isWorkRoute(route: string): boolean {
@@ -97,7 +95,7 @@ function renderDashboardPage(
     case '/analyze':
       return <div data-page="analyze"><PageSlot route="analyze" props={{}} fallback={<Analyze />} /></div>
     case '/graph':
-      return <div data-page="graph" className="h-full"><PageSlot route="graph" props={{}} fallback={<Graph />} /></div>
+      return <div data-page="graph"><PageSlot route="graph" props={{}} fallback={<Graph />} /></div>
     case '/snapshots':
       return <div data-page="snapshots"><Snapshots /></div>
     case '/multi-agent':
@@ -305,7 +303,7 @@ function QuickTabMenu({
   )
 }
 
-export default function DashboardWindow({ route, tabState, setTabState, onClose }: Props) {
+export default function DashboardWindow({ tabState, setTabState, onClose }: Props) {
   const [maximized, setMaximized] = useState(false)
   const [quickOpen, setQuickOpen] = useState(false)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
@@ -322,19 +320,11 @@ export default function DashboardWindow({ route, tabState, setTabState, onClose 
   useLayoutEffect(() => { tabStateRef.current = tabState }, [tabState])
 
   const { tabs, activeId } = tabState
-  const activeTab = useMemo(
-    () => tabs.find(tab => tab.id === activeId) ?? tabs.find(tab => tab.route === route) ?? tabs[0],
-    [tabs, activeId, route],
-  )
+  const activeTab = tabs.find(tab => tab.id === activeId) ?? tabs[0]
+  const { route } = activeTab
   const homeTab = tabs.find(tab => tab.pinned) ?? tabs[0]
   const dynamicTabs = useMemo(() => tabs.filter(tab => !tab.pinned), [tabs])
   const openRoutes = useMemo(() => new Set(dynamicTabs.map(tab => tab.route)), [dynamicTabs])
-
-  useEffect(() => {
-    const previousTitle = document.title
-    document.title = `${activeTab.title} · ${BRAND.name}`
-    return () => { document.title = previousTitle }
-  }, [activeTab.title])
 
   // Keep the active tab scrolled into view inside the horizontal tab strip.
   useEffect(() => {
@@ -350,33 +340,27 @@ export default function DashboardWindow({ route, tabState, setTabState, onClose 
   }, [activeTab.id])
 
   const openHref = useCallback((href: string) => {
-    const targetHref = href.startsWith('#') ? href : `#${href}`
-    replacePageHash(targetHref)
-  }, [])
+    setTabState(current => openOrActivateDashboardTab(current, href))
+  }, [setTabState])
 
   const openToolHref = useCallback((path: string, fallbackHref: string) => {
     const existing = tabStateRef.current.tabs.find(tab => tab.route === path)
-    replacePageHash(existing ? existing.href : fallbackHref)
-  }, [])
+    openHref(existing?.href ?? fallbackHref)
+  }, [openHref])
 
   const activateTab = useCallback((tab: DashboardTab) => {
     setQuickOpen(false)
-    if (window.location.hash !== tab.href) {
-      replacePageHash(tab.href)
-    } else {
-      setTabState(current => current.activeId === tab.id ? current : { ...current, activeId: tab.id })
-    }
-  }, [setTabState])
+    openHref(tab.href)
+  }, [openHref])
 
   const openNewBrowserTab = useCallback(() => {
     setQuickOpen(false)
     draftBrowserSeq += 1
-    replacePageHash(browserTabHref(`new-${draftBrowserSeq}`))
-  }, [])
+    openHref(browserTabHref(`new-${draftBrowserSeq}`))
+  }, [openHref])
 
   const handleBoundBrowser = useCallback((draftBrowserId: string, realBrowserId: string, title: string) => {
     setTabState(current => bindDraftBrowserTab(current, draftBrowserId, realBrowserId, title).state)
-    replacePageHash(browserTabHref(realBrowserId))
   }, [setTabState])
 
   const closePlaywrightTabIfReal = useCallback((tabRoute: string) => {
@@ -391,20 +375,14 @@ export default function DashboardWindow({ route, tabState, setTabState, onClose 
     scrollByTabRef.current.delete(tabId)
     const closing = tabStateRef.current.tabs.find(tab => tab.id === tabId)
     if (closing) closePlaywrightTabIfReal(closing.route)
-    const { state: next, nextHref } = closeDashboardTab(tabStateRef.current, tabId)
-    tabStateRef.current = next
-    setTabState(next)
-    if (nextHref) replacePageHash(nextHref)
+    setTabState(current => closeDashboardTab(current, tabId).state)
   }, [closePlaywrightTabIfReal, setTabState])
 
   const handleCloseOther = useCallback(() => {
     for (const tab of tabStateRef.current.tabs) {
       if (!tab.pinned && tab.id !== activeTab.id) closePlaywrightTabIfReal(tab.route)
     }
-    const { state: next, nextHref } = closeOtherDashboardTabs(tabStateRef.current, activeTab.id)
-    tabStateRef.current = next
-    setTabState(next)
-    if (nextHref) replacePageHash(nextHref)
+    setTabState(current => closeOtherDashboardTabs(current, activeTab.id).state)
   }, [activeTab.id, closePlaywrightTabIfReal, setTabState])
 
   const handleCloseAll = useCallback(() => {
@@ -412,10 +390,7 @@ export default function DashboardWindow({ route, tabState, setTabState, onClose 
       if (!tab.pinned) closePlaywrightTabIfReal(tab.route)
     }
     scrollByTabRef.current.clear()
-    const { state: next, nextHref } = closeAllDashboardTabs(tabStateRef.current)
-    tabStateRef.current = next
-    setTabState(next)
-    if (nextHref) replacePageHash(nextHref)
+    setTabState(current => closeAllDashboardTabs(current).state)
   }, [closePlaywrightTabIfReal, setTabState])
 
   const setTabTitle = useCallback((tabId: string, title: string) => {
@@ -426,12 +401,13 @@ export default function DashboardWindow({ route, tabState, setTabState, onClose 
     inWindow: true,
     tabs,
     activeTabId: activeTab.id,
+    activeHref: activeTab.href,
     setTabTitle,
     openHref,
     closeTab: handleCloseTab,
     closeAllTabs: handleCloseAll,
     closeWindow: onClose,
-  }), [tabs, activeTab.id, setTabTitle, openHref, handleCloseTab, handleCloseAll, onClose])
+  }), [tabs, activeTab.id, activeTab.href, setTabTitle, openHref, handleCloseTab, handleCloseAll, onClose])
 
   const breadcrumbs = useMemo(
     () => breadcrumbsForDashboardRoute(route, activeTab.title),
@@ -556,42 +532,43 @@ export default function DashboardWindow({ route, tabState, setTabState, onClose 
   )
 
   return (
-    <DashboardWindowProvider value={contextValue}>
-      <InternalWindow
-        label="Dashboard"
-        chrome={tabBar}
-        actions={<RukkshAppearanceButton />}
-        maximized={maximized}
-        onToggleMaximize={() => setMaximized(value => !value)}
-        closeLabel="关闭 Dashboard 窗口"
-        onClose={onClose}
-        className={`dash-win${workSurface ? ' work-surface' : ''}`}
-      >
-        {breadcrumbs.length > 0 && (
-          <nav className="dash-win__crumbbar" aria-label="页面路径">
-            {breadcrumbs.map((crumb, index) => (
-              <span key={`${crumb.label}-${index}`} className="dash-win__crumb">
-                {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
-                {crumb.href ? (
-                  <a href={crumb.href}>{crumb.label}</a>
-                ) : (
-                  <span aria-current="page">{crumb.label}</span>
-                )}
-              </span>
-            ))}
-          </nav>
-        )}
-
-        <div
-          ref={paneRef}
-          className={`dash-win__pane sl-page__main scrollbar-slim${bleed ? ' is-bleed' : ''}`}
-          onScroll={event => {
-            scrollByTabRef.current.set(activeTab.id, event.currentTarget.scrollTop)
-          }}
+    <PortalAppearanceContext value="rukksh-surface">
+      <DashboardWindowProvider value={contextValue}>
+        <InternalWindow
+          label="Dashboard"
+          chrome={tabBar}
+          maximized={maximized}
+          onToggleMaximize={() => setMaximized(value => !value)}
+          closeLabel="关闭 Dashboard 窗口"
+          onClose={onClose}
+          className={`dash-win${workSurface ? ' work-surface' : ''}`}
         >
-          {renderDashboardPage(route, handleBoundBrowser)}
-        </div>
-      </InternalWindow>
-    </DashboardWindowProvider>
+          {breadcrumbs.length > 0 && (
+            <nav className="dash-win__crumbbar" aria-label="页面路径">
+              {breadcrumbs.map((crumb, index) => (
+                <span key={`${crumb.label}-${index}`} className="dash-win__crumb">
+                  {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
+                  {crumb.href ? (
+                    <a href={crumb.href}>{crumb.label}</a>
+                  ) : (
+                    <span aria-current="page">{crumb.label}</span>
+                  )}
+                </span>
+              ))}
+            </nav>
+          )}
+
+          <div
+            ref={paneRef}
+            className={`dash-win__pane sl-page__main scrollbar-slim${bleed ? ' is-bleed' : ''}`}
+            onScroll={event => {
+              scrollByTabRef.current.set(activeTab.id, event.currentTarget.scrollTop)
+            }}
+          >
+            {renderDashboardPage(route, handleBoundBrowser)}
+          </div>
+        </InternalWindow>
+      </DashboardWindowProvider>
+    </PortalAppearanceContext>
   )
 }

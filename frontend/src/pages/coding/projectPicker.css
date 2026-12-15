@@ -90,8 +90,8 @@
 .coding-picker-button.is-primary:not(:disabled):hover { background: var(--sl-accent-hover); }
 .coding-project-picker :is(button, input):disabled { cursor: default; opacity: .55; }
 
-.coding-project-picker :is(button, a, input, summary):focus-visible {
-  outline: 2px solid var(--sl-link);
+.coding-project-picker :is(button, a, summary):focus-visible {
+  outline: 2px solid var(--sl-focus-line);
   outline-offset: 1px;
 }
 
@@ -123,7 +123,7 @@
   font: inherit;
 }
 
-.coding-picker-field :is(input, button[role='combobox']):focus { border-color: var(--sl-link); }
+.coding-picker-field :is(input, button[role='combobox']):focus { border-color: var(--sl-focus-line); outline: none; }
 .coding-picker-field input::placeholder,
 .coding-picker-field button[role='combobox'] svg { color: var(--sl-muted); }
 
@@ -258,7 +258,7 @@
 
 .coding-picker-remove:not(:disabled):hover { color: var(--sl-danger); }
 
-@media (max-width: 34rem) {
+@container (max-width: 34rem) {
   .coding-picker-field :is(input, button[role='combobox']) { font-size: 1rem; }
   .coding-picker-project { grid-template-columns: auto minmax(0, 1fr); gap: .25rem .5rem; }
   .coding-picker-project-meta { grid-column: 2; }

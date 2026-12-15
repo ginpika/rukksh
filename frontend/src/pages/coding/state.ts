@@ -1,4 +1,4 @@
-import type { CodingEvent } from '../../api/coding'
+import type { CodingEvent, CodingRun } from '../../api/coding'
 
 /** Older attempt deltas remain in the audit log but must not become the new answer. */
 export function currentAttemptText(events: CodingEvent[], attempt: number, executionId?: string): string {
@@ -23,4 +23,26 @@ export function currentAttemptText(events: CodingEvent[], attempt: number, execu
     } catch { /* Ignore malformed audit rows. */ }
   }
   return [...textByRound.values()].join('')
+}
+
+export const ACTIVE = new Set(['QUEUED', 'PREPARING', 'RUNNING', 'WAITING_AGENTS', 'VERIFYING', 'CANCELLING', 'ACCEPTING'])
+
+export const STATUS: Record<string, string> = { QUEUED: '等待开始', PREPARING: '准备项目', RUNNING: 'Agent 工作中', VERIFYING: '验证中', REVIEWABLE: '等待审阅', CANCELLING: '正在停止', CANCELLED: '已停止', PAUSED: '已暂停', FAILED: '执行失败', INTERRUPTED: '已中断', ACCEPTING: '应用变更中', COMPLETED: '变更已应用' }
+
+STATUS.WAITING_AGENTS = '等待子 Agent'
+
+export function codingStatus(run: Pick<CodingRun, 'mode' | 'status'> & { artifactHash?: string | null }) {
+  if (run.mode === 'PLAN' && run.status === 'REVIEWABLE') return '分析已完成'
+  if (run.mode === 'INTERACTIVE' && run.status === 'COMPLETED' && !run.artifactHash) return '已完成'
+  return STATUS[run.status] || run.status
+}
+
+/** REST backfill and the live stream may deliver the same range in either order. */
+export function mergeCodingEvents(current: CodingEvent[], batch: CodingEvent[]): CodingEvent[] {
+  if (!batch.length) return current
+  const last = current.at(-1)?.id ?? 0
+  if (batch.length === 1 && batch[0].id > last) return [...current, batch[0]]
+  const byId = new Map(current.map(event => [event.id, event]))
+  for (const event of batch) if (!byId.has(event.id)) byId.set(event.id, event)
+  return byId.size === current.length ? current : [...byId.values()].sort((a, b) => a.id - b.id)
 }

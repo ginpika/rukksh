@@ -85,6 +85,12 @@ export default function Import() {
   return (
     <div className="kn-page kn-page--reading">
       <Toast kind="error" message={toast} onClose={() => setToast(null)} />
+      <div className="kn-head">
+        <div>
+          <h2 className="kn-head__title">导入文档</h2>
+          <p className="kn-head__desc">粘贴 Markdown 或纯文本入库，系统将自动分块并支持后续图谱提取。</p>
+        </div>
+      </div>
       <DraftNotice dirty={draftState.dirty} onDiscard={draftState.discard} disabled={importing} />
 
       <div className="kn-stack kn-import">

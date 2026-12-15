@@ -13,7 +13,7 @@ export default function MemoryFilters({ values, change, clear, count }: { values
     owner: [{ value: '', label: '全部归属' }, ...Object.entries(ownerNames).map(([value, label]) => ({ value, label }))],
     domain: [{ value: '', label: '全部内容域' }, ...Object.entries(domainNames).map(([value, label]) => ({ value, label }))],
     identity: [{ value: '', label: '全部身份' }, ...Object.entries(identityNames).map(([value, label]) => ({ value, label }))],
-    state: [{ value: '', label: '全部状态' }, ...['有效', '已取代', '已过期', '已归档', '已撤销', '冲突', '不可注入'].map(value => ({ value, label: value }))],
+    state: [{ value: '', label: '全部状态' }, ...['有效', '已取代', '已过期', '已归档', '已撤销', '冲突', '尚未生效', '状态已结束', '不可注入'].map(value => ({ value, label: value }))],
   }
   const labels: Record<keyof CatalogFilters, string> = { search: '搜索', layer: '层级', range: '范围', owner: '归属', domain: '内容域', identity: '身份', state: '状态' }
   return <div className="mem-filter-bar">

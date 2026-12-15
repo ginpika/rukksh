@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class ManagePersonalTodosTool implements AiTool {
     public static final String NAME = "manage_personal_todos";
-    private static final List<String> ACTIONS = List.of("create", "update", "complete", "drop", "reopen",
+    private static final List<String> ACTIONS = List.of("create", "link", "update", "complete", "drop", "reopen",
             "start_timer", "stop_timer", "add_focus", "update_focus", "delete_focus", "save_day_note");
 
     @Override public String name() { return NAME; }
@@ -25,7 +25,7 @@ public class ManagePersonalTodosTool implements AiTool {
 
     @Override
     public String description() {
-        return "管理用户的个人待办与时间投入。create 创建，update 只修改提供的字段；"
+        return "会话待办、项目和看板共用同一条待办。create 创建并关联当前普通单聊，省略 project_id 时沿用会话项目；已有待办用 link 加入本会话，避免重复创建。update 只修改提供的字段；"
                 + "complete 完成、drop 放下、reopen 重新打开。start_timer 开始或切换实际计时，stop_timer 停止指定计时；"
                 + "add_focus 补记投入，update_focus 修正已停止的投入，delete_focus 删除已停止的投入；"
                 + "save_day_note 新建或更新每日记录，body 为空字符串可清空。读取 read_personal_todos 获取实际 ID、version 和当前活动计时。"

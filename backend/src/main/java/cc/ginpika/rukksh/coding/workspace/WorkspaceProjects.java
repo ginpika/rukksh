@@ -67,7 +67,37 @@ public class WorkspaceProjects {
         if(repo==null || binding==null){throw new DomainException(DomainException.ErrorKind.NOT_FOUND,"编程项目不存在");}
         var target=terminals.targetById(binding.workspaceId()).orElse(null);
         boolean recentHidden=jdbc.queryForObject("SELECT COUNT(*) FROM coding_hidden_recent_project WHERE repository_id=?",Integer.class,id)>0;
-        return new CodingProject(id,repo.name(),binding.workspaceId(),target==null?"工作空间已删除":target.name(),target==null?"unknown":target.kind(),binding.directory(),repo.validationCommand(),target!=null && target.enabled() && !LocalExecTarget.KIND.equals(target.kind()) && fingerprint(target).equals(binding.fingerprint()),repo.createdAt(),recentHidden);
+        return new CodingProject(id,repo.name(),binding.workspaceId(),target==null?"工作空间已删除":target.name(),target==null?"unknown":target.kind(),binding.directory(),repo.validationCommand(),target!=null && target.enabled() && !LocalExecTarget.KIND.equals(target.kind()) && fingerprint(target).equals(binding.fingerprint()),repo.createdAt(),recentHidden,binding.root());
+    }
+    // Only inspect refs in the original workspace. Never scan files or contact the remote.
+    private static final String GIT_INFO = """
+            unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+            export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1
+            while [ ! -e .git ]; do
+                if [ "$(pwd -P)" = "$base" ]; then echo NONE; exit 0; fi
+                cd -P .. || exit 1
+            done
+            if ! command -v git >/dev/null 2>&1; then echo MISSING; exit 0; fi
+            test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
+            branch=$(git symbolic-ref -q --short HEAD || true)
+            commit=$(git rev-parse --verify --quiet --short=8 HEAD || true)
+            upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
+            printf 'OK\\n%s\\n%s\\n%s\\n' "$branch" "$commit" "$upstream"
+            """;
+
+    public ProjectGit git(String owner, String projectId) {
+        project(owner, projectId);
+        Binding b = binding(projectId);
+        var target = boundTarget(b, true);
+        String output = checked(target, guard(b.directory(), b.root()) + GIT_INFO, 4096, 8000);
+        String[] fields = output.split("\\R", -1);
+        if (fields[0].equals("NONE") || fields[0].equals("MISSING")) {
+            return new ProjectGit(fields[0], null, null, null);
+        }
+        if (!fields[0].equals("OK") || fields.length < 4 || (fields[1].isEmpty() && fields[2].isEmpty())) {
+            throw bad("无法读取 Git 仓库信息");
+        }
+        return new ProjectGit("OK", fields[1], fields[2], fields[3]);
     }
     public CodingProject open(String owner,OpenProject req){
         if(req==null){throw bad("请选择工作空间与项目目录");}

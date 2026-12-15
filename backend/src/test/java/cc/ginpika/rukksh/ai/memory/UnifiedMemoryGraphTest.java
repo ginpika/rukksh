@@ -34,6 +34,56 @@ class UnifiedMemoryGraphTest {
     }
     static MemoryExec exec(String agent,String project,String session) {return MemoryExec.chat(agent,project,session,null,"turn",MemoryIdentity.REAL);}
 
+    @Test void defaultKnowledgeGraphOpensAtMostConnectedEntity() throws Exception {
+        try (var f = new Fixture()) {
+            var admin = f.view.administrativeView();
+            for (String name : List.of("A", "B", "C")) admin.upsertEntity("CONCEPT", name, List.of(), null);
+            String hub = admin.byName("C").id();
+            admin.upsertRelation(hub, "uses", admin.byName("A").id(), null);
+            admin.upsertRelation(admin.byName("B").id(), "uses", hub, null);
+            assertEquals(hub, admin.hubs(1).getFirst().id());
+        }
+    }
+
+    @Test void memoryTopologyKeepsClaimAndEndpointIdsWithoutRevivingWithdrawnRelations() throws Exception {
+        try (var f = new Fixture()) {
+            long first = f.item("first", "p", "a", "s", "REAL");
+            long second = f.item("other", "q", "a", "s2", "REAL");
+            var triples = new ObjectMapper().readTree("[{\"subject\":\"service\",\"predicate\":\"uses\",\"object\":\"database\"}]");
+            f.items.attachTriples(first, triples);
+            f.items.attachTriples(second, triples);
+            f.view.upsertEntity("CONCEPT", "isolated", List.of(), null);
+            var admin = f.view.administrativeView();
+            assertThrows(IllegalStateException.class, f.view::topology);
+            var graph = admin.topology();
+            assertEquals(5, graph.nodes().size());
+            assertEquals(2, graph.edges().size());
+            assertNull(graph.edges().getFirst().sourceClaim());
+            assertEquals(2, graph.edges().stream().map(GraphStore.Link::from).distinct().count());
+            f.items.setStatus(first, "revoked");
+            var edge = admin.topology().edges().getFirst();
+            assertEquals(1, admin.topology().edges().size());
+            assertEquals(second, edge.claimId());
+            assertEquals("uses", edge.predicate());
+            f.jdbc.update("UPDATE graph_entity SET retired=1 WHERE id=?", edge.to());
+            assertTrue(admin.topology().edges().isEmpty());
+        }
+    }
+
+    @Test void galaxyWorkPagesKeepClosedAndDistilledRowsAcrossUpdates() throws Exception {
+        try (var f = new Fixture()) {
+            var store = new MemoryWorkStore(f.jdbc);
+            long a = store.add("s", null, "a", null, "progress", null, "one", null, null, 1L);
+            long b = store.add("s", null, "a", null, "tool_result", null, "two", null, null, null);
+            store.setStatus(b, "closed");
+            var page = store.observedBefore(0, 1);
+            assertEquals("closed", page.getFirst().status());
+            store.setStatus(a, "distilled");
+            assertEquals("distilled", store.observedBefore(page.getFirst().id(), 1).getFirst().status());
+            assertTrue(store.observedBefore(a, 1).isEmpty());
+        }
+    }
+
     @Test void oldestFactRemainsSearchableAmongOneHundredThousandNewerFacts() throws Exception {
         try(var f=new Fixture()) {
             long target=f.item("orbital-protocol","p","a",null,"REAL");

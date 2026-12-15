@@ -5,13 +5,14 @@ import {
 } from '../api/webSnapshots'
 import { navigationUrl, readableUrl } from '../api/readableUrl'
 import { loginUrlOf } from '../api/client'
+import { AppIcon } from './AppIcon'
 import SnapshotReader from './SnapshotReader'
 import { Select } from './Select'
 import { bindBrowserWheel, type BrowserWheel } from './browserWheel'
 
-export const WEB_FIELD = 'ui-input w-full rounded-lg border border-line bg-bg px-3 py-2.5 text-sm text-fg placeholder:text-hint disabled:opacity-50'
-const WEB_BUTTON_BASE = 'inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50'
-export const WEB_BUTTON = `${WEB_BUTTON_BASE} border-line bg-bg text-fg hover:border-accent hover:bg-accent/5`
+export const WEB_FIELD = 'ui-input w-full rounded-lg border border-line bg-[var(--sl-panel)] px-3 py-2 text-sm text-fg placeholder:text-hint disabled:opacity-50'
+const WEB_BUTTON_BASE = 'inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50'
+export const WEB_BUTTON = `${WEB_BUTTON_BASE} border-line bg-[var(--sl-panel)] text-fg hover:border-line-strong hover:bg-[var(--sl-hover)] aria-pressed:border-accent aria-pressed:bg-[var(--sl-accent-soft)] aria-pressed:text-accent`
 export const WEB_PRIMARY = `${WEB_BUTTON_BASE} border-accent bg-accent text-accent-fg hover:bg-accent-hover`
 const INITIAL_INSTRUCTION = '保留有长期价值的知识、分析与论据。检查来源、时效和正文完整性；区分事实与作者观点，保留条件、反例和局限，每个论点引用正文。'
 const SCROLL_BUSY = '正在滚动网页…'
@@ -105,7 +106,7 @@ export default function BrowserWorkspace({ chatSessionId, onSaved }: { chatSessi
         <p className="text-sm text-muted">跟随 Agent 的网页研究过程，画面每 4 秒更新。</p>
         <button type="button" className={WEB_BUTTON} onClick={() => void refresh()}>刷新画面</button>
       </div>
-      {error && <p role="alert" className="rounded-lg border border-red-400/30 bg-red-400/5 p-3 text-sm text-fg">{error}</p>}
+      {error && <p role="alert" className="rounded-lg border border-danger/35 bg-danger-soft p-3 text-sm text-fg">{error}</p>}
       {views.length > 1 && <div className="flex flex-wrap gap-2">{views.map(v => <button key={v.browserId} type="button" className={WEB_BUTTON} aria-pressed={view?.browserId === v.browserId} onClick={() => setView(v)}>{v.title || '浏览器'}</button>)}</div>}
       {view ? <BrowserScreen view={view} /> : <div className="rounded-xl border border-dashed border-line p-12 text-center text-sm text-muted">Agent 尚未打开浏览器。可在会话中要求它搜索 Google、阅读网页并保存有价值的快照。</div>}
       <a href="#/snapshots" className="inline-flex text-sm font-medium text-accent hover:underline">查看已保存的快照 →</a>
@@ -114,24 +115,43 @@ export default function BrowserWorkspace({ chatSessionId, onSaved }: { chatSessi
 
   return (
     <div className="space-y-5">
-      <form onSubmit={open} className="rounded-xl border border-line bg-bg p-4 shadow-sm sm:p-5">
+      <form onSubmit={open} className="rounded-xl border border-line bg-[var(--sl-panel)] p-4 sm:p-5">
         <label htmlFor="snapshot-url" className="mb-2 block text-sm font-medium text-fg">网页地址</label>
         <div className="flex flex-col gap-3 sm:flex-row">
           <input id="snapshot-url" type="url" required placeholder="https://…" value={url} onChange={e => setUrl(readableUrl(e.target.value))} onBlur={() => setUrl(readableUrl(url))} className={`${WEB_FIELD} flex-1`} disabled={!!busy} />
           <button type="submit" className={`${WEB_PRIMARY} shrink-0`} disabled={!!busy || !url.trim()}>获取正文快照</button>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-faint">打开网页后先提取正文；你可以检查内容、按指令蒸馏，再保存到本地知识库。</p>
-        <fieldset className="mt-4 rounded-lg border border-line p-3" disabled={!!busy}>
-          <legend className="px-1 text-xs font-medium text-muted">快照包含的媒体</legend>
-          <div className="flex flex-wrap gap-x-6 gap-y-3">{([['images', '图片'], ['audio', '音频'], ['video', '视频']] as const).map(([key, label]) =>
-            <label key={key} className="inline-flex cursor-pointer items-center gap-2 text-sm text-fg"><input type="checkbox" checked={media[key]} onChange={e => changeMedia(key, e.target.checked)} className="h-4 w-4 rounded border-line accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed" />{label}</label>
-          )}</div>
+        <fieldset className="mt-4 border-t border-line pt-3.5" disabled={!!busy}>
+          <legend className="sr-only">快照包含的媒体</legend>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-1 text-xs font-medium text-muted">包含媒体</span>
+            {([['images', '图片'], ['audio', '音频'], ['video', '视频']] as const).map(([key, label]) => (
+              <label
+                key={key}
+                className={`relative inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  media[key]
+                    ? 'border-accent/50 bg-[var(--sl-accent-soft)] text-accent'
+                    : 'border-line bg-[var(--sl-side)] text-muted hover:border-line-strong hover:text-fg'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={media[key]}
+                  onChange={e => changeMedia(key, e.target.checked)}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+                <AppIcon name={media[key] ? 'check' : 'plus'} size={12} />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
           <p className="mt-2 text-xs leading-relaxed text-faint">切换选项会重新提取并更新预览，同时重置蒸馏草稿。保存的媒体可离线阅读或播放；大文件、流媒体及嵌入播放器可能无法保存。</p>
         </fieldset>
       </form>
       {busy && busy !== SCROLL_BUSY && <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted"><span className="h-2 w-2 animate-pulse rounded-full bg-accent" />{busy}</p>}
-      {error && <p role="alert" className="rounded-lg border border-red-400/30 bg-red-400/5 p-3 text-sm text-fg">{error}</p>}
-      {view && <section className="space-y-3 rounded-xl border border-line bg-bg p-4">
+      {error && <p role="alert" className="rounded-lg border border-danger/35 bg-danger-soft p-3 text-sm text-danger">{error}</p>}
+      {view && <section className="space-y-3 rounded-xl border border-line bg-[var(--sl-panel)] p-4">
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={WEB_BUTTON} disabled={!!busy} onClick={() => void act({ action: 'back' })}>后退</button>
           <button type="button" className={WEB_BUTTON} disabled={!!busy} onClick={() => void act({ action: 'read' })}>刷新观察</button>
@@ -143,8 +163,8 @@ export default function BrowserWorkspace({ chatSessionId, onSaved }: { chatSessi
         <BrowserScreen view={view} scrolling={busy === SCROLL_BUSY} disabled={!!busy && busy !== SCROLL_BUSY} onScroll={async movement => {
           if (!await act({ action: 'scroll', ...movement }, SCROLL_BUSY)) throw new Error('滚动未完成')
         }} />
-        <details className="rounded-lg border border-line p-3">
-          <summary className="cursor-pointer text-sm font-medium text-fg">页面操作 · 链接与输入框</summary>
+        <details className="sl-disclosure rounded-lg border border-line p-3">
+          <summary className="flex items-center gap-1.5 text-sm font-medium text-fg"><AppIcon name="chevron-right" size={14} className="sl-disclosure__chevron" /><span>页面操作 · 链接与输入框</span></summary>
           <div className="mt-3 flex flex-col gap-2 sm:flex-row">
             <Select label="网页元素" className="w-full sm:w-1/2" value={ref} onChange={setRef} disabled={!!busy} searchable size="compact" options={[{ value: '', label: '选择可操作元素' }, ...view.elements.map(e => ({ value: e.ref, label: `${e.tag} · ${e.label || readableUrl(e.href) || e.ref}` }))]} />
             <input aria-label="输入到网页的文字" className={WEB_FIELD} value={input} onChange={e => setInput(e.target.value)} placeholder="输入文字" disabled={!!busy} />
@@ -158,7 +178,7 @@ export default function BrowserWorkspace({ chatSessionId, onSaved }: { chatSessi
       </section>}
       {capture && draft && <section className="space-y-4 rounded-xl border border-line bg-bg p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold text-fg">核查与蒸馏</h2><span className="text-xs text-faint">{capture.paragraphs.length} 段正文 · {capture.paragraphs.reduce((n, p) => n + p.text.length, 0).toLocaleString()} 字符</span></div>
-        {capture.warnings.length > 0 && <ul className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-sm text-fg">{capture.warnings.map(w => <li key={w}>{w}</li>)}</ul>}
+        {capture.warnings.length > 0 && <ul className="space-y-1 rounded-lg border border-warn/35 bg-warn-soft p-3 text-sm text-fg">{capture.warnings.map(w => <li key={w}>{w}</li>)}</ul>}
         <label className="block text-sm font-medium text-fg">筛选与蒸馏指令<textarea className={`${WEB_FIELD} mt-2 min-h-24`} value={instruction} maxLength={4000} onChange={e => setInstruction(e.target.value)} disabled={!!busy || !!saved} /></label>
         <button type="button" className={WEB_BUTTON} disabled={!!busy || !!saved} onClick={() => void run('模型正在核查正文并生成带引用的论点…', async () => {
           const result = await distillCapture(capture.captureId, instruction); if (mounted.current) setDraft(result)
@@ -196,9 +216,9 @@ function BrowserScreen({ view, onScroll, disabled = false, scrolling = false }: 
       <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium text-fg">{view.title || '浏览器'}</p><p className="truncate text-xs text-faint" title={readableUrl(view.url)}>{readableUrl(view.url)}</p></div>
       {onScroll && <div role="status" aria-live="polite" className="flex h-5 w-28 shrink-0 items-center justify-end gap-2 text-xs text-muted"><span className={`h-1.5 w-1.5 shrink-0 rounded-full bg-accent ${scrolling ? 'animate-pulse' : 'invisible'}`} /><span>{scrolling ? '正在滚动网页…' : ''}</span></div>}
     </div>
-    {view.blocked && <p role="alert" className="border-b border-amber-500/30 bg-amber-500/5 p-3 text-sm text-fg">网页要求验证或拒绝访问，暂时不能提取正文。请处理后重试，或更换来源。</p>}
+    {view.blocked && <p role="alert" className="border-b border-warn/35 bg-warn-soft p-3 text-sm text-fg">网页要求验证或拒绝访问，暂时不能提取正文。请处理后重试，或更换来源。</p>}
     <div ref={surface} title={onScroll ? '在画面上使用鼠标滚轮浏览网页' : undefined}>
-      {view.screenshot ? <img src={`data:image/jpeg;base64,${view.screenshot}`} alt={`浏览器画面：${view.title}`} draggable={false} width={1280} height={800} className="block h-auto w-full bg-white" /> : <pre className="max-h-96 overflow-auto whitespace-pre-wrap p-4 text-sm text-muted">{view.text}</pre>}
+      {view.screenshot ? <img src={`data:image/jpeg;base64,${view.screenshot}`} alt={`浏览器画面：${view.title}`} draggable={false} width={1280} height={800} className="block h-auto w-full bg-bg" /> : <pre className="scrollbar-slim max-h-96 overflow-auto whitespace-pre-wrap p-4 text-sm text-muted">{view.text}</pre>}
     </div>
   </div>
 }

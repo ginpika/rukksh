@@ -1,3 +1,4 @@
+import { WorkInbox } from './todo/ProjectWork'
 import { useState, type ReactNode } from 'react'
 import { listProjects } from '../api/client'
 import { getTodoOverview, type TodoItem, type TodoOverview } from '../api/todo'
@@ -15,7 +16,7 @@ const loadTodos = (signal: AbortSignal) => getTodoOverview('', signal)
 const shortcuts: { label: string; icon: AppIconName; href: string }[] = [
   { label: '项目', icon: 'folder-open', href: workProjectsHref() },
   { label: '待办', icon: 'todo', href: workTasksHref() },
-  { label: 'AI IDE', icon: 'code', href: codingPickerHref },
+  { label: 'IDE', icon: 'code', href: codingPickerHref },
 ]
 
 function taskPriority(item: TodoItem, overview: TodoOverview) {
@@ -89,6 +90,7 @@ export default function WorkHome() {
           ))}
         </ul>
       </nav>
+      <WorkInbox />
       <div className="work-entry__previews">
         <WorkSection
           title="最近更新的项目"

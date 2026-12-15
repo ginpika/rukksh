@@ -1,27 +1,12 @@
-.sl-page:has(> .sl-page__main > [data-page='multi-agent']) {
-  display: grid;
-  /* Equal outer rows center the scroll area on the page, with room for the header. */
-  grid-template-rows: minmax(auto, 1fr) minmax(0, max-content) minmax(0, 1fr);
-}
-
-.sl-page:has(> .sl-page__main > [data-page='multi-agent']) > .sl-page__header {
-  align-self: start;
-}
-
 .agent-roster {
   width: 100%;
   max-width: 68rem;
   margin-inline: auto;
-  padding: 1.5rem clamp(1rem, 4vw, 2rem);
-}
-
-.agent-roster:has(> .agent-roster__grid) {
-  display: grid;
-  grid-template-rows: 1fr auto 1fr;
+  padding: 1.25rem clamp(1rem, 4vw, 2rem) 2rem;
 }
 
 .agent-roster__count {
-  margin: 0 0 .75rem;
+  margin: 0 0 .875rem;
   color: var(--sl-muted);
   font-size: .8125rem;
   line-height: 1.5;
@@ -29,7 +14,7 @@
 
 .agent-roster__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
   gap: .75rem;
   margin: 0;
   padding: 0;
@@ -42,22 +27,23 @@
   display: flex;
   flex: 1;
   min-width: 0;
-  min-height: 7rem;
+  min-height: 7.25rem;
   flex-direction: column;
   justify-content: space-between;
   gap: .75rem;
   padding: 1rem;
   border: 1px solid var(--sl-line);
-  border-radius: .5rem;
+  border-radius: 12px;
   background: var(--sl-panel);
   color: var(--sl-fg);
   text-decoration: none;
   overflow-wrap: anywhere;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
 
 .agent-roster__card:hover {
   border-color: var(--sl-line-strong);
-  background: var(--sl-side);
+  background: var(--sl-hover);
 }
 
 .agent-roster__identity,
@@ -69,15 +55,15 @@
 
 .agent-roster__identity { align-items: flex-start; gap: .75rem; }
 .agent-roster__avatar { display: flex; flex: none; --ui-card-fill: var(--sl-panel); }
-.agent-roster__card:hover .agent-roster__avatar { --ui-card-fill: var(--sl-side); }
+.agent-roster__card:hover .agent-roster__avatar { --ui-card-fill: var(--sl-hover); }
 .agent-roster__profile { min-width: 0; }
 .agent-roster__heading { flex-wrap: wrap; gap: .25rem .5rem; }
 .agent-roster__name { min-width: 0; font-size: 1rem; font-weight: 600; line-height: 1.5; }
 
 .agent-roster__badge {
-  padding: 0 .4rem;
+  padding: 0 .45rem;
   border: 1px solid var(--sl-line);
-  border-radius: 1rem;
+  border-radius: 999px;
   color: var(--sl-muted);
   font-size: .75rem;
   line-height: 1.5;
@@ -95,7 +81,10 @@
   line-height: 1.5;
 }
 
-.agent-roster__meta > span { min-width: 0; }
+.agent-roster__meta > span:first-child { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-roster__status { display: inline-flex; flex: none; align-items: center; gap: .375rem; }
+.agent-roster__status.is-working { color: var(--sl-accent); font-weight: 500; }
+.agent-roster__status.is-working > i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 .agent-roster__card--new {
   display: grid;
@@ -110,8 +99,8 @@
   text-align: center;
 }
 
-.agent-roster__card--new:hover { color: var(--sl-link); }
+.agent-roster__card--new:hover { color: var(--sl-fg); border-color: var(--sl-line-strong); background: var(--sl-hover); }
 
-@media (max-width: 42rem) {
+@container (max-width: 42rem) {
   .agent-roster__card--new { font-size: 1rem; }
 }

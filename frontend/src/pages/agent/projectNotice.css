@@ -1,0 +1,30 @@
+.project-notice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .55rem;
+  width: min(100%, 38rem);
+  padding: clamp(.85rem, 3%, 1.2rem);
+  border: 1px solid var(--sl-line);
+  border-radius: 1rem;
+  color: var(--sl-fg);
+  background: var(--sl-panel);
+  overflow-wrap: anywhere;
+  font-size: .94rem;
+  line-height: 1.65;
+}
+.project-notice header, .project-notice a { display: flex; align-items: center; gap: .35rem; color: var(--sl-accent); }
+.project-notice header { flex-wrap: wrap; }
+.project-notice header strong { flex: 1; min-width: 5rem; }
+.project-notice a { font-size: .84rem; width: fit-content; }
+.project-notice a:hover { text-decoration: underline; }
+.project-notice small { color: var(--sl-muted); font-size: .82rem; }
+.project-notice h4, .project-notice strong { font-weight: 600; }
+.project-notice h4 { font-size: 1rem; }
+.project-notice p { white-space: pre-wrap; margin: 0; }
+.project-notice summary { color: var(--sl-muted); cursor: pointer; font-size: .88rem; }
+.project-notice ol { list-style: decimal; padding-inline-start: 1.4rem; }
+.project-notice form { margin: .2rem 0 0; padding: .85rem; }
+.project-notice form button { color: var(--sl-on-accent); background: var(--sl-accent); }
+.project-notice__answered { border-top: 1px solid var(--sl-line); padding-top: .65rem; }
+.project-notice__answered strong { font-size: .86rem; color: var(--sl-accent); }
+.project-notice [role=alert] { color: var(--sl-danger); }

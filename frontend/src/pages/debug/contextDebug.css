@@ -3,7 +3,7 @@
   --c-hint: var(--sl-muted);
   --c-info: var(--sl-link);
   --c-ok: var(--sl-accent);
-  --c-warn: #9a6700;
+  --c-warn: var(--sl-warn);
   --c-secondary: var(--sl-link);
   --c-surface-container-low: var(--sl-side);
   --c-surface-container: var(--sl-hover);
@@ -15,8 +15,6 @@
   --ui-fs-xs: .8125rem;
   letter-spacing: normal;
 }
-
-:root[data-scheme='dark'] .ctx-debug { --c-warn: #e3b341; }
 
 .ctx-debug {
   --ctx-debug-toolbar-height: 3rem;
@@ -87,10 +85,10 @@
   border-color: var(--sl-line);
   border-radius: 8px;
   background: var(--sl-panel);
-  box-shadow: 0 8px 24px rgb(0 0 0 / .18);
+  box-shadow: var(--sl-shadow-popover);
 }
 
-.ctx-debug-popover [role='option'][data-highlighted='true'] {
+.ctx-debug-popover [role='option'][data-highlighted='true']:not([aria-selected='true']) {
   background: var(--sl-hover);
   color: var(--sl-fg);
 }
@@ -141,7 +139,7 @@
   font-weight: 600;
   white-space: nowrap;
 }
-.ctx-debug-tabs > button:hover { background: var(--sl-side); color: var(--sl-fg); }
+.ctx-debug-tabs > button:hover { background: var(--sl-hover); color: var(--sl-fg); }
 .ctx-debug-tabs > button[aria-selected='true'] { border-bottom-color: var(--sl-accent); color: var(--sl-fg); }
 
 .ctx-debug-button,
@@ -196,7 +194,8 @@
   cursor: pointer;
 }
 .ctx-debug-capacity > summary::-webkit-details-marker { display: none; }
-.ctx-debug-capacity > summary:hover { background: var(--sl-side); border-radius: inherit; }
+.ctx-debug-capacity > summary:hover { background: var(--sl-hover); border-radius: 7px; }
+.ctx-debug-capacity[open] > summary:hover { border-radius: 7px 7px 0 0; }
 .ctx-debug-capacity > summary > svg { flex: none; color: var(--sl-muted); }
 .ctx-debug-capacity[open] > summary > svg { transform: rotate(180deg); }
 .ctx-debug-capacity__label { font-weight: 600; }
@@ -248,7 +247,7 @@
   scroll-margin-block-start: calc(var(--ctx-debug-toolbar-height) + .5rem);
 }
 
-@media (min-width: 44rem) {
+@container (min-width: 44rem) {
   .ctx-debug-session {
     grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
   }
@@ -258,7 +257,7 @@
   }
 }
 
-@media (max-width: 42rem) {
+@container (max-width: 42rem) {
   .ctx-debug { font-size: 1rem; }
   .ctx-debug-session { padding: .75rem; }
   .ctx-debug-session-id { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; }

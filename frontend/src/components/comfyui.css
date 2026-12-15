@@ -1,23 +1,23 @@
-/* 本模块遵循 docs/ui-design-font-size.md；浮窗和下拉经 portal 渲染，分别设置字号。 */
+/* 与设置页（14px 桌面 / 16px 窄屏）统一字体阶梯，保持所有正文 >= 12px。 */
 .comfyui-panel,
 .comfyui-form,
 .comfyui-select {
-  --ui-btn-fs: 14px;
-  font-size: 16px;
+  --ui-btn-fs: 13px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
 .comfyui-panel h2,
 .comfyui-panel h3 {
-  font-size: 18px;
-  line-height: 26px;
+  font-size: 15px;
+  line-height: 22px;
 }
 
 .comfyui-panel .text-base,
 .comfyui-form .text-base,
 .comfyui-form input,
 .comfyui-form textarea {
-  font-size: 16px;
+  font-size: 14px;
 }
 
 .comfyui-panel .text-sm,
@@ -26,7 +26,7 @@
 .comfyui-form button,
 .comfyui-select button,
 .comfyui-select input {
-  font-size: 14px;
+  font-size: 13px;
   line-height: 20px;
 }
 

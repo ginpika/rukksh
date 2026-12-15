@@ -17,6 +17,7 @@ import { AppIcon } from '../components/AppIcon'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import FloatWindow from '../components/FloatWindow'
+import { useConfirmDialog } from '../components/useConfirmDialog'
 import { Control, IconPalette, btnDanger, btnQuiet } from '../components/ui'
 import { normalizeHex } from './color'
 import { FONT_STACKS, THEME_META } from './layers'
@@ -313,6 +314,7 @@ function EfGlobalTab({ overridden }: { overridden: boolean }) {
   const st = useThemeState()
   const { seed } = st.override
   const base = rawSeed(st.themeId, st.scheme)
+  const { confirm: confirmReset, dialog: resetDialog } = useConfirmDialog()
 
   return (
     <div className="p-3.5">
@@ -415,16 +417,21 @@ function EfGlobalTab({ overridden }: { overridden: boolean }) {
         <span className="flex-1" />
         <button
           type="button"
-          onClick={() => {
-            if (window.confirm('恢复出厂设置将重置主题、外观与全部覆盖。继续？')) {
-              themeActions.reset()
-            }
+          onClick={async () => {
+            const ok = await confirmReset({
+              title: '恢复主题出厂设置？',
+              description: '将重置当前主题、浅/深色外观与全部自定义色板和字体覆盖。',
+              confirmLabel: '确认恢复',
+              danger: true,
+            })
+            if (ok) themeActions.reset()
           }}
           className={`shrink-0 ${btnDanger()}`}
         >
           恢复出厂
         </button>
       </div>
+      {resetDialog}
 
       {overridden && (
         <p className="mono mt-2 text-2xs text-hint">
@@ -602,14 +609,19 @@ function EfColorRow({
         <span className="text-xs text-fg">{label}</span>
         <span className="mono text-2xs text-faint">{hint}</span>
       </span>
-      <input
-        type="color"
-        value={norm ?? '#000000'}
-        onChange={(e) => onChange(e.target.value)}
-        aria-label={label}
-        className="h-6 w-8 shrink-0 cursor-pointer border-0 bg-transparent p-0"
-        style={{ borderRadius: 'var(--ui-r-control)' }}
-      />
+      <label
+        className="relative inline-flex h-6 w-8 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-line transition hover:border-line-strong"
+        title={label}
+        style={{ borderRadius: 'var(--ui-r-control)', background: norm ?? '#000000' }}
+      >
+        <input
+          type="color"
+          value={norm ?? '#000000'}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={label}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        />
+      </label>
       <Control className="w-[86px] shrink-0">
         <input
           value={text}

@@ -12,9 +12,21 @@ const groups = ['甲组', '乙组'].map((title,i) => ({ id: 'ab'[i], title, rout
   members:[member], messageCount:1, createdAt: Date.now(), running:false }))
 const groupMessage = (sessionId,id,content) => ({ id,sessionId,role:'user',content,createdAt:Date.now() })
 const history = { a:[groupMessage('a',1,'甲组原文')], b:[groupMessage('b',2,'乙组原文')] }
-const sessions = [{ id:'home', title:'原会话', generating:false }]
+const peers = [member, { ...member, id:'writer', name:'撰稿人', role:'文案策划', builtin:false }]
+const creationRequests = [], searchRequests = []
+const now = Date.now()
+groups[0].updatedAt = now + 1000
+groups[0].lastInteractionAt = now - 3000
+groups[1].updatedAt = now - 1000
+const sessions = [
+  { id:'home', title:'原会话', generating:false, updatedAt:new Date(now-2000).toISOString() },
+  { id:'old', title:'改过设置的旧会话', agentId:'writer', lastInteractionAt:now-5000, updatedAt:new Date(now+2000).toISOString() },
+  { id:'latest', title:'最近互动', agentId:'writer', lastInteractionAt:now, updatedAt:new Date(now).toISOString() },
+]
 const transcript = [{ id: 10, role:'user', content:'问题原文' }, { id: 11, role:'assistant', content:'原始回复' }]
 const errors = [], actions = [], changes = []
+const sharedTasks = [{ id:'shared', version:3, state:'doing', projectId:'p', title:'待办事项一' }]
+const linked = new Set(['shared'])
 const projects = [{ id: 'p', name: '测试项目', status: 'active' }, { id: 'other', name: '空项目', status: 'active' }]
 Object.assign(groups[1], { projectId: 'p', modelId: 'env' })
 const scenes = { active: null, resumable: [], forkOverride: null }
@@ -25,7 +37,7 @@ let stale, stream, hold = true
 const page = await browser.newPage({ viewport: { width: 1400, height: 950 } })
 page.setDefaultTimeout(6500)
 page.on('pageerror', e => errors.push(e.message))
-page.on('dialog', d => { actions.push(d.message()); return d.accept() })
+page.on('dialog', d => { errors.push('Unexpected browser dialog: ' + d.message()); return d.dismiss() })
 await page.addInitScript(() => {
   window.__RUKKSH_LOCAL_TOKEN__ = 'fixture'
   localStorage.setItem('rukksh.agent.lastSession','home')
@@ -40,9 +52,25 @@ await page.route('**/*', async route => {
   }
   const json = value => route.fulfill({ json:value })
   if (p === '/api/auth/me') return json({ id:'fixture', username:'fixture', role:'admin' })
+  if (p === '/api/project-work' && req.method() === 'POST') return json({ id: 'goal-1' })
   if (p.endsWith('/events')) return route.fulfill({ contentType:'text/event-stream', body:'' })
   if (p === '/api/settings') return json({ models:[], defaultModelId:'env', embedding:{ mode:'llm' }, rerank:{ mode:'off' } })
-  if (p === '/api/agents/peers') return json([member])
+  if (p === '/api/agents/peers' && req.method() === 'POST') {
+    const body = req.postDataJSON()
+    creationRequests.push(body)
+    if (peers.some(peer => peer.name === body.name)) return route.fulfill({ status:400, json:{message:'已有同名成员'} })
+    const peer = { ...member, ...body, id:'quick', builtin:false }
+    peers.push(peer)
+    return json(peer)
+  }
+  if (p === '/api/agents/peers') return json(peers)
+  if (p === '/api/search') {
+    const body = req.postDataJSON()
+    searchRequests.push(body)
+    // Mixed data also exercises client-side filtering on a rolling deployment.
+    return json({ query: body.query, hits: [{ kind:'chunk', chunkId:1, title:'内部资料', snippet:'知识库检索', sourceRef:'local' }],
+      web: { enabled:body.query !== '关闭', results:[{ title:'外部网页', url:'https://example.com', snippet:'网页检索' }] } })
+  }
   if (p === '/api/projects') return json(projects)
   if (p === '/api/groups/b' && req.method() === 'PUT') {
     const body = req.postDataJSON()
@@ -65,8 +93,34 @@ await page.route('**/*', async route => {
     return json(scenes.active)
   }
   if (p.endsWith('/scenes')) return json(scenes)
-  if (p.endsWith('/todos')) return json([{ seq:1, status:'in_progress', content:'待办事项一' }])
+  if (p.endsWith('/todos') && req.method() === 'POST') {
+    const task = { id:'added', version:0, state:'idea', ...req.postDataJSON() }
+    sharedTasks.push(task)
+    linked.add(task.id)
+    return json(task)
+  }
+  if (p.endsWith('/todos')) return json(sharedTasks.filter(t => linked.has(t.id)))
+  if (p === '/api/todos/overview') return json({ items:sharedTasks, projects, todayFocus:[], today:'2026-12-15' })
+  if (p === '/api/sessions/home/todos/added') {
+    if (req.method() === 'DELETE') linked.delete('added')
+    if (req.method() === 'PUT') linked.add('added')
+    return json({ deleted:true })
+  }
+  if (p === '/api/todos/added/state') {
+    const body = req.postDataJSON(), task = sharedTasks.at(-1)
+    assert.equal(task.version,body.version)
+    task.state = body.action === 'complete' ? 'done' : 'idea'
+    task.version++
+    return json(task)
+  }
+  if (p.endsWith('/steps')) return json([{id:71, content:'检索参考文件',status:'pending'}])
   if (p.endsWith('/compact')) { changes.push(req.postDataJSON()); return json({ compacted:true, compactedCount:4 }) }
+  if (p === '/api/projects/sessions/home/organize') {
+    const created = { id:'organized', status:'active', ...req.postDataJSON() }
+    projects.push(created)
+    sessions[0].projectId = created.id
+    return json(created)
+  }
   if (p === '/api/sessions/home/project') {
     const { projectId } = req.postDataJSON()
     sessions[0].projectId = projectId
@@ -134,23 +188,89 @@ try {
   await page.goto('http://conversation.test/#/')
   await page.locator('#rukksh-history').getByText('甲组', { exact:true }).waitFor()
   await page.locator('#rukksh-history').getByText('乙组', { exact:true }).waitFor()
+  const sidebar = page.locator('.sl-agents__list')
+  const pinned = button('与主 Agent 小助手 对话')
+  await pinned.waitFor()
+  await sidebar.getByText('最近互动', { exact: true }).waitFor()
+  const card = await pinned.boundingBox()
+  assert.ok(card && card.y + card.height <= (await sidebar.boundingBox()).y)
+  assert.equal(await pinned.getAttribute('aria-pressed'), 'true')
   await button('新建').click()
   const createDialog = page.locator('#rukksh-home-create')
   await createDialog.waitFor()
-  const leftCard = createDialog.getByRole('link', { name:/创建新智能体/ })
+  const leftCard = createDialog.getByRole('button', { name:/创建新智能体/ })
   const rightCard = createDialog.getByRole('button', { name:/创建群聊/ })
-  assert.equal(await leftCard.getAttribute('href'), '#/multi-agent/new')
+  assert.equal(await sidebar.locator('.sl-agents__section-label').count(), 0)
+  assert.deepEqual(await sidebar.locator('.sl-agents__peer-label').allTextContents(), ['撰稿人','乙组','甲组'])
+  assert.equal(await sidebar.locator('.sl-agents__peer-preview').first().innerText(), '最近互动')
   const leftBox = await leftCard.boundingBox()
   const rightBox = await rightCard.boundingBox()
   assert.ok(leftBox && rightBox && leftBox.x < rightBox.x, 'left card must be positioned left of right card')
   const shot = name => process.env.RUKKSH_SCREENSHOTS ? page.screenshot({path:path.join(process.env.RUKKSH_SCREENSHOTS, name + '.png')}) : null
   await shot('home-create-dialog')
+  await leftCard.click()
+  const nameInput = createDialog.getByLabel('智能体名称')
+  await nameInput.fill('   ')
+  assert.ok(await button('创建并对话').isDisabled())
+  await nameInput.fill('小助手')
+  await nameInput.press('Enter')
+  await createDialog.getByRole('alert').waitFor()
+  assert.equal(await nameInput.inputValue(), '小助手')
+  await nameInput.fill('  小林  ')
+  await shot('quick-agent')
+  await nameInput.press('Enter')
+  await createDialog.waitFor({state:'hidden'})
+  await page.getByPlaceholder('和 小林 一起工作').waitFor()
+  assert.deepEqual(creationRequests,[{name:'小助手'},{name:'小林'}])
+  assert.equal(new URL(page.url()).hash, '#/')
+  await button('新建').click()
+  await leftCard.click()
+  await button('返回').click()
   await rightCard.click()
   const newGroupDialog = page.getByRole('dialog', { name:'新建群聊' })
   await newGroupDialog.waitFor()
-  await newGroupDialog.locator('#sl-gmodal-title').fill('测试新群')
-  await button('保存').click()
+  await newGroupDialog.getByLabel('群聊名称').fill('  测试新群  ')
+  assert.equal(await newGroupDialog.locator('select, input[type=checkbox]').count(), 0)
+  assert.doesNotMatch(await newGroupDialog.innerText(), /发言调度|智能选人|所属项目|兜底模型|临时群聊|文案策划/)
+  const members = newGroupDialog.getByRole('group', { name:/群成员/ })
+  const options = members.getByRole('button')
+  const createGroup = newGroupDialog.getByRole('button', { name:'创建群聊' })
+  assert.equal(await options.count(), 3)
+  const selectedMembers = members.getByRole('button', { pressed:true })
+  const ticks = members.locator('.sl-gmodal__tick')
+  assert.equal(await selectedMembers.count(), 0)
+  assert.equal(await ticks.count(), 0)
+  assert.ok(await createGroup.isDisabled())
+  const writer = members.getByRole('button', { name:'撰稿人' })
+  await writer.click()
+  assert.ok(await writer.locator('.sl-gmodal__tick').isVisible())
+  assert.ok(await createGroup.isEnabled())
+  await writer.click()
+  assert.equal(await ticks.count(), 0)
+  assert.ok(await createGroup.isDisabled())
+  await members.getByRole('button', { name:'小助手' }).click()
+  await members.getByRole('button', { name:'小林' }).click()
+  assert.equal(await selectedMembers.count(), 2)
+  assert.equal(await ticks.count(), 2)
+  for (const width of [1400, 375]) {
+    await page.setViewportSize({ width, height: 812 })
+    assert.ok(await members.evaluate(el => {
+      const [first, second] = el.children
+      const avatar = first.firstElementChild.getBoundingClientRect()
+      const tick = first.querySelector('.sl-gmodal__tick').getBoundingClientRect()
+      return first.offsetTop === second.offsetTop && first.offsetLeft < second.offsetLeft &&
+        tick.left < avatar.right && tick.right > avatar.right &&
+        tick.top < avatar.bottom && tick.bottom > avatar.bottom &&
+        tick.bottom <= first.lastElementChild.getBoundingClientRect().top &&
+        el.scrollWidth <= el.clientWidth
+    }))
+    await shot('quick-group-' + width)
+  }
+  await page.setViewportSize({ width:1400, height:950 })
+  await createGroup.click()
   await newGroupDialog.waitFor({ state:'hidden' })
+  assert.deepEqual(changes.at(-1), { title:'测试新群', memberIds:['builtin','quick'],
+    projectId:null, modelId:null, routingMode:'auto', memoryOff:false })
   await page.getByRole('heading', { name:'测试新群', exact:true }).waitFor()
 
   // Group history race, draft isolation, background SSE, and rewind inside home conversation.
@@ -169,29 +289,181 @@ try {
   await button('回退重发').waitFor()
   const streaming = page.waitForRequest('**/groups/a/stream')
   await prompt.press('Enter')
-  await streaming
+  const metadata = (await streaming).postDataJSON().clientContext
+  assert.equal(metadata.client, 'web')
+  assert.equal(metadata.browser, 'Chrome')
+  assert.ok(metadata.timeZone)
+  assert.deepEqual(metadata.share, { basic:true, hardware:false, proxy:false, ip:false })
+  assert.equal(metadata.logicalProcessors, undefined)
   await open('乙组')
   await page.getByText('乙组原文').waitFor()
   assert.equal(await prompt.inputValue(),'乙组草稿')
+  groups.find(group => group.id === 'a').lastInteractionAt = Date.now()
   await stream.fulfill({ contentType:'text/event-stream',body:'event: user_message\ndata: '+JSON.stringify(groupMessage('a',3,'甲组追问'))+'\n\n' })
+  await sidebar.locator('.sl-agents__peer-label').first().filter({ hasText:'甲组' }).waitFor()
+  assert.deepEqual(await pinned.boundingBox(), card)
+  assert.equal(await pinned.getAttribute('aria-pressed'), 'false')
   await prompt.fill('')
   await button('回退重发').click()
+  const confirm = page.getByRole('alertdialog')
+  assert.match(await confirm.innerText(),/乙组.*1 条消息/)
+  await page.keyboard.press('Escape')
+  await confirm.waitFor({state:'hidden'})
+  assert.equal(history.b.length,1)
+  await button('回退重发').click()
+  await button('确认回退').click()
   await button('回退重发').waitFor({state:'hidden'})
   await page.waitForFunction(() => document.querySelector('textarea')?.value === '乙组原文')
   assert.equal(await prompt.inputValue(),'乙组原文')
-  assert.match(actions[0],/乙组.*1 条消息/)
-  assert.deepEqual(actions[1],{messageId:2,lastMessageId:2})
+  assert.deepEqual(actions[0],{messageId:2,lastMessageId:2})
   await shot('home-group-desktop')
 
   // Switch back to main Agent chat via sidebar and verify single-agent flows.
-  await page.evaluate(() => { localStorage.removeItem('rukksh.agent.lastGroup'); localStorage.setItem('rukksh.agent.lastSession', 'home') })
+  await pinned.click()
+  await button('回答依据').waitFor()
+  assert.equal(await pinned.getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.agent.lastSession')), 'home')
+
+  // Check the native font first, then exercise both limits independently of the host OS.
+  const picker = page.getByRole('dialog', { name:'选择表情' })
+  const emojiSearch = picker.getByLabel('搜索表情')
+  const emojiOptions = picker.locator('.sl-emoji__option')
+  const openPicker = async () => {
+    await button('添加表情').click()
+    await emojiOptions.first().waitFor()
+    assert.doesNotMatch(await picker.innerText(), /兼容|基线|15\.1|16\.0/)
+    const faces = await emojiOptions.allTextContents()
+    assert.ok(faces.includes('🙂‍↔️') && !faces.includes('🫪') && !faces.includes('🫫'))
+    return faces.includes('🫩')
+  }
+  console.log('Native Emoji 16.0 support:', await openPicker())
+  await shot('emoji-auto')
+  for (const mode of ['missing', 'blocked', 'supported']) {
+    await page.reload()
+    await page.evaluate(mode => {
+      const proto = CanvasRenderingContext2D.prototype
+      if (mode === 'blocked') {
+        proto.getImageData = () => { throw new DOMException('Blocked', 'SecurityError') }
+        return
+      }
+      const draw = proto.fillText
+      proto.fillText = function (text, ...args) {
+        if (text === '🫩' || text === '🪾') {
+          this.fillStyle = mode === 'supported' ? 'orange' : 'black'
+          this.fillRect(4, 4, 24, 24)
+        } else draw.call(this, text, ...args)
+      }
+    }, mode)
+    assert.equal(await openPicker(), mode === 'supported')
+    await emojiSearch.fill('有眼袋')
+    if (mode === 'supported') assert.equal(await emojiOptions.innerText(), '🫩')
+    else await picker.getByText('没有找到表情').waitFor()
+  }
+  for (const query of ['变形的脸', '🫫', '👯🏻']) {
+    await emojiSearch.fill(query)
+    await picker.getByText('没有找到表情').waitFor()
+  }
+  await emojiSearch.fill('👯')
+  assert.equal(await emojiOptions.getAttribute('data-variants'), null)
+  await emojiSearch.fill('👍🏽')
+  await emojiSearch.press('Enter')
+  assert.equal(await page.locator('main textarea[placeholder]').last().inputValue(), '👍🏽')
+  await page.setViewportSize({width:375,height:812})
+  await page.reload()
+  await openPicker()
+  assert.ok(await picker.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().top >= 0))
+  await shot('emoji-auto-narrow')
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({width:1400,height:950})
   await page.goto('http://conversation.test/?chat=home#/')
+  // Keep the SSE stream open after meta, as a slow provider would, until the real stop button is used.
+  await page.evaluate(() => {
+    const original = window.fetch
+    let end
+    window.fetch = (url, init) => {
+      if (String(url).endsWith('/api/chat/stream')) {
+        const { input, sessionId, clientContext } = JSON.parse(init.body)
+        if (clientContext?.client !== 'web' || !clientContext.timeZone || clientContext.share.ip) throw Error('单聊设备共享默认值错误')
+        const stopped = input !== '同时完成'
+        const message = !stopped ? '正常完成' : input === '部分生成' ? '已收到的部分内容' : ''
+        const messageId = !stopped ? 15 : message ? 13 : 12
+        const stream = new ReadableStream({ start(controller) {
+          const emit = (name, data) => controller.enqueue(new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`))
+          emit('meta', { sessionId, messageId })
+          emit('reasoning', { delta:'思考中' })
+          if (message) emit('content', { delta:message })
+          end = id => {
+            if (id !== messageId) throw new Error('stopped the wrong turn')
+            emit('done', { sessionId, messageId, message, success:true, stopped })
+            controller.close()
+            return stopped
+          }
+        } })
+        return Promise.resolve(new Response(stream, { headers: { 'Content-Type':'text/event-stream' } }))
+      }
+      if (String(url).endsWith('/api/chat/stop')) {
+        const stopped = end(JSON.parse(init.body).messageId)
+        return Promise.resolve(Response.json({ stopped }))
+      }
+      return original(url, init)
+    }
+  })
+  const chatInput = page.locator('main textarea[placeholder]').last()
+  const stopped = page.getByText('你已停止生成', { exact:true })
+  for (const [i, question] of ['等待回复','部分生成'].entries()) {
+    await chatInput.fill(question)
+    await chatInput.press('Enter')
+    await page.locator(i ? '.sl-chat__stream' : '.sl-chat__thinking').waitFor()
+    await button('停止回复').click()
+    await stopped.nth(i).waitFor()
+    assert.equal(await page.locator('.sl-chat__thinking').count(), 0)
+    assert.deepEqual(await page.locator('.sl-chat__answer').allInnerTexts(), i ? ['原始回复','已收到的部分内容'] : ['原始回复'])
+    assert.equal(await button('复制回复').count(), i + 1)
+  }
+  await shot('chat-stopped')
+  await chatInput.fill('同时完成')
+  await chatInput.press('Enter')
+  await page.locator('.sl-chat__stream').waitFor()
+  await button('停止回复').click()
+  await page.locator('.sl-chat__stream').waitFor({state:'detached'})
+  assert.equal(await stopped.count(), 2, 'a completed reply must not be labeled as stopped')
+  await page.getByText('正常完成', {exact:true}).waitFor()
+  transcript.push({ id:12, role:'user', content:'等待回复', stopped:true }, { id:13, role:'user', content:'部分生成' },
+    { id:14, role:'assistant', content:'已收到的部分内容', stopped:true })
+  await page.setViewportSize({width:375,height:812})
+  await page.emulateMedia({ colorScheme:'dark' })
+  await page.reload()
+  await stopped.nth(1).waitFor()
+  assert.equal(await page.locator('.sl-chat__answer').count(), 2)
+  await shot('chat-stopped-mobile')
+  transcript.splice(2)
+  await page.emulateMedia({ colorScheme:'light' })
+  await page.setViewportSize({width:1400,height:950})
+  await page.reload()
+  await button('搜索').click()
+  const search = page.locator('#rukksh-home-search')
+  const queryInput = search.getByLabel('搜索关键词')
+  await queryInput.fill('资料')
+  await queryInput.press('Enter')
+  await search.getByText('外部网页',{exact:true}).waitFor()
+  assert.equal(await search.getByText('内部资料').count(),0)
+  await shot('web-results')
+  await search.getByText('内部 RAG').click()
+  await search.getByText('内部资料',{exact:true}).waitFor()
+  assert.equal(await search.getByText('外部网页').count(),0)
+  await shot('rag-results')
+  assert.deepEqual(searchRequests,[{query:'资料',scope:'WEB'},{query:'资料',scope:'RAG'}])
+  await queryInput.fill('关闭')
+  await search.getByText('网页搜索',{exact:true}).click()
+  await search.getByText(/网页搜索未开启/).waitFor()
+  await page.keyboard.press('Escape')
   await button('回答依据').click()
   await page.getByText('经验 #8 · 来源 task:12').waitFor()
   await button('从这里分支').click()
   await page.getByText('分支副本',{exact:true}).first().waitFor()
   assert.deepEqual(actions.at(-1),{messageId:11})
   await button('回退重发').click()
+  await button('确认回退').click()
   const input = page.locator('main textarea[placeholder]').last()
   await page.waitForFunction(() => document.querySelector('main textarea[placeholder]')?.value === '问题原文')
   assert.equal(actions.at(-1).lastMessageId,11)
@@ -208,18 +480,27 @@ try {
   await page.goto('http://conversation.test/?narrow#/?groupProject=other')
   await button('创建项目群聊').click()
   const groupDialog = page.getByRole('dialog')
-  assert.equal(await groupDialog.getByLabel('所属项目').inputValue(), 'other')
+  assert.match(await groupDialog.getByRole('combobox', { name: '所属项目', exact: true }).innerText(), /空项目/)
   await page.keyboard.press('Escape')
   assert.equal(await prompt.isDisabled(), true)
   await button('展开会话列表').click()
   await open('乙组')
   await button('群设置').click()
-  await groupDialog.getByLabel('所属项目').selectOption('')
-  await groupDialog.getByLabel('默认兜底模型').selectOption('')
+  await button('删除群聊').click()
+  await confirm.getByRole('button',{name:'取消'}).click()
+  const chooseIn = async (scope, label, optionName) => {
+    await scope.getByRole('combobox', { name: label, exact: true }).click()
+    await page.getByRole('listbox', { name: label, exact: true }).getByRole('option', { name: optionName, exact: true }).click()
+  }
+  await chooseIn(groupDialog, '所属项目', '不绑定项目')
+  await chooseIn(groupDialog, '默认兜底模型', '跟随成员 / 系统默认')
   await button('保存').click()
   await groupDialog.waitFor({state:'hidden'})
   assert.equal(changes.at(-1).projectId, '')
   assert.equal(changes.at(-1).modelId, '')
+  await prompt.fill('@')
+  await prompt.dispatchEvent('keydown', {key:'Enter', isComposing:true})
+  assert.equal(await prompt.inputValue(),'@')
   await prompt.fill('未确认的草稿')
   const rejected = page.waitForResponse('**/groups/b/stream')
   await button('发送').click()
@@ -233,12 +514,60 @@ try {
   await button('对话管理').click()
   const panel = page.getByRole('dialog',{name:'对话管理'})
   await panel.getByText('待办事项一').waitFor()
-  await panel.getByLabel('所属项目').selectOption('p')
+  await shot('session-mobile')
+  await page.setViewportSize({ width:1516, height:982 })
+  await shot('session-wide')
+  await page.keyboard.press('Escape')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await button('对话管理').click()
+  await panel.getByText('待办事项一').waitFor()
+  await shot('session-dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width:375, height:812 })
+  await panel.getByText('将对话整理为项目').click()
+  await panel.getByLabel('项目名称').fill('文档整理')
+  await chooseIn(panel, '项目类型', '研究与学习')
+  await button('创建或绑定项目').click()
+  await panel.getByText('已绑定项目「文档整理」').waitFor()
+  assert.equal(projects.at(-1).kind,'research')
+  assert.match(await panel.getByRole('combobox', { name: '所属项目', exact: true }).innerText(), /文档整理/)
+  await chooseIn(panel, '所属项目', '测试项目')
   await button('应用').click()
   await panel.getByText('项目已更新').waitFor()
   assert.equal(sessions[0].projectId,'p')
+  const newTodo = panel.getByLabel('新建会话待办')
+  await newTodo.fill('共用任务')
+  await newTodo.press('Enter')
+  const added = panel.locator('.session-task').filter({hasText:'共用任务'})
+  await added.getByRole('button',{name:'完成',exact:true}).click()
+  await added.getByRole('button',{name:'重新打开'}).click()
+  await added.getByRole('button',{name:'解除关联：共用任务'}).click()
+  await added.waitFor({state:'detached'})
+  assert.equal(sharedTasks.length,2)
+  await panel.getByRole('button',{name:'关联已有待办'}).click()
+  await chooseIn(panel,'选择已有待办','共用任务')
+  await added.waitFor()
+  assert.equal(await added.getByRole('link').getAttribute('href'),'#/todos/tasks?project=p&todo=added')
+  assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+  await panel.getByText(/执行步骤 · 1/).click()
+  await panel.getByText('检索参考文件').waitFor()
+  await shot('shared-task-mobile')
+  await panel.locator('.session-task').filter({hasText:'待办事项一'}).getByRole('button', { name:'委托项目推进' }).click()
+  const transfer = page.waitForRequest('**/api/project-work')
+  await page.getByRole('alertdialog').getByRole('button', { name:'委托推进' }).click()
+  assert.deepEqual((await transfer).postDataJSON(), {
+    projectId:'p', agentId:'builtin', mode:'A', objective:'待办事项一', sessionId:'home', todoId:'shared', todoVersion:3,
+  })
+  await panel.getByText(/已委托项目推进/).waitFor()
   await panel.getByText('新建任务段或副本').click()
   await panel.getByLabel('任务名称').fill('校对')
+  // Navigating to a Dashboard tab must release the top-layer dialog without losing its draft.
+  await page.evaluate(() => { location.hash = '#/dashboard' })
+  await page.getByRole('heading', {name:'Dashboard',exact:true}).waitFor()
+  assert.equal(await page.locator('.session-panel[open]').count(),0)
+  await button('关闭 Dashboard 窗口').click()
+  await panel.waitFor()
+  assert.equal(await panel.getByLabel('任务名称').inputValue(),'校对')
   await button('开始任务段').click()
   await button('结束任务段').click()
   await button('恢复').click()
@@ -254,13 +583,15 @@ try {
   await panel.getByText(/对话状态已变化/).waitFor()
   assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.agent.lastSession')), 'home')
   deleteConflict = false
+  await button('删除对话').click()
   await button('确认删除对话').click()
   await panel.waitFor({state:'hidden'})
   assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.agent.lastSession')), null)
   await button('对话管理').click()
-  await panel.getByLabel('所属项目').selectOption('p')
+  await chooseIn(panel, '所属项目', '测试项目')
   await button('应用').click()
   await panel.getByText('项目已更新').waitFor()
+  await shot('session-new')
   await page.keyboard.press('Escape')
   await input.fill('项目中的首轮提问')
   const createRequest = page.waitForRequest(r => r.url().endsWith('/api/sessions') && r.method() === 'POST')
@@ -269,7 +600,7 @@ try {
 
   await page.setViewportSize({width:1200,height:860})
   await page.goto('http://conversation.test/?memory#/memory')
-  await page.getByLabel('筛选 Agent').selectOption('shared')
+  await chooseIn(page, '筛选 Agent', '未绑定 Agent')
   await page.locator('.mem-galaxy-result').filter({hasText:'全局规则'}).click()
   await button('遗忘').click()
   await page.getByText(/条目已变化/).waitFor()
@@ -281,7 +612,7 @@ try {
   await page.getByText(/已遗忘并撤回/).waitFor()
   assert.deepEqual(changes.at(-1).itemIds,[9])
   await button('关闭详情').click()
-  await page.getByLabel('筛选 Agent').selectOption('builtin')
+  await chooseIn(page, '筛选 Agent', '小助手')
   await page.locator('.mem-galaxy-result').filter({hasText:'私有经验'}).click()
   await button('申请提升').click()
   await button('确认提交').click()

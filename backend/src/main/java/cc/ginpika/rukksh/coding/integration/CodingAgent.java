@@ -4,10 +4,11 @@ import cc.ginpika.rukksh.ai.core.BuiltinAgents;
 import cc.ginpika.rukksh.agent.member.AgentPromptService;
 import cc.ginpika.rukksh.agent.member.AgentStore;
 import cc.ginpika.rukksh.coding.dto.CodingDtos.Agent;
+import cc.ginpika.rukksh.shared.error.DomainException;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.stereotype.Component;
 
-/** Adapter for the default agent while it is working in the programming IDE. */
+/** Resolve the selected member at submission. Resumes use the saved snapshot. */
 @Component
 @DependsOn({"schemaMigrations", "agentSeeder"})
 public class CodingAgent {
@@ -17,13 +18,21 @@ public class CodingAgent {
         this.agents = agents;
         this.prompts = prompts;
     }
-    public Agent profile() {
-        var row = agents.peer(BuiltinAgents.CORE)
-                .orElseThrow(() -> new IllegalStateException("默认 Agent 不存在"));
+    public Agent profile() { return profile(BuiltinAgents.CORE); }
+    public Agent profile(String agentId) {
+        var row = agents.peer(agentId).orElseThrow(() ->
+                new DomainException(
+                        DomainException.ErrorKind.BAD_REQUEST, "编程成员不存在或已移除"));
         return new Agent(row.id(), row.name(), row.modelId(), row.avatar());
     }
-    public String instructions() { return prompts.ideSystem(); }
-    public String modelId(String requested) {
-        return requested == null || requested.isBlank() ? profile().modelId() : requested;
+    /** Avatar data URLs belong in the UI, never in the model's tool result. */
+    public Agent toolProfile(String agentId) {
+        Agent member = profile(agentId);
+        return new Agent(member.id(), member.name(), member.modelId());
+    }
+    public String instructions(String agentId) { return prompts.codingSystem(agentId); }
+    public String modelId(String agentId, String requested) {
+        Agent member = profile(agentId);
+        return requested == null || requested.isBlank() ? member.modelId() : requested;
     }
 }

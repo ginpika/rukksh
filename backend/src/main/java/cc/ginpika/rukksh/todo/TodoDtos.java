@@ -9,7 +9,7 @@ public final class TodoDtos {
     public record Item(String id, String title, String note, String projectId, String projectName,
                        String projectStatus, String state, String plannedOn, Long dueAt,
                        long createdAt, long updatedAt, Long firstStartedAt, Long completedAt,
-                       Long closedAt, long version, long spentMillis) {}
+                       Long closedAt, long version, long spentMillis, String activeGoalId) {}
     public record Focus(String id, String todoId, String title, String projectId, String projectName,
                         long startedAt, Long endedAt, String source, String note, long version) {}
     public record Event(long id, String kind, String detail, long occurredAt) {}
@@ -23,7 +23,8 @@ public final class TodoDtos {
     public record Overview(String today, String zone, long now, long dayStart, long dayEnd,
                            List<Item> items, List<Focus> todayFocus, Focus active,
                            List<ProjectTag> projects, DayNote dayNote) {}
-    public record Detail(Item item, List<Focus> focus, List<Event> events) {}
+    public record SessionRef(String id, String title) {}
+    public record Detail(Item item, List<Focus> focus, List<Event> events, List<SessionRef> sessions) {}
     public record Allocation(String todoId, String title, String projectId, String projectName, long millis) {}
     public record Footprint(String todoId, String title, String detail, long occurredAt) {}
     public record Review(String month, long now, long rangeStart, long rangeEnd,

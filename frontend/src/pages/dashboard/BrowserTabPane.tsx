@@ -22,6 +22,7 @@ import {
   type WebSnapshot,
 } from '../../api/webSnapshots'
 import { AppIcon } from '../../components/AppIcon'
+import ChatMarkdown from '../../components/ChatMarkdown'
 import {
   removeLiveBrowser,
   upsertLiveBrowserView,
@@ -31,7 +32,6 @@ import {
 } from '../../components/browserLive'
 import { bindBrowserWheel } from '../../components/browserWheel'
 import { getActiveChatSession, startChat, stopChat, useLiveChat } from '../../components/chatLive'
-import { replacePageHash } from '../../shell/pageHistory'
 import { useDashboardTabTitle, useDashboardWindow } from './dashboardContext'
 import { DASHBOARD_TOOLS } from './dashboardTabs'
 import './browserTabPane.css'
@@ -157,6 +157,28 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
   useEffect(() => () => {
     if (typeTimerRef.current) clearTimeout(typeTimerRef.current)
   }, [])
+
+  // Dismiss action-log popover on Escape or outside click without closing InternalWindow.
+  useEffect(() => {
+    if (!logOpen) return
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      setLogOpen(false)
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target instanceof Element ? e.target : null
+      if (target?.closest('.cb-log-popover, [aria-label="动作记录"]')) return
+      setLogOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [logOpen])
 
   const handleFailure = useCallback((err: unknown) => {
     const login = loginUrlOf(err)
@@ -462,7 +484,7 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
                 key={item.browserId}
                 type="button"
                 className="cb-live-card"
-                onClick={() => replacePageHash(`#/browser/${encodeURIComponent(item.browserId)}`)}
+                onClick={() => dashWin?.openHref(`#/browser/${encodeURIComponent(item.browserId)}`)}
               >
                 <span className={`cb-live-card__dot${item.ownerKind === 'agent' || item.lastActor === 'agent' ? ' is-agent' : ''}`} />
                 <span className="cb-live-card__body">
@@ -507,7 +529,7 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
               key={tool.path}
               type="button"
               className="cb-tool-chip"
-              onClick={() => replacePageHash(tool.href)}
+              onClick={() => dashWin?.openHref(tool.href)}
             >
               <AppIcon name={tool.icon} size={14} />
               <span>{tool.label}</span>
@@ -793,7 +815,7 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
               {liveChat.error ? (
                 <p className="cb-dock__reply-err">{liveChat.error}</p>
               ) : liveChat.content ? (
-                <p>{liveChat.content}</p>
+                <div className="cb-dock__reply-md"><ChatMarkdown content={liveChat.content} /></div>
               ) : (
                 <p className="cb-dock__reply-wait">正在连接 Agent 分析当前网页…</p>
               )}

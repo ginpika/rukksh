@@ -88,6 +88,7 @@ class CodingCompositionTest {
         AtomicInteger requests=new AtomicInteger();
         when(client.chatRaw(any(),any(),any(),anyString(),any())).thenAnswer(inv->{
             assertEquals("alice",UserScope.get());assertEquals(BuiltinAgents.CORE,AgentScope.get());assertNotNull(CodingExecutionScope.get());
+            assertEquals(run.id(), cc.ginpika.rukksh.stats.CodingUsageScope.current());
             ObjectNode body=inv.getArgument(1);assertFalse(body.path("tools").toString().contains("delegate_agent"));assertFalse(body.path("tools").toString().contains("apply_patch"));
             String system=body.path("messages").get(0).path("content").asText();assertTrue(system.contains("Explore"));assertFalse(system.contains("主 Agent，负责"));assertFalse(system.contains("delegate_agent"));
             assertFalse(body.path("messages").toString().contains("主会话私有上下文"));
@@ -139,7 +140,7 @@ class CodingCompositionTest {
         assertThrows(IllegalArgumentException.class,()->store.create("bob",new StartRun(repo.id(),"foreign",null,Mode.EDIT,Runner.DOCKER,10,session.id()),10));
     }
     @Test void parentWaitsForBackgroundReportThenContinuesRatherThanDeliveringAPrematureAnswer() throws Exception {
-        var agent=mock(CodingAgent.class);when(agent.modelId(any())).thenReturn("m1");when(agent.instructions()).thenReturn("主协调者");
+        var agent=mock(CodingAgent.class);when(agent.modelId(any(),any())).thenReturn("m1");when(agent.instructions("builtin")).thenReturn("主协调者");
         var projects=mock(WorkspaceProjects.class);var processes=mock(CodingProcesses.class);
         facade=new CodingService(props,store,files,processes,tools,context,new ModelLoop(client),settings,json,projects,agent,mock(cc.ginpika.rukksh.project.ProjectWorkspaceStore.class));facade.setComposition(subagents,roles);
         AtomicInteger mainRequests=new AtomicInteger();
@@ -159,7 +160,7 @@ class CodingCompositionTest {
     }
     @Test void excessRunsQueueAndAQueuedCancellationDoesNotConsumeAnotherRunsPermit() throws Exception {
         props.setMaxConcurrentRuns(1);
-        var agent=mock(CodingAgent.class);when(agent.modelId(any())).thenReturn("m1");
+        var agent=mock(CodingAgent.class);when(agent.modelId(any(),any())).thenReturn("m1");
         facade=new CodingService(props,store,files,mock(CodingProcesses.class),tools,context,new ModelLoop(client),settings,json,mock(WorkspaceProjects.class),agent,mock(cc.ginpika.rukksh.project.ProjectWorkspaceStore.class));
         var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var count=new AtomicInteger();
         when(client.chatRaw(any(),any(),any(),anyString(),any())).thenAnswer(inv->{if(count.incrementAndGet()==1){entered.countDown();assertTrue(release.await(5,TimeUnit.SECONDS));}return answer("完成");});
@@ -176,7 +177,7 @@ class CodingCompositionTest {
         verify(files,never()).prepare(eq(cancelled.id()),any());
     }
     @Test void aPureSynchronousSpecialistBatchStartsBothLoopsBeforeWaiting() throws Exception {
-        var agent=mock(CodingAgent.class);when(agent.modelId(any())).thenReturn("m1");
+        var agent=mock(CodingAgent.class);when(agent.modelId(any(),any())).thenReturn("m1");
         facade=new CodingService(props,store,files,mock(CodingProcesses.class),tools,context,new ModelLoop(client),settings,json,mock(WorkspaceProjects.class),agent,mock(cc.ginpika.rukksh.project.ProjectWorkspaceStore.class));facade.setComposition(subagents,roles);
         var both=new CountDownLatch(2);var mainRequests=new AtomicInteger();
         when(client.chatRaw(any(),any(),any(),anyString(),any())).thenAnswer(inv->{
@@ -196,7 +197,7 @@ class CodingCompositionTest {
         assertEquals(2,subagents.list(created).size());assertTrue(subagents.list(created).stream().allMatch(c->"DONE".equals(c.status())));
     }
     @Test void optedInChangesAutomaticallyRunReadOnlyReviewerBeforeBecomingReviewable() throws Exception {
-        var agent=mock(CodingAgent.class);when(agent.modelId(any())).thenReturn("m1");
+        var agent=mock(CodingAgent.class);when(agent.modelId(any(),any())).thenReturn("m1");
         var processes=mock(CodingProcesses.class);
         facade=new CodingService(props,store,files,processes,tools,context,new ModelLoop(client),settings,json,mock(WorkspaceProjects.class),agent,mock(cc.ginpika.rukksh.project.ProjectWorkspaceStore.class));facade.setComposition(subagents,roles);
         var change=new Change("src/App.tsx","MODIFIED","old","new",100,false,false);

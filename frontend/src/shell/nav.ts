@@ -43,7 +43,7 @@ export const KNOWLEDGE_NAV: (NavItem & { description: string })[] = [
 export const NAV: NavItem[] = [
   { path: '/', label: '首页', en: 'HOME', icon: 'home', group: '概览' },
   { path: '/todos', label: '项目与待办', en: 'PROJECTS & TODOS', icon: 'todo', group: '工作' },
-  { path: '/coding', label: 'AI IDE', en: 'AI IDE', icon: 'code', group: '工作' },
+  { path: '/coding', label: 'IDE', en: 'IDE', icon: 'code', group: '工作' },
   { path: '/knowledge', label: '知识', en: 'KNOWLEDGE', icon: 'graph', group: '内容' },
   { path: '/multi-agent', label: '智能体', en: 'AGENTS', icon: 'agent', group: '智能' },
   { path: '/system', label: '系统', en: 'SYSTEM', icon: 'system', group: '智能' },

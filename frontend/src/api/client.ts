@@ -1,6 +1,7 @@
 /** rukksh 前端 API client（M0：fetch + 类型；SSO 401 处理见 me/App） */
 
 import { apiFetch } from './desktop'
+import { clientContext } from './clientEnvironment'
 
 export function getTtsSettings(): Promise<{ profiles: { id: string; name: string }[]; defaultProfileId: string | null }> {
   return requestJson('/api/settings/tts')
@@ -19,6 +20,8 @@ export class ApiError extends Error {
 
 /** 测试类请求的响应上限：与后端 TEST_TIMEOUT_MS 对齐，避免按钮长时间挂起 */
 const TEST_TIMEOUT_MS = 5000
+/** 对话模型测试超时略高于后端 15s 上限，确保后端思考模型探测超时原因优先返回 */
+const CHAT_TEST_TIMEOUT_MS = 18_000
 
 /** timeoutMs 缺省/非正数表示不限时；超时中止请求并抛出中文错误，交由调用方 Toast 展示 */
 export async function requestJson<T>(
@@ -118,11 +121,11 @@ export type SearchResponse = {
   }
 }
 
-/** rag=true：RAG 检索模式（测试暗门）——全量召回且只返回 chunk 命中 */
-export function search(query: string, rag = false, signal?: AbortSignal): Promise<SearchResponse> {
+/** 首页显式限定来源，旧搜索页仍可按原配置混合检索。 */
+export function search(query: string, mode: boolean | 'WEB' | 'RAG' = false, signal?: AbortSignal): Promise<SearchResponse> {
   return requestJson<SearchResponse>('/api/search', {
     method: 'POST',
-    body: JSON.stringify(rag ? { query, rag: true } : { query }),
+    body: JSON.stringify(typeof mode === 'string' ? { query, scope: mode } : mode ? { query, rag: true } : { query }),
     signal,
   })
 }
@@ -130,6 +133,7 @@ export function search(query: string, rag = false, signal?: AbortSignal): Promis
 /* ---------- AI 会话（B4 会话桥） ---------- */
 
 export type ChatReply = {
+  stopped?: boolean
   /** 本条消息实际落入的会话 id（缺省发送时后端取最近会话或新建） */
   sessionId: string | null
   /** 本次提问落库的消息 id，回退到这条提问前时用它定位删除区间 */
@@ -159,6 +163,7 @@ export type SessionItem = {
   unread: boolean | null
   /** 该会话此刻有在途生成：前端据此发现「刚答完」并弹通知（本地发起与刷新后重挂都算） */
   generating: boolean
+  lastInteractionAt?: number
   updatedAt: string | null
 }
 
@@ -192,6 +197,7 @@ export async function getChatAttachment(sessionId: string, messageId: number, in
 }
 
 export type SessionMessage = {
+  stopped?: boolean
   id: number
   role: string
   content: string
@@ -211,7 +217,7 @@ export type NewSession = { id: string; projectId: string | null }
 
 /** 发一条消息；sessionId 缺省 = 后端取最近会话（无则新建）；回复含实际使用的 sessionId。
  *  modelId/promptId 缺省 = 后端设置页默认项 */
-export function chat(
+export async function chat(
   input: string,
   sessionId?: string,
   modelId?: string,
@@ -219,7 +225,7 @@ export function chat(
 ): Promise<ChatReply> {
   return requestJson<ChatReply>('/api/chat', {
     method: 'POST',
-    body: JSON.stringify({ sessionId, input, modelId, promptId }),
+    body: JSON.stringify({ sessionId, input, modelId, promptId, clientContext: await clientContext() }),
   })
 }
 
@@ -265,7 +271,7 @@ export async function chatStream(
   files?: File[],
 ): Promise<ChatReply> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-  const request = JSON.stringify({ sessionId, input, modelId, promptId, reasoningEffort })
+  const request = JSON.stringify({ sessionId, input, modelId, promptId, reasoningEffort, clientContext: await clientContext() })
   const form = files?.length ? new FormData() : null
   if (form) {
     form.append('request', new Blob([request], { type: 'application/json' }))
@@ -383,6 +389,7 @@ export function sessionPreviews(): Promise<Record<string, string>> {
 
 /** 后端在途生成快照：running=true 表示此刻仍在生成；其余字段为已产出的部分 */
 export type LiveRun = {
+  stopped?: boolean
   sessionId: string
   running: boolean
   /** 本次提问原文与落库行 id（续看时贴回列表、定位回退区间） */
@@ -502,7 +509,7 @@ export type SessionEvent = {
   /** 事件游标（SSE id）：重连时作为 Last-Event-ID 带去，后端据此补推断线期间漏掉的 */
   id: number
   sessionId: string
-  kind: 'delivered' | 'answered' | 'todo' | 'title' | 'agent_message_sent' | 'scene'
+  kind: 'delivered' | 'answered' | 'todo' | 'title' | 'agent_message_sent' | 'scene' | 'project_work'
   /** 该会话此刻是否未读（delivered 有意义：前端据此弹「有新消息」气泡） */
   unread: boolean
   /** 会话标题（便于通知直接显示，省一次列表请求） */
@@ -604,6 +611,19 @@ export function deleteSession(id: string): Promise<{ sessionId: string; removed:
   )
 }
 
+export type SessionsCleared = {
+  deletedSessions: number
+  removedMessages: number
+  skippedRunning: number
+  deletedIds: string[]
+}
+
+/** 清空指定 Agent（缺省/builtin 为主 Agent）的全部历史对话（跳过正在回复中的会话） */
+export function clearSessions(agentId?: string | null): Promise<SessionsCleared> {
+  const query = agentId ? `?agentId=${encodeURIComponent(agentId)}` : ''
+  return requestJson<SessionsCleared>(`/api/sessions${query}`, { method: 'DELETE' })
+}
+
 /** 某会话的历史消息（仅 user/assistant，按行序） */
 export function sessionMessages(id: string): Promise<SessionMessage[]> {
   return requestJson<SessionMessage[]>(`/api/sessions/${encodeURIComponent(id)}/messages`)
@@ -634,17 +654,16 @@ export function agentConversation(sessionId: string, messageId: number, signal: 
   )
 }
 
-/** 个人待办清单的一项（plan-of-record）：status ∈ pending | in_progress | done | failed */
-export type SessionTodo = {
-  seq: number
+/** Disposable steps never participate in the shared task state machine. */
+export type SessionStep = {
+  id: number
   content: string
   status: string
   note: string | null
+  todoId: string | null
 }
-
-/** 某会话的个人待办清单（plan-of-record，由 write_todos 覆盖式写入）：会话页 TODO 卡片读当前进度 */
-export function sessionTodos(id: string): Promise<SessionTodo[]> {
-  return requestJson<SessionTodo[]>(`/api/sessions/${encodeURIComponent(id)}/todos`)
+export function sessionSteps(id: string, signal?: AbortSignal): Promise<SessionStep[]> {
+  return requestJson<SessionStep[]>(`/api/sessions/${encodeURIComponent(id)}/steps`, { signal })
 }
 
 export type CompactResult = {
@@ -1274,10 +1293,10 @@ export function articleDetail(url: string): Promise<ArticleDetail> {
 
 /* ---------- 设置页（多模型 / 多人格 / 默认项 / Embedding） ---------- */
 
-export type ModelApiFormat = 'openai-chat-completions' | 'anthropic-messages'
+export type ModelApiFormat = 'openai-chat-completions' | 'anthropic-messages' | 'google-ai'
 
 /** 模型项：builtin=true 为 .env 内置项（id="env"），不可编辑/删除；
- *  contextWindow=上下文窗口（token 数），OpenAI 格式留空时会尝试从模型 API 获取 */
+ *  contextWindow=上下文窗口（token 数），OpenAI / Google AI 格式留空时会尝试从模型 API 获取 */
 export type ModelView = {
   id: string
   name: string
@@ -1351,7 +1370,7 @@ export type PromptSlot = {
   name: string
   description: string
   builtin: string
-  builtinSource: 'env' | 'code'
+  builtinSource: 'env' | 'code' | 'global'
   activeVersionId: string | null
   versions: PromptVersion[]
 }
@@ -1439,7 +1458,7 @@ export function testModelChat(id: string): Promise<ChatTestResult> {
   return requestJson<ChatTestResult>(
     `/api/settings/models/${encodeURIComponent(id)}/test`,
     { method: 'POST' },
-    TEST_TIMEOUT_MS,
+    CHAT_TEST_TIMEOUT_MS,
   )
 }
 
@@ -2390,8 +2409,8 @@ export const MA_SPEAKER_STRATEGIES: { value: string; label: string }[] = [
   { value: 'desire', label: '发言欲望优先' },
 ]
 
-export function listMaPeers(): Promise<MaPeer[]> {
-  return requestJson<MaPeer[]>('/api/agents/peers')
+export function listMaPeers(signal?: AbortSignal): Promise<MaPeer[]> {
+  return requestJson<MaPeer[]>('/api/agents/peers', { signal })
 }
 
 export function createMaPeer(req: MaPeerRequest): Promise<MaPeer> {
@@ -2596,18 +2615,8 @@ export type MaWorkflowEvent = {
   createdAt: number
 }
 
-/**
- * 执行态图（Agent 视角）：全局名册上所有智能体此刻的执行态，**不绑定会话**——
- * 成员是否在跑跨会话取并集，任务计数跨会话聚合。
- */
-export function maWorkflowOverview(): Promise<MaWorkflow> {
-  return requestJson<MaWorkflow>('/api/agents/workflow', undefined, 15000)
-}
-
-/** 执行态图（任务视角）：某会话的编排全貌；sessionId 缺省时后端返回全局总览 */
-export function maWorkflow(sessionId?: string): Promise<MaWorkflow> {
-  const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''
-  return requestJson<MaWorkflow>(`/api/agents/workflow${q}`, undefined, 15000)
+export function workingAgentIds(): Promise<string[]> {
+  return requestJson<string[]>('/api/agents/working', undefined, 15000)
 }
 
 /** 一次执行的过程留痕（点开一条任务时回放：Agent 到底在干嘛） */
@@ -2919,7 +2928,7 @@ export function memoryItems(q?: {
   projectId?: string
   agentId?: string
   status?: string
-}): Promise<MemoryItem[]> {
+}, signal?: AbortSignal): Promise<MemoryItem[]> {
   const params = new URLSearchParams()
   if (q?.scope) params.set('scope', q.scope)
   if (q?.layer) params.set('layer', q.layer)
@@ -2929,7 +2938,7 @@ export function memoryItems(q?: {
     if (q?.[key]) params.set(key, q[key])
   }
   const qs = params.toString()
-  return requestJson<MemoryItem[]>(`/api/memory/items${qs ? `?${qs}` : ''}`)
+  return requestJson<MemoryItem[]>(`/api/memory/items${qs ? `?${qs}` : ''}`, { signal })
 }
 
 export function createMemoryItem(req: MemoryRequest): Promise<MemoryItem> {

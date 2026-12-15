@@ -212,11 +212,33 @@ public class GraphStore {
     /** 按关系度数排序的中心实体（图谱页默认入口建议） */
     public List<Entity> hubs(int limit) {
         return queryEntities(
-                "SELECT e.id, e.type, e.types, e.name, e.aliases, e.summary, e.meta, "
-                        + "e.created_at, e.updated_at, "
+                "SELECT " + ENTITY_COLS + ", "
                         + "(SELECT COUNT(*) FROM @relations r WHERE r.subject_id = e.id OR r.object_id = e.id) AS deg "
                         + "FROM graph_entity e WHERE @entities ORDER BY deg DESC, e.name LIMIT ?",
                 limit);
+    }
+
+    /** Lightweight administrative projection. Keep the canonical IDs even for namesakes in different scopes. */
+    public record Vertex(String id, String name, String type, String namespace, Long metadataClaimId, long createdAt) {}
+    public record Link(String id, String from, String predicate, String to, long claimId, Long sourceClaim) {}
+    public record Topology(List<Vertex> nodes, List<Link> edges) {}
+
+    public Topology topology() {
+        if (!administrative) throw new IllegalStateException("仅限记忆管理视图");
+        var nodes = scoped("""
+                SELECT id, name, type, namespace, metadata_claim_id, created_at
+                FROM graph_entity WHERE @entities ORDER BY created_at DESC, id
+                """, (rs, i) -> new Vertex(rs.getString(1), rs.getString(2), rs.getString(3),
+                rs.getString(4), rs.getObject(5) instanceof Number n ? n.longValue() : null, rs.getLong(6)));
+        var edges = scoped("""
+                SELECT r.id, r.subject_id, r.predicate, r.object_id, r.claim_id, r.source_claim
+                FROM @relations r JOIN graph_claim c ON c.id = r.claim_id
+                WHERE c.status = 'active' AND c.superseded_by IS NULL
+                """, (rs, i) -> new Link(rs.getString(1), rs.getString(2), rs.getString(3),
+                rs.getString(4), rs.getLong(5), rs.getObject(6) instanceof Number n ? n.longValue() : null));
+        var ids = nodes.stream().map(Vertex::id).collect(Collectors.toSet());
+        return new Topology(nodes, edges.stream()
+                .filter(e -> ids.contains(e.from()) && ids.contains(e.to())).toList());
     }
 
     /** 按类型标记筛选实体（types 全量类型清单含该值即命中，如锚点 ANCHOR）；按名称排序 */

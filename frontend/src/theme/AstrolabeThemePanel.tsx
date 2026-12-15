@@ -65,10 +65,12 @@ export function AstrolabeThemePanel({ open, onOpenChange, variant }: ThemePanelP
   useEffect(() => {
     if (!open) return
     const outside = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest('dialog.sl-confirm')) return
       if (!trigger.current?.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) onOpenChange(false)
     }
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onOpenChange(false); trigger.current?.focus() }
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog.sl-confirm[open]')) return
+      onOpenChange(false); trigger.current?.focus()
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('focusin', outside)

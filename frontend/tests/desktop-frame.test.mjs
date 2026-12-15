@@ -168,7 +168,7 @@ try {
 
     const codingHtml = renderToStaticMarkup(React.createElement(CodingToolbar))
     assert.match(codingHtml, /<header class="coding-toolbar" data-tauri-drag-region="true">/)
-    assert.match(codingHtml, /<h1[^>]*data-tauri-drag-region="true">AI IDE<\/h1>/)
+    assert.doesNotMatch(codingHtml, />IDE</)
   })
 
   test('frameless CSS clears outer frame and reserves space for Mac and Windows controls', () => {

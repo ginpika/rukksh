@@ -12,6 +12,7 @@ import cc.ginpika.rukksh.agent.runtime.AgentRuntime;
 import cc.ginpika.rukksh.ai.computer.terminal.TerminalService;
 import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.core.MemoryIdentity;
+import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
 import cc.ginpika.rukksh.ai.memory.MemoryIngest;
@@ -61,7 +62,7 @@ class GroupChatServiceTest {
         final ProjectStore projects = new ProjectStore(jdbc);
         final AgentDirectory agents = mock(AgentDirectory.class);
         final AgentPromptService prompts = mock(AgentPromptService.class);
-        final ToolRegistry tools = new ToolRegistry(List.of(), om);
+        final ToolRegistry tools = new ToolRegistry(List.of(new ClientEnvironmentTool()), om);
         final TerminalService terminal = mock(TerminalService.class);
         final ChatToolDispatcher dispatcher = mock(ChatToolDispatcher.class);
         final SettingsService settings = mock(SettingsService.class);
@@ -119,6 +120,36 @@ class GroupChatServiceTest {
         @Override
         public void close() {
             ds.destroy();
+        }
+    }
+
+    @Test
+    void groupClientDetailsAreAvailableOnDemandButOmittedFromStoredRoundsAndRequestTraces() throws Exception {
+        try (var f = new Fixture()) {
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "设备", List.of("arch", "qa"), null, null, "auto"));
+            var count = new AtomicInteger();
+            String ip = "203.0.113.81";
+            when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv -> {
+                ObjectNode body = inv.getArgument(1);
+                if (count.getAndIncrement() == 0) {
+                    assertTrue(body.path("tools").toString().contains(ClientEnvironmentTool.NAME));
+                    assertFalse(body.toString().contains(ip));
+                    var reply = f.om.createObjectNode().put("role", "assistant");
+                    reply.putArray("tool_calls").addObject().put("id", "device1").put("type", "function")
+                            .putObject("function").put("name", ClientEnvironmentTool.NAME).put("arguments", "{}");
+                    return new OpenAiChatClient.RawResult(reply, "{}", "tool_calls");
+                }
+                assertTrue(body.path("messages").toString().contains(ip));
+                return f.textReply("已读取");
+            });
+            var snapshot = new ClientEnvironmentTool.Snapshot(f.om.createObjectNode().put("ip", ip).toString());
+            f.service.sendMessage(group.id(), new GroupDtos.SendRequest("@架构师 设备", null, "auto", 1), null, snapshot);
+            assertEquals(2, count.get());
+            var stored = f.jdbc.queryForMap("select tool_rounds, context from chat_message where role='peer'");
+            assertFalse(stored.toString().contains(ip));
+            assertTrue(stored.get("tool_rounds").toString().contains(ClientEnvironmentTool.REDACTED));
+            assertTrue(stored.get("context").toString().contains(ClientEnvironmentTool.REDACTED));
         }
     }
 

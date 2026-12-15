@@ -229,6 +229,15 @@ public class TaskStore {
         return jdbc.query(sql.toString(), TaskStore::map, limit);
     }
 
+    /** 编码任务由按用户隔离的 AgentActivitySource 单独汇总。 */
+    public List<String> workingAgentIds() {
+        return jdbc.queryForList("""
+                SELECT DISTINCT agent_id FROM task
+                WHERE status IN (?, ?) AND kind <> ? AND (origin IS NULL OR origin <> 'coding')
+                  AND agent_id IS NOT NULL AND agent_id <> ''
+                """, String.class, ST_PENDING, ST_RUNNING, KIND_CODE);
+    }
+
     /** 状态跃迁：调用点就是状态机的实现，这里不另做合法性校验（越权流转应在调用点显形） */
     public int setStatus(long id, String status) {
         return jdbc.update("UPDATE task SET status = ?, updated_at = ? WHERE id = ?",

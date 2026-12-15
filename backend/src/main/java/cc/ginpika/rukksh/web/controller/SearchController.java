@@ -22,6 +22,6 @@ public class SearchController {
         if (req == null) {
             return fast.search("");
         }
-        return fast.search(req.query(), Boolean.TRUE.equals(req.rag()));
+        return fast.search(req.query(), Boolean.TRUE.equals(req.rag()), req.scope());
     }
 }

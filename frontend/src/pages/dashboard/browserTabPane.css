@@ -70,13 +70,12 @@
   border: 1px solid var(--sl-line);
   border-radius: 12px;
   background: var(--sl-panel);
-  box-shadow: 0 4px 18px rgb(15 23 34 / .06);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  box-shadow: var(--sl-shadow-sm);
+  transition: border-color 140ms ease;
 }
 
 .cb-start__search:focus-within {
-  border-color: var(--sl-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sl-accent) 16%, transparent);
+  border-color: var(--sl-focus-line);
 }
 
 .cb-start__search > svg {
@@ -211,7 +210,7 @@
   height: 8px;
   border-radius: 50%;
   flex: none;
-  background: #22c55e;
+  background: var(--sl-ok);
 }
 
 .cb-live-card__dot.is-agent {
@@ -407,12 +406,11 @@
   border: 1px solid var(--sl-line);
   border-radius: 8px;
   background: var(--sl-bg);
-  transition: border-color 120ms ease, box-shadow 120ms ease;
+  transition: border-color 120ms ease;
 }
 
 .cb-address:focus-within {
-  border-color: var(--sl-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sl-accent) 18%, transparent);
+  border-color: var(--sl-focus-line);
 }
 
 .cb-address__icon {
@@ -491,13 +489,13 @@
 }
 
 .cb-banner--warn {
-  background: rgb(245 158 11 / .1);
-  color: var(--sl-fg);
+  background: var(--sl-warn-soft);
+  color: var(--sl-warn);
 }
 
 .cb-banner--ok {
-  background: rgb(34 197 94 / .1);
-  color: var(--sl-fg);
+  background: var(--sl-ok-soft);
+  color: var(--sl-ok);
 }
 
 .cb-banner a {
@@ -586,9 +584,9 @@
   aspect-ratio: 16 / 10;
   border: 1px solid var(--sl-line);
   border-radius: 10px;
-  background: #fff;
+  background: var(--sl-panel);
   overflow: hidden;
-  box-shadow: 0 8px 26px rgb(15 23 34 / .12);
+  box-shadow: var(--sl-shadow-sm);
 }
 
 .cb-viewport__img {
@@ -698,7 +696,7 @@
   border-radius: 10px;
   background: color-mix(in srgb, var(--sl-panel) 95%, transparent);
   backdrop-filter: blur(10px);
-  box-shadow: 0 12px 32px rgb(0 0 0 / .2);
+  box-shadow: var(--sl-shadow-popover);
   overflow: hidden;
 }
 
@@ -909,12 +907,11 @@
   border: 1px solid var(--sl-line);
   border-radius: 9px;
   background: var(--sl-bg);
-  transition: border-color 120ms ease, box-shadow 120ms ease;
+  transition: border-color 120ms ease;
 }
 
 .cb-dock__form:focus-within {
-  border-color: var(--sl-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sl-accent) 16%, transparent);
+  border-color: var(--sl-focus-line);
 }
 
 .cb-dock__spark {
@@ -973,7 +970,7 @@
   100% { opacity: 0; transform: translate(-50%, -50%) scale(1.65); }
 }
 
-@media (max-width: 640px) {
+@container (max-width: 640px) {
   .cb-toolbar {
     flex-wrap: wrap;
   }

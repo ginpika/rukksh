@@ -73,9 +73,12 @@ export default function Articles() {
   return (
     <div className="kn-page">
       <div className="kn-head">
-        <p className="kn-head__desc">已保存的文档，点击回到原文继续阅读。</p>
+        <div>
+          <h2 className="kn-head__title">文档</h2>
+          <p className="kn-head__desc">已保存的文档，点击回到原文继续阅读。</p>
+        </div>
         <div className="kn-head__actions">
-          <span className="kn-head__meta">{data ? `共 ${total} 篇` : '目录尚未读取'}</span>
+          <span className="kn-head__meta">{data ? `共 ${total} 篇` : loading ? '正在读取…' : '目录尚未读取'}</span>
           <a className="kn-btn kn-btn--sm" href="#/import">导入文档</a>
         </div>
       </div>
@@ -85,8 +88,8 @@ export default function Articles() {
       {data && data.items.length === 0 && (
         <div className="kn-empty">
           <strong>还没有文档</strong>
-          粘贴一份 Markdown 即可入库。
-          <a href="#/import">导入第一篇文档 →</a>
+          <p className="m-0">粘贴一份 Markdown 即可入库。</p>
+          <a className="kn-btn kn-btn--primary mt-4" href="#/import">导入第一篇文档 →</a>
         </div>
       )}
 

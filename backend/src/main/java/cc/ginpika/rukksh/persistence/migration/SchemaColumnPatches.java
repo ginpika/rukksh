@@ -44,6 +44,7 @@ public class SchemaColumnPatches {
             new ColumnPatch("term_target", "host_workdir", "TEXT"),
             new ColumnPatch("term_target", "write_paths", "TEXT"),
             new ColumnPatch("token_usage", "provider", "TEXT"),
+            new ColumnPatch("token_usage", "coding_run_id", "TEXT"),
             new ColumnPatch("token_usage", "quality", "TEXT"),
             new ColumnPatch("token_usage", "status", "TEXT"),
             new ColumnPatch("token_usage", "cached_tokens", "INTEGER"),

@@ -1,11 +1,14 @@
 package cc.ginpika.rukksh.ai.llm;
 
 import cc.ginpika.rukksh.config.ModelApiFormat;
+import cc.ginpika.rukksh.config.ModelReasoning;
 import cc.ginpika.rukksh.config.ModelTarget;
 import cc.ginpika.rukksh.config.SettingsService;
 import cc.ginpika.rukksh.config.dto.SettingsDtos;
 import cc.ginpika.rukksh.shared.error.DomainException;
 import cc.ginpika.rukksh.stats.TokenUsageService;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -23,8 +26,11 @@ public class ModelConnectivityService {
     /** 连通性测试的基准消息：要求极短固定回复，尽量少耗 token 与时间 */
     private static final String TEST_PROMPT = "连通性测试：请只回复两个字「正常」";
 
-    /** 测试请求的响应上限：超过即判定超时，避免设置页按钮长时间挂起 */
+    /** Embedding / Rerank 测试的响应上限 */
     private static final long TEST_TIMEOUT_MS = 5000;
+
+    /** 对话模型测试的响应上限：兼顾思考型模型（如 Gemini 4 Neon）首包耗时，超时立即取消在途请求 */
+    private static final long CHAT_TEST_TIMEOUT_MS = 15_000;
 
     /** Embedding 测试的探针文本 */
     private static final String TEST_EMBED_TEXT = "连通性测试";
@@ -57,33 +63,49 @@ public class ModelConnectivityService {
         this.rerank = rerank;
     }
 
-    /** 保存模型时按需向远端探测上下文窗口（仅 OpenAI Chat Completions 兼容端点） */
+    /** 保存模型时按需向远端探测上下文窗口（支持 OpenAI Chat Completions 与 Google AI API） */
     public Integer probeContextWindow(ModelTarget target) {
-        if (target == null || target.apiFormat() != ModelApiFormat.OPENAI_CHAT_COMPLETIONS) {
+        if (target == null || !supportsContextProbe(target.apiFormat())) {
             return null;
         }
-        return meta.fetchContextWindow(target.baseUrl(), target.apiKey(), target.model());
+        return meta.fetchContextWindow(target.baseUrl(), target.apiKey(), target.model(), target.apiFormat());
     }
 
     /** 按给定端点从模型 API 试取上下文窗口（设置页编辑时自动回填）；取不到返回 null */
     public SettingsDtos.ContextWindowView fetchContextWindow(SettingsDtos.ContextWindowRequest req) {
         ModelApiFormat format = SettingsService.requireApiFormat(req.apiFormat());
-        Integer value = format == ModelApiFormat.OPENAI_CHAT_COMPLETIONS
-                ? meta.fetchContextWindow(req.baseUrl(), req.apiKey(), req.model())
+        Integer value = supportsContextProbe(format)
+                ? meta.fetchContextWindow(req.baseUrl(), req.apiKey(), req.model(), format)
                 : null;
         return new SettingsDtos.ContextWindowView(value);
+    }
+
+    private static boolean supportsContextProbe(ModelApiFormat format) {
+        return format == ModelApiFormat.OPENAI_CHAT_COMPLETIONS || format == ModelApiFormat.GOOGLE_AI;
     }
 
     /** 模型连通性测试（设置页模型列表）：使用模型配置的聊天协议发一条基准对话 */
     public SettingsDtos.ChatTestView testModel(String id) {
         ModelTarget target = settings.requireModelTarget(id);
         long start = System.nanoTime();
+        var control = new OpenAiChatClient.CallControl();
         try {
-            OpenAiChatClient.Completion completion = withinTestLimit(() -> chat.chat(target,
-                    List.of(new OpenAiChatClient.ChatMessage("user", TEST_PROMPT)),
-                    TokenUsageService.SOURCE_MODEL_TEST));
-            return new SettingsDtos.ChatTestView(true, elapsedMs(start),
-                    abbreviate(completion.content()), null);
+            ObjectNode body = JsonNodeFactory.instance.objectNode();
+            body.put("model", target.model());
+            body.putArray("messages").addObject().put("role", "user").put("content", TEST_PROMPT);
+            if (ModelReasoning.efforts(target.model(), target.apiFormat()).contains("low")) {
+                body.put("reasoning_effort", "low");
+            }
+            String reply = withinTestLimit(CHAT_TEST_TIMEOUT_MS, control, () -> {
+                OpenAiChatClient.RawResult raw = chat.chatRaw(
+                        target, body, null, TokenUsageService.SOURCE_MODEL_TEST, control);
+                String content = raw.message().path("content").asText(null);
+                if (content == null || content.isBlank()) {
+                    throw new IllegalStateException("响应无 choices[0].message.content");
+                }
+                return content;
+            });
+            return new SettingsDtos.ChatTestView(true, elapsedMs(start), abbreviate(reply), null);
         } catch (Exception e) {
             return new SettingsDtos.ChatTestView(false, elapsedMs(start), null, reason(e));
         }
@@ -95,7 +117,7 @@ public class ModelConnectivityService {
                 req.baseUrl(), req.apiKey(), req.model());
         long start = System.nanoTime();
         try {
-            float[] vec = withinTestLimit(() -> embedding.embed(target, TEST_EMBED_TEXT,
+            float[] vec = withinTestLimit(TEST_TIMEOUT_MS, null, () -> embedding.embed(target, TEST_EMBED_TEXT,
                     TokenUsageService.SOURCE_MODEL_TEST))
                     .orElseThrow(() -> new IllegalStateException("未配置 Embedding 端点"));
             return new SettingsDtos.TestView(true, elapsedMs(start), "向量维度 " + vec.length, null);
@@ -114,7 +136,7 @@ public class ModelConnectivityService {
                 req.baseUrl(), req.apiKey(), req.model());
         long start = System.nanoTime();
         try {
-            double[] scores = withinTestLimit(() -> rerank.score(target, TEST_RERANK_QUERY,
+            double[] scores = withinTestLimit(TEST_TIMEOUT_MS, null, () -> rerank.score(target, TEST_RERANK_QUERY,
                     TEST_RERANK_DOCS, TokenUsageService.SOURCE_MODEL_TEST))
                     .orElseThrow(() -> new IllegalStateException("响应缺少 results 或 relevance_score"));
             int top = 0;
@@ -131,13 +153,17 @@ public class ModelConnectivityService {
         }
     }
 
-    private static <T> T withinTestLimit(Callable<T> task) throws Exception {
+    private static <T> T withinTestLimit(long timeoutMs, OpenAiChatClient.CallControl control, Callable<T> task)
+            throws Exception {
         Future<T> future = TEST_POOL.submit(task);
         try {
-            return future.get(TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
+            if (control != null) {
+                control.cancel();
+            }
             future.cancel(true);
-            throw new TimeoutException("超过 " + TEST_TIMEOUT_MS / 1000 + "s 未响应");
+            throw new TimeoutException("超过 " + timeoutMs / 1000 + "s 未响应");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof Exception ex) {

@@ -332,6 +332,9 @@ button,
     color: var(--ui-btn-danger-fg, var(--c-bg));
     --ui-btn-shadow: var(--ui-btn-danger-shadow, none);
   }
+  .ui-btn--danger:hover {
+    color: var(--ui-btn-danger-fg-hover, var(--c-danger));
+  }
   /* 小号：表格操作列等密集场景；圆角取控件刻度（非胶囊） */
   .ui-btn--sm {
     --ui-btn-py: 4px;

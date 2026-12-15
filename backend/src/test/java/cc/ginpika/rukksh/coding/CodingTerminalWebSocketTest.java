@@ -38,6 +38,7 @@ class CodingTerminalWebSocketTest {
     @EnableAutoConfiguration(exclude=DataSourceAutoConfiguration.class)
     @Import({CodingTerminalController.class,CodingTerminalSocket.class,CodingTerminalWebSocketConfig.class,CodingTerminalTickets.class,WebConfig.class,DesktopTokenFilter.class})
     static class Fixture {
+        @Bean cc.ginpika.rukksh.coding.context.CodingContextManager contextManager(){return mock(cc.ginpika.rukksh.coding.context.CodingContextManager.class);}
         @Bean cc.ginpika.rukksh.coding.integration.CodingMemory codingMemory(){return mock(cc.ginpika.rukksh.coding.integration.CodingMemory.class);}
         static final List<Shell> shells=new CopyOnWriteArrayList<>();
         @Bean DesktopProps desktop(){var props=new DesktopProps();props.setEnabled(true);props.setLocalToken("fixture-token");return props;}

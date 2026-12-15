@@ -138,6 +138,10 @@ public class MemoryObservationController {
     public List<MemoryViews.WorkingView> observedWork(@RequestParam(defaultValue="200") int limit) {
         return works.recentObserved(limit).stream().map(MemoryViews.WorkingView::of).toList();
     }
+    @GetMapping(value="/working", params="beforeId")
+    public List<MemoryViews.WorkingView> workPage(@RequestParam long beforeId, @RequestParam(defaultValue="200") int limit) {
+        return works.observedBefore(beforeId, limit).stream().map(MemoryViews.WorkingView::of).toList();
+    }
     private String memorySection(JsonNode request) {
         if (request==null) { return null; }
         List<String> sections=new ArrayList<>();

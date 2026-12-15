@@ -2,13 +2,13 @@ import type { ReactNode } from 'react'
 import { LayoutGrid, Plus, Search, Star, Trash2, X } from 'lucide-react'
 import type { MaPeer, Project } from '../../api/client'
 import type { GroupView } from '../../api/groups'
-import { isCodingAgent } from '../../api/agentRuntime'
+import { CORE_AGENT_ID, isCodingAgent } from '../../api/agentRuntime'
 import { BRAND } from '../../branding'
 import PeerAvatar from '../../components/PeerAvatar'
 import GroupAvatar from './GroupAvatar'
 import './agentSidebar.css'
 
-export type AgentPreview = { text?: string; unread?: boolean; running?: boolean }
+export type AgentPreview = { lastInteractionAt: number; text?: string; unread?: boolean; running?: boolean }
 
 type Props = {
   mainAgent: MaPeer | null
@@ -84,8 +84,12 @@ export default function AgentSidebar({
   onClose,
 }: Props) {
   const mainName = mainAgent?.name || BRAND.name
-  const mainPreview = previews.main
+  const mainPreview = previews[CORE_AGENT_ID]
   const mainSelected = activeMode === 'agent' && selectedAgentId === null
+  const conversations = [
+    ...agents.map(agent => ({ agent, lastInteractionAt: previews[agent.id]?.lastInteractionAt ?? 0 })),
+    ...groups.map(group => ({ group, lastInteractionAt: group.lastInteractionAt ?? group.updatedAt ?? group.createdAt ?? 0 })),
+  ].sort((a, b) => b.lastInteractionAt - a.lastInteractionAt)
   const projectById = new Map(projects.map(p => [p.id, p.name]))
 
   return <>
@@ -143,18 +147,18 @@ export default function AgentSidebar({
     </div>
 
     <nav className="sl-agents__list scrollbar-slim" aria-label="智能体与群聊">
-      <div className="sl-agents__section-label">智能体</div>
       {error && <div className="sl-agents__notice" role="status">暂时无法更新 Agent 列表<button type="button" onClick={onReload}>重试</button></div>}
-      {loading && !agents.length ? (
-        <p className="sl-agents__empty" role="status">正在加载 Agent…</p>
-      ) : agents.length > 0 ? (
-        agents.map(agent => {
+      {groupsError && <div className="sl-agents__notice" role="status">暂时无法更新群聊列表<button type="button" onClick={onReloadGroups}>重试</button></div>}
+      {(loading || groupsLoading) && conversations.length === 0 && <p className="sl-agents__empty" role="status">正在加载会话…</p>}
+      {conversations.map(item => {
+        if ('agent' in item) {
+          const { agent } = item
           const preview = previews[agent.id]
           const text = previewText(preview, agent)
           const selected = activeMode === 'agent' && selectedAgentId === agent.id
           return (
             <button
-              key={agent.id}
+              key={`agent:${agent.id}`}
               type="button"
               disabled={disabled}
               className={`sl-agents__peer${selected ? ' is-active' : ''}`}
@@ -174,64 +178,47 @@ export default function AgentSidebar({
               </span>
             </button>
           )
-        })
-      ) : (
-        <p className="sl-agents__empty">其他 Agent 会出现在这里。<a href="#/multi-agent/new">添加一位</a></p>
-      )}
-
-      <div className="sl-agents__section-label sl-agents__section-label--spaced">群聊</div>
-      {groupsError && (
-        <div className="sl-agents__notice" role="status">
-          暂时无法更新群聊列表
-          <button type="button" onClick={onReloadGroups}>重试</button>
-        </div>
-      )}
-      {groupsLoading && !groups.length ? (
-        <p className="sl-agents__empty" role="status">正在加载群聊…</p>
-      ) : groups.length > 0 ? (
-        groups.map(group => {
-          const selected = activeMode === 'group' && selectedGroupId === group.id
-          const running = isGroupRunning(group)
-          const locked = isGroupLocked(group)
-          const projectName = group.projectId ? projectById.get(group.projectId) : undefined
-          const title = group.title || '未命名群聊'
-          const text = groupPreviewText(group, running, projectName)
-          return (
-            <div key={group.id} className={`sl-agents__peer-row${selected ? ' is-active' : ''}`}>
-              <button
-                type="button"
-                disabled={disabled}
-                className={`sl-agents__peer sl-agents__peer--group${selected ? ' is-active' : ''}`}
-                aria-current={selected ? 'page' : undefined}
-                onClick={() => onSelectGroup(group.id)}
-              >
-                <span className="sl-agents__peer-picture">
-                  <GroupAvatar members={group.members} size="md" />
+        }
+        const { group } = item
+        const selected = activeMode === 'group' && selectedGroupId === group.id
+        const running = isGroupRunning(group)
+        const locked = isGroupLocked(group)
+        const projectName = group.projectId ? projectById.get(group.projectId) : undefined
+        const title = group.title || '未命名群聊'
+        const text = groupPreviewText(group, running, projectName)
+        return (
+          <div key={`group:${group.id}`} className={`sl-agents__peer-row${selected ? ' is-active' : ''}`}>
+            <button
+              type="button"
+              disabled={disabled}
+              className={`sl-agents__peer sl-agents__peer--group${selected ? ' is-active' : ''}`}
+              aria-current={selected ? 'page' : undefined}
+              onClick={() => onSelectGroup(group.id)}
+            >
+              <span className="sl-agents__peer-picture">
+                <GroupAvatar members={group.members} size="md" />
+              </span>
+              <span className="sl-agents__peer-copy">
+                <span className="sl-agents__peer-name">
+                  <span className="sl-agents__peer-label">{title}</span>
+                  {running && <i className="sl-agents__working" aria-label="正在讨论" />}
                 </span>
-                <span className="sl-agents__peer-copy">
-                  <span className="sl-agents__peer-name">
-                    <span className="sl-agents__peer-label">{title}</span>
-                    {running && <i className="sl-agents__working" aria-label="正在讨论" />}
-                  </span>
-                  <span className="sl-agents__peer-preview" title={text}>{text}</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                className="sl-agents__row-delete"
-                title="删除群聊"
-                aria-label={`删除群聊 ${title}`}
-                disabled={disabled || locked}
-                onClick={() => onDeleteGroup(group)}
-              >
-                <Trash2 size={14} />
-              </button>
-            </div>
-          )
-        })
-      ) : !groupsError ? (
-        <p className="sl-agents__empty">暂无群聊</p>
-      ) : null}
+                <span className="sl-agents__peer-preview" title={text}>{text}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="sl-agents__row-delete"
+              title="删除群聊"
+              aria-label={`删除群聊 ${title}`}
+              disabled={disabled || locked}
+              onClick={() => onDeleteGroup(group)}
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        )
+      })}
     </nav>
 
     <div className="sl-agents__footer">

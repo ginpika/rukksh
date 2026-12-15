@@ -1,39 +1,67 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import emojiDataUrl from 'emojibase-data/zh/compact.json?url'
+import emojiDataUrl from 'emojibase-data/zh/data.json?url'
 import { ArrowLeft, Search, Smile } from 'lucide-react'
+import { Select } from '../../components/Select'
 
-type CompactEmoji = typeof import('emojibase-data/zh/compact.json').default[number]
+type Emoji = typeof import('emojibase-data/zh/data.json').default[number]
+
+function systemEmojiVersion(): 15.1 | 16 {
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 48
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (!ctx) return 15.1
+    ctx.font = '32px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", emoji, sans-serif'
+    // Check two Emoji 16.0 glyphs for color. Missing-glyph boxes also have a width.
+    for (const glyph of ['🫩', '🪾']) {
+      ctx.clearRect(0, 0, 48, 48)
+      ctx.fillText(glyph, 4, 36)
+      const { data } = ctx.getImageData(0, 0, 48, 48)
+      let colored = 0
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 128 && Math.abs(data[i] - data[i + 2]) > 24) colored++
+      }
+      if (colored < 16) return 15.1
+    }
+    return 16
+  } catch {
+    // Some browsers restrict canvas readback.
+    return 15.1
+  }
+}
 
 const GROUPS = ['笑脸与情绪', '人物与身体', '肤色与发型', '动物与自然', '食物与饮料', '旅行与地点', '活动', '物品', '符号', '旗帜']
 const ALIASES: Record<string, string | undefined> = { '😀': '笑脸', '😂': '笑哭', '👍': '点赞', '❤️': '爱心' }
 const ARROW_STEPS: Record<string, number | undefined> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -6, ArrowDown: 6 }
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\uFE0F/g, '')
-let emojiCatalog: Promise<CompactEmoji[]> | undefined
+let emojiCatalog: Promise<Emoji[]> | undefined
 
 function fetchEmojiCatalog() {
   return emojiCatalog ??= fetch(emojiDataUrl).then(async response => {
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const entries: CompactEmoji[] = await response.json()
-    // Ungrouped regional indicators only appear in combination as flags in the RGI set.
-    return entries.filter(emoji => emoji.group !== undefined)
+    const entries: Emoji[] = await response.json()
+    const limit = systemEmojiVersion()
+    // Some older emoji gained skin tone combinations in Emoji 17.0.
+    return entries.filter(item => item.group !== undefined && item.version <= limit)
+      .map(item => item.skins ? { ...item, skins: item.skins.filter(skin => skin.version <= limit) } : item)
   }).catch((error: unknown) => {
     emojiCatalog = undefined
     throw error
   })
 }
 
-function matchingEmoji(data: CompactEmoji[], query: string) {
+function matchingEmoji(data: Emoji[], query: string) {
   const words = query.split(/\s+/)
-  const matches: CompactEmoji[] = []
-  for (const emoji of data) {
-    if (normalize(emoji.unicode) === query) return [emoji]
-    const exactSkin = emoji.skins?.find(skin => normalize(skin.unicode) === query)
+  const matches: Emoji[] = []
+  for (const item of data) {
+    if (normalize(item.emoji) === query) return [item]
+    const exactSkin = item.skins?.find(skin => normalize(skin.emoji) === query)
     if (exactSkin) return [exactSkin]
-    const keywords = normalize([emoji.label, ALIASES[emoji.unicode], ...(emoji.tags ?? [])].join('\n'))
-    if (words.every(word => keywords.includes(word)) || emoji.skins?.some(skin => {
+    const keywords = normalize([item.label, ALIASES[item.emoji], ...(item.tags ?? [])].join('\n'))
+    if (words.every(word => keywords.includes(word)) || item.skins?.some(skin => {
       const name = normalize(skin.label)
       return words.every(word => keywords.includes(word) || name.includes(word))
-    })) matches.push(emoji)
+    })) matches.push(item)
   }
   return matches
 }
@@ -44,11 +72,11 @@ export default function ComposerEmojiPicker({ disabled, onSelect }: {
 }) {
   const id = useId()
   const [open, setOpen] = useState(false)
-  const [data, setData] = useState<CompactEmoji[] | null>(null)
+  const [data, setData] = useState<Emoji[] | null>(null)
   const [loadError, setLoadError] = useState(false)
   const [group, setGroup] = useState(0)
   const [query, setQuery] = useState('')
-  const [variant, setVariant] = useState<CompactEmoji | null>(null)
+  const [variant, setVariant] = useState<Emoji | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
@@ -61,7 +89,7 @@ export default function ComposerEmojiPicker({ disabled, onSelect }: {
   const search = normalize(query.trim())
   const results = useMemo(() => {
     if (!visible || !data) return []
-    return search ? matchingEmoji(data, search) : data.filter(emoji => emoji.group === group)
+    return search ? matchingEmoji(data, search) : data.filter(item => item.group === group)
   }, [visible, data, search, group])
   const options = variant ? [variant, ...(variant.skins ?? [])] : results
 
@@ -109,15 +137,15 @@ export default function ComposerEmojiPicker({ disabled, onSelect }: {
     pendingFocus.current = variantIndex.current
     setVariant(null)
   }
-  const choose = (emoji: CompactEmoji, index: number) => {
-    if (!variant && emoji.skins?.length) {
+  const choose = (item: Emoji, index: number) => {
+    if (!variant && item.skins?.length) {
       variantIndex.current = index
       pendingFocus.current = 0
-      setVariant(emoji)
+      setVariant(item)
       return
     }
     setOpen(false)
-    onSelect(emoji.unicode)
+    onSelect(item.emoji)
   }
   const searchKeys = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -165,23 +193,33 @@ export default function ComposerEmojiPicker({ disabled, onSelect }: {
               if (grid.current) grid.current.scrollTop = 0
             }} />
         </label>
-        <select aria-label="表情分类" value={search ? '' : group} onChange={event => {
-          setGroup(Number(event.target.value))
-          setQuery('')
-          if (grid.current) grid.current.scrollTop = 0
-        }}>
-          {search && <option value="" disabled>全部分类</option>}
-          {GROUPS.map((label, index) => <option value={index} key={label}>{label}</option>)}
-        </select>
+        <Select
+          label="表情分类"
+          size="xs"
+          align="end"
+          menuMinWidth={136}
+          className="sl-emoji__group-select"
+          value={search ? '' : String(group)}
+          onChange={value => {
+            if (value === '') return
+            setGroup(Number(value))
+            setQuery('')
+            if (grid.current) grid.current.scrollTop = 0
+          }}
+          options={[
+            ...(search ? [{ value: '', label: '全部分类', disabled: true }] : []),
+            ...GROUPS.map((label, index) => ({ value: String(index), label })),
+          ]}
+        />
       </div>}
-      {options.length > 0 ? <div key={variant?.unicode ?? 'results'} ref={grid} className="sl-emoji__grid scrollbar-slim" onKeyDown={gridKeys}>
-        {options.map((emoji, index) => {
-          const hasVariants = !variant && Boolean(emoji.skins?.length)
-          const label = hasVariants ? `${emoji.label}，选择肤色`
-            : variant && index === 0 ? `${emoji.label}，默认肤色` : emoji.label
-          return <button key={emoji.unicode} type="button" className="sl-emoji__option" tabIndex={index === 0 ? 0 : -1}
+      {options.length > 0 ? <div key={variant?.emoji ?? 'results'} ref={grid} className="sl-emoji__grid scrollbar-slim" onKeyDown={gridKeys}>
+        {options.map((item, index) => {
+          const hasVariants = !variant && Boolean(item.skins?.length)
+          const label = hasVariants ? `${item.label}，选择肤色`
+            : variant && index === 0 ? `${item.label}，默认肤色` : item.label
+          return <button key={item.emoji} type="button" className="sl-emoji__option" tabIndex={index === 0 ? 0 : -1}
             data-variants={hasVariants || undefined} title={label} aria-label={label} onMouseDown={event => event.preventDefault()}
-            onClick={() => choose(emoji, index)}>{emoji.unicode}</button>
+            onClick={() => choose(item, index)}>{item.emoji}</button>
         })}
       </div> : <div className="sl-emoji__status" role="status">
         {loadError ? <><span>表情加载失败</span><button type="button" onClick={loadEmoji}>重试</button></>

@@ -130,8 +130,8 @@ export default function TocRail({
         }`}
       >
         <div
-          className={`ui-card ui-surface overflow-y-auto p-3 ${
-            compact ? 'scrollbar-slim max-h-[360px]' : 'max-h-[70vh]'
+          className={`ui-card ui-surface scrollbar-slim overflow-y-auto p-3 ${
+            compact ? 'max-h-[360px]' : 'max-h-[70vh]'
           }`}
         >
           {!compact && <p className="ui-label mb-2">{label}</p>}

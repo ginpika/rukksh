@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { ApiError, requestJson } from '../api/client'
 import { usePageKit } from '../kit'
+import { AppIcon } from './AppIcon'
 import { Select } from './formKit'
 import FloatWindow from './FloatWindow'
 import Toast, { type ToastKind } from './Toast'
-import { btnPrimary, btnQuiet } from './ui'
+import { useConfirmDialog } from './useConfirmDialog'
+import { btnDanger, btnPrimary, btnQuiet } from './ui'
 import ComfyImage from './ComfyImage'
 import './comfyui.css'
 
@@ -37,6 +39,7 @@ export default function ComfyUiPanel() {
   const [workflow, setWorkflow] = useState('')
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<{ kind: ToastKind; message: string } | null>(null)
+  const { confirm: confirmDelete, dialog: deleteDialog } = useConfirmDialog()
   const [preview, setPreview] = useState<Profile | null>(null)
   const [prompt, setPrompt] = useState('')
   const [result, setResult] = useState<Generation | null>(null)
@@ -81,8 +84,17 @@ export default function ComfyUiPanel() {
         <span className="min-w-0 flex-1"><span className="block">{e.name}</span><span className="block break-all text-sm text-muted">{e.baseUrl} · {references} 份档案</span></span>
         <button className={btnQuiet()} disabled={busy} onClick={() => setEndpoint(e)}>编辑</button>
         <button className={btnQuiet()} disabled={busy} onClick={() => void test(e)}>测试连接</button>
-        <button className={btnQuiet()} disabled={busy || references > 0} title={references ? '请先修改或删除引用此端点的档案' : '删除端点'}
-          onClick={() => void run(async () => refresh(await requestJson<View>(root + '/endpoints/' + e.id, { method: 'DELETE' })), '端点已删除')}>删除</button>
+        <button className={btnDanger('ui-btn--sm')} disabled={busy || references > 0} title={references ? '请先修改或删除引用此端点的档案' : '删除端点'}
+          onClick={async () => {
+            const ok = await confirmDelete({
+              title: `删除 ComfyUI 端点「${e.name}」？`,
+              description: '删除后该端点地址与 API Key 将被永久移除。',
+              confirmLabel: '删除端点',
+              danger: true,
+            })
+            if (!ok) return
+            void run(async () => refresh(await requestJson<View>(root + '/endpoints/' + e.id, { method: 'DELETE' })), '端点已删除')
+          }}>删除</button>
       </div>
     })}
     <div className="mt-6 flex flex-wrap items-center justify-between gap-3"><h3 className="text-lg font-semibold">工作流档案</h3>
@@ -95,7 +107,16 @@ export default function ComfyUiPanel() {
         <span className="block break-words text-sm text-muted">{view.endpoints.find(e => e.id === p.endpointId)?.name}{p.description ? ` · ${p.description}` : ''}</span></span>
       <button className={btnQuiet()} disabled={busy} onClick={() => edit(p)}>编辑</button>
       <button className={btnQuiet()} disabled={busy} onClick={() => { setPreview(p); setPrompt(''); setResult(null) }}>试生成</button>
-      <button className={btnQuiet()} disabled={busy} onClick={() => void run(async () => refresh(await requestJson<View>(root + '/profiles/' + p.id, { method: 'DELETE' })), '档案已删除')}>删除</button>
+      <button className={btnDanger('ui-btn--sm')} disabled={busy} onClick={async () => {
+        const ok = await confirmDelete({
+          title: `删除工作流档案「${p.name}」？`,
+          description: '将永久移除此工作流 JSON 与节点映射配置，无法恢复。',
+          confirmLabel: '删除档案',
+          danger: true,
+        })
+        if (!ok) return
+        void run(async () => refresh(await requestJson<View>(root + '/profiles/' + p.id, { method: 'DELETE' })), '档案已删除')
+      }}>删除</button>
     </div>)}
     {endpoint && <FloatWindow title={<span className="text-lg">{endpoint.id ? '编辑 ComfyUI 端点' : '添加 ComfyUI 端点'}</span>} width={540} onClose={() => { if (!busy) setEndpoint(null) }}>
       <form className="comfyui-form space-y-4 text-base" onSubmit={event => { event.preventDefault(); void run(async () => {
@@ -126,16 +147,22 @@ export default function ComfyUiPanel() {
         </div>
         <kit.Field label="用途说明（可选）" hint="AI 根据档案名称和说明选择适合的工作流。"><input disabled={busy} value={draft.description} onChange={e => setDraft({ ...draft, description: e.target.value })} /></kit.Field>
         <kit.Field label="工作流 JSON" hint="从 ComfyUI 导出 API 格式 JSON。模型、尺寸、步数等保留工作流原值。">
-          <textarea required rows={8} disabled={busy} className="w-full font-mono text-sm leading-5" value={workflow} onChange={e => setWorkflow(e.target.value)} spellCheck={false} />
+          <textarea required rows={8} disabled={busy} className="scrollbar-slim w-full font-mono text-sm leading-5" value={workflow} onChange={e => setWorkflow(e.target.value)} spellCheck={false} />
         </kit.Field>
-        <label className="block text-sm">从文件导入
-          <input type="file" accept=".json,application/json" disabled={busy} className="mt-1 block w-full text-sm" onChange={event => {
-            const file = event.target.files?.[0]
-            if (!file) return
-            if (file.size > 2_000_000) { setToast({ kind: 'error', message: '工作流 JSON 不能超过 2 MB' }); return }
-            void file.text().then(setWorkflow).catch(error => setToast({ kind: 'error', message: errorMessage(error) }))
-          }} />
-        </label>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label className={`${btnQuiet()} cursor-pointer focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--sl-focus-line)]`}>
+            <AppIcon name="import" size={14} />
+            <span>从 JSON 文件导入工作流</span>
+            <input type="file" accept=".json,application/json" disabled={busy} className="sr-only" onChange={event => {
+              const file = event.target.files?.[0]
+              event.currentTarget.value = ''
+              if (!file) return
+              if (file.size > 2_000_000) { setToast({ kind: 'error', message: '工作流 JSON 不能超过 2 MB' }); return }
+              void file.text().then(text => { setWorkflow(text); setToast({ kind: 'success', message: `已导入「${file.name}」` }) }).catch(error => setToast({ kind: 'error', message: errorMessage(error) }))
+            }} />
+          </label>
+          <span className="text-xs text-muted">最大 2 MB，支持 ComfyUI API 格式 JSON</span>
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <kit.Field label="提示词节点 ID" hint="例如正向 CLIPTextEncode 节点的 ID。"><input required disabled={busy} value={draft.promptNodeId} onChange={e => setDraft({ ...draft, promptNodeId: e.target.value })} /></kit.Field>
           <kit.Field label="提示词输入字段"><input required disabled={busy} value={draft.promptInput} onChange={e => setDraft({ ...draft, promptInput: e.target.value })} /></kit.Field>
@@ -158,5 +185,6 @@ export default function ComfyUiPanel() {
         <div className="flex justify-end gap-2"><button type="button" className={btnQuiet()} disabled={busy} onClick={() => setPreview(null)}>关闭</button><button type="submit" className={btnPrimary()} disabled={busy || !prompt.trim()}>{busy ? '生成中…' : '生成图片'}</button></div>
       </form>
     </FloatWindow>}
+    {deleteDialog}
   </kit.Panel>
 }

@@ -32,7 +32,7 @@ public class CodingProcesses {
     }
     public CodingProcesses(CodingProps props,CodingWorkspace workspace,CodingStore store,WorkspaceCommands workspaceCommands){ this.props=props; this.workspace=workspace; this.store=store; this.workspaceCommands=workspaceCommands; }
     public Map<String,Object> start(Run run,String command,int seconds) {
-        if(run.mode()!=Mode.EXECUTE) { throw new IllegalArgumentException("本任务未授权命令执行，请创建 EXECUTE 任务"); }
+        if(run.mode()!=Mode.EXECUTE) { throw new IllegalArgumentException("本次命令未获授权"); }
         if(command==null || command.isBlank() || command.length()>16_000 || command.indexOf('\0')>=0) { throw new IllegalArgumentException("命令为空或过长"); }
         seconds=Math.min(props.getMaxProcessSeconds(),Math.max(1,seconds));
         if(run.runner()==Runner.WORKSPACE){return workspaceCommands.start(run,command,seconds);}

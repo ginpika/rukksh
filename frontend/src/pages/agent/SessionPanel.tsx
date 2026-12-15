@@ -1,48 +1,59 @@
-import { useEffect, useRef, useState } from 'react'
-import { ClipboardList, Folder, Layers, Trash2, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Archive, ChevronDown, Folder, Info, Layers, MessageSquareText, Moon, Trash2, X } from 'lucide-react'
 import {
   ApiError, bindSessionProject, compactSession, continueSessionProject, deleteSession, endScene,
-  forkScene, listProjects, resumeScene, revokeSessionContinuation, sessionScenes, sessionTodos,
+  forkScene, listProjects, organizeSessionProject, resumeScene, revokeSessionContinuation, sessionScenes,
   setSceneBranching, settleScene, startScene,
-  type Project, type SceneState, type SessionItem, type SessionTodo,
+  type Project, type SceneState, type SessionItem,
 } from '../../api/client'
+import { Select } from '../../components/Select'
+import { Switch } from '../../components/Switch'
+import { workInbox, type WorkSummary } from '../../api/projectWork'
+import SessionTasks from './SessionTasks'
+import { workProjectsHref } from '../todo/workRoutes'
 import { subscribeSessionEvents } from '../../components/sessionEvents'
+import type { ConfirmChatAction } from './useChatConfirmation'
 import './sessionPanel.css'
 
 type Props = {
+  occluded: boolean
+  confirmAction: ConfirmChatAction
   session?: SessionItem
   projectId: string
   temporary: boolean
   running: boolean
   onClose: () => void
-  onProject: (id: string) => void
+  onProject: (id: string, created?: Project) => void
   onOpen: (id: string) => void
   onDeleted: () => void
 }
-const todoStatus: Record<string, string> = { done: '已完成', failed: '失败', pending: '待处理', in_progress: '进行中' }
 
-export default function SessionPanel({ session, projectId, temporary, running, onClose, onProject, onOpen, onDeleted }: Props) {
+export default function SessionPanel({ occluded, confirmAction, session, projectId, temporary, running, onClose, onProject, onOpen, onDeleted }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const backdropPress = useRef(false)
   const id = session?.id
-  const [project, setProject] = useState(projectId)
+  const [selection, setSelection] = useState<string>()
+  const [orgKind, setOrgKind] = useState('other')
+  const project = selection ?? projectId
   const [projects, setProjects] = useState<Project[] | null>()
-  const [todos, setTodos] = useState<SessionTodo[] | null>()
   const [scenes, setScenes] = useState<SceneState | null>()
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [goal, setGoal] = useState<WorkSummary>()
   const [fork, setFork] = useState(false)
   const active = scenes?.active
   const refresh = () => setRevision(n => n + 1)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (occluded) return
     const node = dialog.current!
     node.showModal()
     return () => node.close()
-  }, [])
+  }, [occluded])
 
   useEffect(() => {
+    if (occluded) return
     const ctl = new AbortController()
     if (!temporary) void listProjects(ctl.signal)
       .then(rows => { if (!ctl.signal.aborted) setProjects(rows) })
@@ -51,16 +62,28 @@ export default function SessionPanel({ session, projectId, temporary, running, o
       void sessionScenes(id).then(state => {
         if (!ctl.signal.aborted) setScenes(Array.isArray(state?.resumable) ? state : null)
       }).catch(() => { if (!ctl.signal.aborted) setScenes(null) })
-      void sessionTodos(id).then(rows => {
-        if (!ctl.signal.aborted) setTodos(rows)
-      }).catch(() => { if (!ctl.signal.aborted) setTodos(null) })
     }
     return () => ctl.abort()
-  }, [id, temporary, revision])
+  }, [occluded, id, temporary, revision])
+
+  const [wasOccluded, setWasOccluded] = useState(occluded)
+  if (wasOccluded !== occluded) {
+    setWasOccluded(occluded)
+    if (!occluded) refresh()
+  }
 
   useEffect(() => subscribeSessionEvents(event => {
     if (event.sessionId === id && (event.kind === 'scene' || event.kind === 'todo')) refresh()
   }), [id])
+
+  useEffect(() => {
+    if (temporary || occluded || !projectId) return
+    const ctl = new AbortController()
+    void workInbox(ctl.signal).then(rows => {
+      if (!ctl.signal.aborted) setGoal(rows.find(r => r.projectId === projectId && r.phase !== 'done'))
+    }).catch(() => { if (!ctl.signal.aborted) setGoal(undefined) })
+    return () => ctl.abort()
+  }, [projectId, temporary, occluded, revision])
 
   const run = async (action: () => Promise<string>) => {
     if (busy || running) return
@@ -76,11 +99,14 @@ export default function SessionPanel({ session, projectId, temporary, running, o
     } finally { setBusy(false) }
   }
   const retry = <button onClick={refresh}>读取失败，重试</button>
-  return <dialog ref={dialog} className="session-panel" aria-labelledby="session-title"
+  return <dialog ref={dialog} className="rukksh-surface session-panel" aria-labelledby="session-title"
     onCancel={e => { e.preventDefault(); if (!busy) onClose() }}
-    onClick={e => { if (e.target === dialog.current && !busy) onClose() }}>
+    onPointerDown={e => { backdropPress.current = e.target === dialog.current }}
+    onClick={e => { if (backdropPress.current && e.target === dialog.current && !busy) onClose() }}>
     <div>
-      <header><div><h2 id="session-title">对话管理</h2><p>{session?.title || '新对话'}</p></div>
+      <header>
+        <span className="session-symbol"><MessageSquareText size={21} /></span>
+        <div><h2 id="session-title">对话管理</h2><p title={session?.title ?? undefined}>{session?.title || '新对话'}</p></div>
         <button disabled={busy} className="sl-chat__icon" aria-label="关闭对话管理" onClick={onClose}><X size={18} /></button>
       </header>
       <div className="session-scroll scrollbar-slim">
@@ -89,19 +115,67 @@ export default function SessionPanel({ session, projectId, temporary, running, o
           <h3><Folder size={16} />所属项目</h3>
           {projects === null ? retry : !projects ? <p>正在读取项目…</p> : <>
             <div className="session-row">
-              <select aria-label="所属项目" value={project} onChange={e => setProject(e.target.value)}>
-                <option value="">不绑定项目</option>
-                {projectId && !projects.some(p => p.id === projectId) && <option value={projectId}>{projectId}</option>}
-                {projects.filter(p => p.id === projectId || !p.status || p.status === 'active').map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
+              <Select
+                label="所属项目"
+                size="sm"
+                className="session-select"
+                searchable={projects.length > 6}
+                searchPlaceholder="搜索项目…"
+                disabled={busy || running}
+                value={project}
+                onChange={setSelection}
+                options={[
+                  { value: '', label: '不绑定项目' },
+                  ...(projectId && !projects.some(p => p.id === projectId) ? [{ value: projectId, label: projectId }] : []),
+                  ...projects.filter(p => p.id === projectId || !p.status || p.status === 'active').map(p => ({ value: p.id, label: p.name })),
+                ]}
+              />
               <button className="primary" disabled={project === projectId} onClick={() => void run(async () => {
                 if (id) await bindSessionProject(id, project || null)
                 onProject(project)
+                setSelection(undefined)
                 return '项目已更新'
               })}>应用</button>
             </div>
-            <p>{id ? '切换项目会改变可用记忆并重置续接设置，已有消息仍保留。' : '应用后，第一条消息就会使用所选项目的记忆范围。'}</p>
+            <p>{id ? '切换项目会更新记忆范围并重置续接设置，已有消息会保留。' : '应用后，从第一条消息起使用所选项目的记忆。'}</p>
+            {projectId && <a className="session-work-link" href={workProjectsHref(projectId)}>
+              {goal?.projectId === projectId ? (goal.phase === 'waiting' ? '等你决定 · ' : '项目目标 · ') + goal.title : '查看项目目标与进展'} ↗
+            </a>}
           </>}
+          {id && !projectId && projects && <details>
+            <summary>将对话整理为项目<ChevronDown size={15} /></summary>
+            <form onSubmit={event => {
+              event.preventDefault()
+              const fields = new FormData(event.currentTarget)
+              const name = String(fields.get('projectName')).trim()
+              if (!name) { setFeedback('请填写项目名称'); return }
+              void run(async () => {
+                const result = await organizeSessionProject(id, { name, kind: orgKind })
+                setSelection(undefined)
+                onProject(result.id, result)
+                return '已绑定项目「' + result.name + '」'
+              })
+            }}>
+              <input name="projectName" aria-label="项目名称" placeholder="项目名称" required maxLength={120} />
+              <Select
+                label="项目类型"
+                size="sm"
+                disabled={busy || running}
+                value={orgKind}
+                onChange={setOrgKind}
+                options={[
+                  { value: 'other', label: '通用项目' },
+                  { value: 'software', label: '软件开发' },
+                  { value: 'research', label: '研究与学习' },
+                  { value: 'novel', label: '小说' },
+                  { value: 'story', label: '剧本与故事' },
+                  { value: 'rpg', label: '角色扮演' },
+                ]}
+              />
+              <p>同名项目符合条件时会直接绑定，已有消息保留。</p>
+              <button className="primary">创建或绑定项目</button>
+            </form>
+          </details>}
           {id && <div className="session-row">
             <button onClick={() => void run(async () => {
               onOpen((await continueSessionProject(id)).id)
@@ -113,13 +187,11 @@ export default function SessionPanel({ session, projectId, temporary, running, o
             })}>停止接收续接</button>
           </div>}
         </section>}
-        {temporary && <section><h3>临时对话</h3><p>不使用个人记忆与经验，聊天记录仍会保存。</p></section>}
-        {!id ? <section><p>发送首条消息后，可在这里查看待办、切换任务段或压缩上下文。</p></section> : <>
-          <section>
-            <h3><ClipboardList size={16} />会话待办{todos?.length ? ' · ' + todos.filter(t => t.status === 'done').length + '/' + todos.length : ''}</h3>
-            {todos === null ? retry : !todos?.length ? <p>{todos ? '暂无待办' : '正在读取…'}</p> : todos.map(t =>
-              <div className="session-task" key={t.seq}><span>{todoStatus[t.status] ?? t.status}</span><div>{t.content}{t.note && <p>{t.note}</p>}</div></div>)}
-          </section>
+        {temporary && <section><h3><Moon size={16} />临时对话</h3><p>不使用个人记忆与经验，聊天记录仍会保存。</p></section>}
+        {!id ? <p className="session-hint"><Info size={15} />发送首条消息后，可查看待办、管理任务段或压缩上下文。</p> : <>
+          <SessionTasks key={id + ':' + projectId} id={id} projectId={projectId} agentId={session?.agentId || 'builtin'}
+            canDelegate={!!projectId && goal?.projectId !== projectId} temporary={temporary} revision={revision}
+            confirmAction={confirmAction} run={run} />
           <section>
             <h3><Layers size={16} />任务段</h3>
             {scenes === null ? retry : !scenes ? <p>正在读取…</p> : <>
@@ -133,8 +205,8 @@ export default function SessionPanel({ session, projectId, temporary, running, o
                     onOpen(id)
                     return result.summary ?? ''
                   })}>合并摘要到主线</button>
-                  <button className="danger" onClick={() => {
-                    if (window.confirm('丢弃当前副本？副本内容不会合并到主线。')) void run(async () => {
+                  <button className="danger" onClick={async () => {
+                    if (await confirmAction({ title: '丢弃副本', description: '丢弃当前副本？副本内容不会合并到主线。', confirmLabel: '确认丢弃' })) void run(async () => {
                       await settleScene(id, active.id, 'discard')
                       return '已返回主线'
                     })
@@ -144,7 +216,7 @@ export default function SessionPanel({ session, projectId, temporary, running, o
                   return '任务段已结束，可随时恢复'
                 })}>结束任务段</button>}
               </> : <>
-                <details><summary>新建任务段或副本</summary>
+                <details><summary>新建任务段或副本<ChevronDown size={15} /></summary>
                   <form onSubmit={e => {
                     e.preventDefault()
                     const data = new FormData(e.currentTarget)
@@ -159,7 +231,7 @@ export default function SessionPanel({ session, projectId, temporary, running, o
                     <input name="name" aria-label="任务名称" placeholder="任务名称" />
                     <textarea name="role" aria-label="临时角色" placeholder="临时角色（可选）" />
                     <textarea name="constraints" aria-label="任务约束" placeholder="任务约束（可选）" />
-                    <label><input type="checkbox" checked={fork} onChange={e => setFork(e.target.checked)} /> 创建独立副本，结束时可选择合并摘要</label>
+                    <Switch size="sm" checked={fork} onChange={setFork} label="创建独立副本，结束时可选择合并摘要" />
                     {fork && <label>继承主线最近轮数<input name="turns" type="number" min="0" max="12" defaultValue="4" required /></label>}
                     <button className="primary">{fork ? '进入副本' : '开始任务段'}</button>
                   </form>
@@ -169,42 +241,56 @@ export default function SessionPanel({ session, projectId, temporary, running, o
                   <button onClick={() => void run(async () => { await resumeScene(id, s.id); return '已恢复任务段' })}>恢复</button>
                 </div>)}
               </>}
-              <label className="session-row">允许 Agent 自主创建副本
-                <select value={String(scenes.forkOverride ?? 'auto')} onChange={e => {
-                  const choice = e.target.value
-                  void run(async () => {
-                    await setSceneBranching(id, choice === 'auto' ? null : choice === 'true')
-                    return '副本权限已更新'
-                  })
-                }}>
-                  <option value="auto">跟随项目{scenes.forkOverride == null && (scenes.forkEnabled ? '（开）' : '（关）')}</option>
-                  <option value="true">开启</option><option value="false">关闭</option>
-                </select>
-              </label>
+              <div className="session-row session-row--split">
+                <span className="session-row__label">允许智能体自主创建副本</span>
+                <Select
+                  label="允许智能体自主创建副本"
+                  size="xs"
+                  align="end"
+                  className="session-fork-select"
+                  disabled={busy || running}
+                  value={String(scenes.forkOverride ?? 'auto')}
+                  onChange={choice => {
+                    void run(async () => {
+                      await setSceneBranching(id, choice === 'auto' ? null : choice === 'true')
+                      return '副本权限已更新'
+                    })
+                  }}
+                  options={[
+                    { value: 'auto', label: `跟随项目${scenes.forkOverride == null ? (scenes.forkEnabled ? '（开）' : '（关）') : ''}` },
+                    { value: 'true', label: '开启' },
+                    { value: 'false', label: '关闭' },
+                  ]}
+                />
+              </div>
             </>}
           </section>
-          <section>
+          <section className="session-compact">
+            <div><h3><Archive size={16} />对话上下文</h3>
+              <p>保留最近两轮原文，将更早的消息整理为摘要。聊天记录不变。</p>
+            </div>
             <button onClick={() => void run(async () => {
               const result = await compactSession(id)
               return result.compacted ? '已压缩 ' + result.compactedCount + ' 条早期消息' : '暂无可压缩的消息'
             })}>压缩上下文</button>
-            <p>保留最近两轮原文，将更早的上下文整理为摘要。聊天记录不变。</p>
           </section>
-          <section>
-            {!confirmDelete ? <button className="danger" onClick={() => { setFeedback(''); setConfirmDelete(true) }}><Trash2 size={14} />删除对话</button> : <>
-              <p>此对话的所有消息和草稿都将删除，无法恢复。已执行的外部操作不会撤销。</p>
-              <div className="session-row"><button onClick={() => setConfirmDelete(false)}>取消</button>
-                <button className="danger" onClick={() => void run(async () => {
-                  await deleteSession(id)
-                  onDeleted()
-                  return ''
-                })}>确认删除对话</button></div>
-            </>}
-          </section>
+          <div className="session-delete">
+            <button className="danger" onClick={async () => {
+              if (!await confirmAction({
+                title: '删除对话', description: `删除「${session?.title || '当前对话'}」的所有消息和草稿？已关联的待办会保留。此操作无法撤销。`,
+                note: '已执行的外部操作不会撤销。', confirmLabel: '确认删除对话',
+              })) return
+              void run(async () => {
+                await deleteSession(id)
+                onDeleted()
+                return ''
+              })
+            }}><Trash2 size={14} />删除对话</button>
+          </div>
         </>}
       </fieldset>
       </div>
-      {(running || busy || feedback) && <footer role="status">{running ? '正在回复，结束后可修改对话。' : busy ? '正在处理…' : feedback}</footer>}
+      {(running || busy || feedback) && <footer className="scrollbar-slim" role="status">{running ? '正在回复，结束后可修改对话。' : busy ? '正在处理…' : feedback}</footer>}
     </div>
   </dialog>
 }

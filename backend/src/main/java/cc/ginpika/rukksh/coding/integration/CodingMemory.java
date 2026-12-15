@@ -35,7 +35,7 @@ public class CodingMemory {
     private MemoryExec scope(Run run,Repository repo,int round) {
         String project=repo.projectId()==null?"coding-repository:"+repo.id():repo.projectId();
         String userId = UserScope.get() != null ? UserScope.get() : run.ownerId();
-        return new MemoryExec(userId,BuiltinAgents.CORE,project,run.sessionId()==null?"coding-run:"+run.id():run.sessionId(),run.taskId(),
+        return new MemoryExec(userId,run.agentId(),project,run.sessionId()==null?"coding-run:"+run.id():run.sessionId(),run.taskId(),
                 MemorySurface.PLAN,false,"coding:"+run.id()+":"+run.attempt()+":"+round,MemoryIdentity.REAL);
     }
     /** Keep one current memory block, including when resuming a checkpoint written by an older run. */

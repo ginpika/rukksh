@@ -395,7 +395,10 @@ public class CognitiveEvolutionStore {
                 """,(rs,n)->mapSignal(rs),agent);
     }
 
-    public boolean withinBudget(String agent) {
+    public boolean withinBudget(String agent) { return withinBudget(agent,false); }
+
+    /** A multi-round IDE run already occupies one daily beat. Recheck spend before each new request. */
+    public boolean withinBudget(String agent, boolean alreadyStarted) {
         Policy p = policy(agent);
         if ("manual".equals(p.mode())) return false;
         long start = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
@@ -403,7 +406,7 @@ public class CognitiveEvolutionStore {
                 SELECT count(*)<? AND COALESCE(sum(tokens),0)<?
                     AND (?=0 OR (COALESCE(sum(cost),0)<? AND COALESCE(sum(unpriced),0)=0))
                 FROM autonomous_beat WHERE agent_id=? AND started_at>=?
-                """,Boolean.class,p.dailyLimit(),p.dailyTokens(),p.dailyCost(),p.dailyCost(),agent,start);
+                """,Boolean.class,p.dailyLimit()+(alreadyStarted?1:0),p.dailyTokens(),p.dailyCost(),p.dailyCost(),agent,start);
     }
 
     @Transactional

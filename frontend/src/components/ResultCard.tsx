@@ -18,7 +18,7 @@ export function Mark({ text, terms }: { text: string; terms: string[] }) {
     <>
       {parts.map((part, i): ReactNode =>
         lowerKeys.includes(part.toLowerCase()) ? (
-          <mark key={i} className="bg-mark text-fg">
+          <mark key={i} className="rounded-[3px] bg-mark px-0.5 text-fg">
             {part}
           </mark>
         ) : (

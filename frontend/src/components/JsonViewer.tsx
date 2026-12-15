@@ -15,6 +15,7 @@
  * 全部、复制原始 JSON。原始请求体与真实发出去的那一份完全一致（见后端 requestBody）。
  */
 import { AppIcon } from './AppIcon'
+import { Select } from './Select'
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseTaggedText, type TaggedTextPart } from './taggedText'
 import './jsonViewer.css'
@@ -982,12 +983,19 @@ export function DebugAssemblyView({ ctx, sessionId }: { ctx: RawContext; session
               ))}
             </ul>
           </nav>
-          <label className="debug-assembly-picker">
+          <div className="debug-assembly-picker">
             <span>消息轮次</span>
-            <select value={group.key} onChange={event => selectGroup(event.target.value)}>
-              {groups.map(entry => <option key={entry.key} value={entry.key}>{entry.title} · {entry.item.msgs.length} 条</option>)}
-            </select>
-          </label>
+            <Select
+              label="消息轮次"
+              size="sm"
+              value={group.key}
+              onChange={selectGroup}
+              options={groups.map(entry => ({
+                value: entry.key,
+                label: `${entry.title} · ${entry.item.msgs.length} 条`,
+              }))}
+            />
+          </div>
           <AssemblyGroup key={group.key} group={group} sessionId={sessionId} expansion={expansion} readHistory={readHistory} />
         </div>
       ) : <p className="debug-assembly-empty">暂无消息</p>)}

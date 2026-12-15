@@ -11,9 +11,10 @@
  */
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import ReactMarkdown from 'react-markdown'
-import ComfyImage from '../components/ComfyImage'
-import remarkGfm from 'remark-gfm'
+import { AppIcon } from '../components/AppIcon'
+import ChatMarkdown from '../components/ChatMarkdown'
+import { Switch as SharedSwitch } from '../components/Switch'
+import { useConfirmDialog } from '../components/useConfirmDialog'
 import {
   ApiError,
   SUB_CHANNEL_LABELS,
@@ -196,27 +197,10 @@ function Switch({
   disabled?: boolean
   onToggle: (v: boolean) => void
 }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      disabled={disabled}
-      onClick={() => onToggle(!on)}
-      className={`relative h-6 w-11 shrink-0 rounded-full border transition disabled:opacity-40 ${
-        on ? 'border-accent bg-accent' : 'border-line-strong bg-fg/10'
-      }`}
-    >
-      <span
-        className={`absolute top-1/2 h-5 w-5 -translate-y-1/2 rounded-full transition-all ${
-          on ? 'left-[21px] bg-accent-fg' : 'left-[1px] bg-fg/30'
-        }`}
-      />
-    </button>
-  )
+  return <SharedSwitch asSwitchRole checked={on} disabled={disabled} onChange={onToggle} />
 }
 
-/** 分段按钮的一段：顶部内部页滑块与浮窗内的 tab 共用（观感对齐 kit.Range 的分段带） */
+/** 分段按钮的一段：顶部内部页滑块与浮窗内的 tab 共用 */
 export function ViewTab({
   active,
   onClick,
@@ -230,8 +214,10 @@ export function ViewTab({
     <button
       type="button"
       onClick={onClick}
-      className={`mono px-3 py-1.5 text-xs font-bold tracking-wider transition hover:bg-accent-soft first:pl-3.5 last:pr-3.5 ${
-        active ? 'bg-accent text-accent-fg' : 'text-muted hover:text-fg'
+      className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+        active
+          ? 'bg-[var(--sl-panel)] text-fg shadow-[var(--sl-shadow-sm)]'
+          : 'text-muted hover:bg-[var(--sl-hover)] hover:text-fg'
       }`}
     >
       {children}
@@ -256,7 +242,7 @@ export function ResultDetail({ detail, onClose }: { detail: ExecView; onClose: (
       onClose={onClose}
       width={760}
     >
-      <div className="mb-3 flex w-fit border border-line-strong">
+      <div className="mb-3 flex w-fit gap-1 rounded-lg border border-line bg-[var(--sl-side)] p-1">
         {(
           [
             ['out', `结论${detail.output ? '' : '（空）'}`],
@@ -272,14 +258,14 @@ export function ResultDetail({ detail, onClose }: { detail: ExecView; onClose: (
       </div>
 
       {tab === 'out' && (
-        <div className="text-base leading-relaxed text-fg">
+        <div className="text-sm leading-relaxed text-fg">
           {detail.error && (
-            <p className="mb-2 border-l-2 border-danger bg-fg/[0.03] px-2 py-1 text-sm text-muted">
+            <p role="alert" className="mb-3 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
               {detail.error}
             </p>
           )}
           {detail.output ? (
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: ComfyImage }}>{detail.output}</ReactMarkdown>
+            <ChatMarkdown content={detail.output} />
           ) : (
             <kit.Empty>本次未产出结论文本</kit.Empty>
           )}
@@ -315,9 +301,10 @@ export function ResultDetail({ detail, onClose }: { detail: ExecView; onClose: (
             </div>
           ))}
           {detail.reasoning && (
-            <details className="rounded-md border border-line">
-              <summary className="cursor-pointer px-2.5 py-1.5 text-xs text-faint">
-                完整思维链
+            <details className="sl-disclosure rounded-md border border-line">
+              <summary className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-faint">
+                <AppIcon name="chevron-right" size={13} className="sl-disclosure__chevron" />
+                <span>完整思维链</span>
               </summary>
               <pre className="scrollbar-slim max-h-[40vh] overflow-auto border-t border-line p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-muted">
                 {detail.reasoning}
@@ -1095,7 +1082,16 @@ function RagTab({ peerId, onToast }: { peerId: string; onToast: Notify }) {
     void load(channel)
   }, [channel, load])
 
+  const { confirm: confirmClearRecalls, dialog: clearRecallsDialog } = useConfirmDialog()
+
   const clear = async () => {
+    const ok = await confirmClearRecalls({
+      title: '清空全部 RAG 召回留痕？',
+      description: '将删除该智能体的所有检索查询与命中的留痕记录，不影响知识库与记忆本身。',
+      confirmLabel: '确认清空',
+      danger: true,
+    })
+    if (!ok) return
     setBusy(true)
     try {
       const r = await agentClearRagRecalls(peerId)
@@ -1130,11 +1126,12 @@ function RagTab({ peerId, onToast }: { peerId: string; onToast: Notify }) {
           <button type="button" className="ad-btn" onClick={() => void load(channel)}>
             刷新
           </button>
-          <button type="button" className="ad-btn" disabled={busy} onClick={clear}>
+          <button type="button" className="ad-btn ad-btn--danger" disabled={busy || !rows?.length} onClick={() => void clear()}>
             清空
           </button>
         </div>
       </header>
+      {clearRecallsDialog}
 
       {rows === null ? (
         <p className="ad-empty" role="status">正在读取召回留痕…</p>

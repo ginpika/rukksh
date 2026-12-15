@@ -1,83 +1,126 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  listMaPeers,
-  listProjects,
-  listSessions,
-  memoryItems,
-  memoryShared,
-  type MaPeer,
-  type MemoryItem,
-  type MemoryShare,
-  type Project,
-  type SessionItem,
+  listMaPeers, listProjects, listSessions, memoryItems, memoryShared,
+  type MemoryShare, type Project, type SessionItem,
 } from '../api/client'
+import { galaxyWork, memoryTopology } from '../api/memoryObservation'
 import { AppIcon } from '../components/AppIcon'
-import type { GalaxyCluster } from './memory/MemoryGalaxy'
+import { Select } from '../components/Select'
+import { useDashboardWindow } from './dashboard/dashboardContext'
+import MemoryGalaxy from './memory/MemoryGalaxy'
 import MemoryInspector from './memory/MemoryInspector'
-import { errorText, expiring, ownerNames, status, time } from './memory/model'
+import { errorText, ownerNames, time } from './memory/model'
+import {
+  buildGalaxy, filterGalaxy, noFilters, types, workStates, type Entry, type Filters,
+  type Galaxy, type GalaxyData, type GalaxyNode, type Kind,
+} from './memory/galaxyModel'
 import './memory/memory.css'
 import './memory/memoryGalaxy.css'
 
-const MemoryGalaxy = lazy(() => import('./memory/MemoryGalaxy'))
-
-const clusterId = (item: MemoryItem) => item.agentId || 'shared'
-const MAX_PER_CLUSTER = 40
 const PAGE_SIZE = 20
-const DAY = 86_400_000
-const dateLabel = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
+const empty: GalaxyData = { items: [], peers: [], work: [], topology: { nodes: [], edges: [] }, now: 0 }
+const dateLabel = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' })
+type Details = { shares?: MemoryShare[]; projects?: Project[]; sessions?: SessionItem[] }
+const entityHref = (id: string) => '#/graph?entity=' + encodeURIComponent(id)
+const nameOf = (n: GalaxyNode) => 'state' in n ? types[n.kind] : n.kind === 'agent' ? '智能体' : n.kind === 'task' ? '任务' : '会话'
 
-type MemoryData = { items: MemoryItem[]; peers: MaPeer[]; fetchedAt: number }
-type DetailData = { shares?: MemoryShare[]; projects?: Project[]; sessions?: SessionItem[] }
+function Preview({ node, galaxy, choose, inspect }: {
+  node: GalaxyNode; galaxy: Galaxy; choose: (n: GalaxyNode | null) => void; inspect: (id: number) => void
+}) {
+  const neighbors = galaxy.links.flatMap((l, i) => {
+    const forward = l.from === node.id
+    if (!forward && l.to !== node.id) return []
+    const id = forward ? l.to : l.from
+    const other = galaxy.lookup.get(id) ?? galaxy.hubs.get(id)
+    if (!other || other.kind === 'agent' && node.kind === 'agent') return []
+    return [{ other, label: (forward ? '→ ' : '← ') + l.label, key: i }]
+  })
+  return <div className="mg-preview scrollbar-slim">
+    <header><i data-kind={node.kind} />{nameOf(node)}
+      <button aria-label="关闭记忆预览" onClick={() => choose(null)}><AppIcon name="close" /></button>
+    </header>
+    <h3>{node.title}</h3>
+    {'state' in node && <small>{[node.subtitle, node.state, node.due && '即将到期'].filter(Boolean).join(' · ')}</small>}
+    {node.kind === 'long' && <>
+      <p>{node.item.body}</p>
+      <small>记住于 {time(node.date)}</small>
+      <button className="mg-action" onClick={() => inspect(node.item.id)}>查看详情<AppIcon name="arrow-right" size={14} /></button>
+    </>}
+    {node.kind === 'short' && <>
+      <p>{node.work.body}</p>
+      <dl>{[
+        ['工作项', '#' + node.work.id], ['会话', node.work.sessionId], ['任务', node.work.taskId],
+        ['项目', node.work.projectId], ['创建', time(node.date)], ['更新', time(node.work.updatedAt)],
+        ['到期', time(node.work.expiresAt)],
+      ].map(([key, value]) => value != null && <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
+      <a className="mg-action" href={'#/memory/ops?tab=working&session=' + encodeURIComponent(node.work.sessionId ?? '')}>管理工作集<AppIcon name="arrow-right" size={14} /></a>
+    </>}
+    {node.kind === 'entity' && <>
+      <p>{node.entity.namespace}</p>
+      <small>创建于 {time(node.date)}</small>
+      <a className="mg-action" href={entityHref(node.entity.id)}>在知识图谱中打开<AppIcon name="arrow-right" size={14} /></a>
+    </>}
+    {neighbors.length > 0 && <section><h4>关联节点 · {neighbors.length}</h4>
+      {neighbors.map(({ other, label, key }) => <button key={key} onClick={() => choose(other)} title={other.title}>
+        <i data-kind={other.kind} /><span>{other.title}</span><small>{label}</small>
+      </button>)}</section>}
+  </div>
+}
 
-/* oxlint-disable react/set-state-in-effect */
 export default function MemoryPage() {
-  const [data, setData] = useState<MemoryData | null>(null)
-  const [details, setDetails] = useState<DetailData>({})
+  const [data, setData] = useState(empty)
+  const [details, setDetails] = useState<Details>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [tick, setTick] = useState(0)
-  const [search, setSearch] = useState('')
-  const [focus, setFocus] = useState<string | null>(null)
-  const [attentionOnly, setAttentionOnly] = useState(false)
+  const [filters, setFilters] = useState(noFilters)
   const [page, setPage] = useState(1)
   const [selectedId, setSelectedId] = useState<number | null>(null)
-  const searchField = useRef<HTMLInputElement>(null)
+  const dashboard = useDashboardWindow()
+  const entity = new URLSearchParams(dashboard?.activeHref.split('?')[1]).get('entity')
+  const [previewId, setPreviewId] = useState(entity ? 'e:' + entity : '')
+  const [hover, setHover] = useState<string | null>(null)
+  const [wide, setWide] = useState(false)
   const list = useRef<HTMLDivElement>(null)
-
-  const selected = data?.items.find(item => item.id === selectedId)
+  const index = useRef<HTMLElement>(null)
+  const help = useRef<HTMLDetailsElement>(null)
+  const selected = data.items.find(item => item.id === selectedId)
   const hasSelection = selected != null
+  const refresh = () => { setLoading(true); setTick(value => value + 1) }
 
   useEffect(() => {
     const reset = () => {
-      setData(null)
-      setDetails({})
-      setSelectedId(null)
-      setFocus(null)
-      setAttentionOnly(false)
-      setSearch('')
-      setPage(1)
-      setTick(value => value + 1)
+      setData(empty); setDetails({}); setSelectedId(null); setPreviewId(''); setHover(null)
+      setFilters(noFilters); setPage(1); setError(''); refresh()
     }
     window.addEventListener('rukksh:memory-reset', reset)
     return () => window.removeEventListener('rukksh:memory-reset', reset)
   }, [])
 
   useEffect(() => {
-    let live = true
-    setLoading(true)
-    setError('')
-    Promise.all([memoryItems(), listMaPeers()])
-      .then(([items, peers]) => {
-        if (live) setData({ items, peers, fetchedAt: Date.now() })
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)])
+    const titles = ['长期记忆', '短期记忆', '知识图谱', '智能体']
+    Promise.allSettled([
+      memoryItems(undefined, signal), galaxyWork(signal), memoryTopology(signal).then(graph => {
+        if (!Array.isArray(graph?.nodes) || !Array.isArray(graph?.edges)) throw new Error('未取得图谱数据，请检查后端版本')
+        return graph
+      }), listMaPeers(signal),
+    ]).then(results => {
+      if (controller.signal.aborted) return
+      const [items, work, topology, peers] = results
+      setError(results.flatMap((r, i) => r.status === 'rejected' ? [titles[i] + '读取失败 · ' + errorText(r.reason)] : []).join(' / '))
+      setData({
+        items: items.status === 'fulfilled' ? items.value : [],
+        work: work.status === 'fulfilled' ? work.value : [],
+        topology: topology.status === 'fulfilled' ? topology.value : empty.topology,
+        peers: peers.status === 'fulfilled' ? peers.value : [],
+        now: Date.now(),
       })
-      .catch((e: unknown) => {
-        if (live) setError(errorText(e))
-      })
-      .finally(() => {
-        if (live) setLoading(false)
-      })
-    return () => { live = false }
+      setLoading(false)
+    })
+    return () => controller.abort()
   }, [tick])
 
   useEffect(() => {
@@ -93,223 +136,165 @@ export default function MemoryPage() {
     return () => { live = false }
   }, [hasSelection, tick])
 
-  const { clusters, agentNames, active, dueIds, recent } = useMemo(() => {
-    const agentNames = new Map(data?.peers.map(peer => [peer.id, peer.name]))
-    if (!agentNames.has('builtin')) agentNames.set('builtin', '内置 Agent')
-    const grouped = new Map<string, MemoryItem[]>(data?.peers.map(peer => [peer.id, []]))
-    const dueIds = new Set<number>()
-    const active: MemoryItem[] = []
-    let recent = 0
-    if (data) {
-      const now = data.fetchedAt
-      for (const item of data.items) {
-        if (status(item, now) !== '有效') continue
-        const id = clusterId(item)
-        if (item.agentId && !agentNames.has(id)) agentNames.set(id, `未登记 Agent · ${id}`)
-        const group = grouped.get(id)
-        if (group) group.push(item)
-        else grouped.set(id, [item])
-        active.push(item)
-        if (expiring(item, now)) dueIds.add(item.id)
-        if (item.createdAt >= now - 7 * DAY) recent++
-      }
+  const galaxy = useMemo(() => buildGalaxy(data), [data])
+  const { graph, visible, dueCount, counts } = useMemo(() => filterGalaxy(galaxy, filters), [galaxy, filters])
+  const preview = galaxy.lookup.get(previewId) ?? galaxy.hubs.get(previewId)
+  useEffect(() => {
+    if (preview) index.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [preview])
+  const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE))
+  const current = Math.min(page, pages)
+  const filtering = Object.values(filters).some(Boolean)
+  const kinds = Object.keys(types) as Kind[]
+  const workStatus = [...new Set([...Object.values(workStates), ...galaxy.entries.filter(n => n.kind === 'short').map(n => n.state)])]
+  const changePage = (n: number) => { setPage(n); setHover(null); list.current?.scrollTo(0, 0) }
+  function change(patch: Partial<Filters>) {
+    setFilters(old => ({ ...old, ...patch })); setPreviewId(''); changePage(1)
+  }
+  function choose(node: GalaxyNode | null) {
+    setHover(null)
+    if (node?.kind === 'agent') {
+      change({ agent: node.ref === filters.agent ? '' : node.ref })
+      return
     }
-    const newestFirst = (a: MemoryItem, b: MemoryItem) => b.createdAt - a.createdAt || b.id - a.id
-    active.sort(newestFirst)
-    const avatars = new Map(data?.peers.map(peer => [peer.id, peer.avatar]))
-    const clusters: GalaxyCluster[] = Array.from(grouped, ([id, items], order) => ({
-      id,
-      name: id === 'shared' ? '未绑定 Agent' : agentNames.get(id) ?? id,
-      avatar: avatars.get(id),
-      order,
-      items: items.sort(newestFirst).slice(0, MAX_PER_CLUSTER),
-    }))
-    return { clusters, agentNames, active, dueIds, recent }
-  }, [data])
-
-  const focusedCluster = clusters.find(cluster => cluster.id === focus)
-  const focusId = focusedCluster?.id ?? null
-  const query = search.trim().toLowerCase()
-  const scoped = useMemo(() => active.filter(item => (
-    (!focusId || clusterId(item) === focusId)
-    && (!query || `${item.title ?? ''} ${item.body} ${agentNames.get(item.agentId ?? '') ?? ownerNames[item.owner ?? ''] ?? ''}`.toLowerCase().includes(query))
-  )), [active, focusId, query, agentNames])
-  const due = useMemo(() => scoped.filter(item => dueIds.has(item.id)), [scoped, dueIds])
-  const results = attentionOnly ? due : scoped
-  const filtersOn = Boolean(focusId || query || attentionOnly)
-  const matchingIds = useMemo(() => filtersOn ? new Set(results.map(item => item.id)) : null, [filtersOn, results])
-  const plotted = useMemo(() => clusters.reduce((total, cluster) => (
-    total + (matchingIds ? cluster.items.filter(item => matchingIds.has(item.id)).length : cluster.items.length)
-  ), 0), [clusters, matchingIds])
-  const pages = Math.max(1, Math.ceil(results.length / PAGE_SIZE))
-  const currentPage = Math.min(page, pages)
-  const visible = results.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
-
-  function goToPage(value: number) {
-    setPage(value)
-    list.current?.scrollTo(0, 0)
+    if (node && !graph.nodes.includes(node)) change(noFilters)
+    setPreviewId(node?.id ?? '')
+    if (node) setWide(false)
+  }
+  const rowMeta = (n: Entry) => {
+    if (n.kind === 'entity') return n.subtitle
+    if (n.kind === 'short') return n.subtitle + ' · ' + n.state
+    return galaxy.names.get(n.item.agentId ?? '') ?? ownerNames[n.item.owner ?? ''] ?? '未绑定 Agent'
   }
 
-  function changeFocus(id: string | null) {
-    setFocus(id)
-    goToPage(1)
-  }
+  useEffect(() => {
+    if (hasSelection) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      if (help.current?.open) {
+        event.preventDefault()
+        help.current.open = false
+        return
+      }
+      if (!previewId && !wide) return
+      event.preventDefault()
+      if (previewId) setPreviewId('')
+      else setWide(false)
+    }
+    document.addEventListener('keydown', escape)
+    return () => document.removeEventListener('keydown', escape)
+  }, [previewId, hasSelection, wide])
 
-  function clearFilters() {
-    setSearch('')
-    setAttentionOnly(false)
-    changeFocus(null)
-    searchField.current?.focus()
-  }
-
-  const refresh = () => setTick(value => value + 1)
-
-  return (
-    <div className="mem-galaxy-page">
-      <header className="mem-galaxy-header">
-        <div className="mem-galaxy-heading">
-          <h2>记忆星云</h2>
-          <dl className="mem-galaxy-stats">
-            <div><dt>记忆星系</dt><dd>{data ? clusters.length.toLocaleString() : '—'}</dd></div>
-            <div><dt>有效记忆</dt><dd>{data ? active.length.toLocaleString() : '—'}</dd></div>
-            <div><dt>近 7 天新增</dt><dd>{data ? recent.toLocaleString() : '—'}</dd></div>
-          </dl>
-        </div>
-        <a className="mem-galaxy-ops" href="#/memory/ops">
-          <AppIcon name="sliders" size={15} />运行时观察<AppIcon name="arrow-right" size={14} />
-        </a>
-      </header>
-
-      {error && (
-        <div className="mem-galaxy-error" role="alert">
-          <AppIcon name="alert" />
-          <div><strong>{data ? '更新失败，正在显示上次读取的数据' : '记忆读取失败'}</strong><p>{error}</p></div>
-          <button type="button" onClick={refresh}>重试</button>
-        </div>
-      )}
-
-      <div className="mem-galaxy-layout">
-        <section className="mem-galaxy-map" aria-label="星云图">
-          <div className="mem-galaxy-map-heading">
-            <span className="mem-galaxy-map-mark"><AppIcon name="center" size={19} /></span>
-            <div>
-              <strong title={focusedCluster?.name}>{focusedCluster?.name ?? '全部星系'}</strong>
-              <span>{data ? `图中 ${plotted.toLocaleString()} 条${plotted < results.length ? ` / ${results.length.toLocaleString()} 条` : ''}` : loading ? '读取中' : '数据不可用'}</span>
-            </div>
-          </div>
-          <Suspense fallback={<div className="mem-galaxy-stage mem-galaxy-stage-message" role="status">正在加载星云图…</div>}>
-            <MemoryGalaxy
-              clusters={clusters}
-              matchingIds={matchingIds}
-              dueIds={dueIds}
-              focus={focusId}
-              onFocus={changeFocus}
-              onOpen={item => setSelectedId(item.id)}
-            />
-          </Suspense>
-          <ul className="mem-galaxy-legend" aria-label="图例">
-            <li><i className="mem-legend-agent" />Agent</li>
-            <li><i className="mem-legend-memory" />记忆</li>
-            <li><i className="mem-legend-due" />即将到期</li>
-          </ul>
-        </section>
-
-        <section className="mem-galaxy-index" aria-labelledby="memory-index-heading" aria-busy={loading}>
-          <header className="mem-galaxy-index-header">
-            <div className="mem-galaxy-index-title">
-              <h3 id="memory-index-heading">记忆条目</h3>
-              {data && <span className="sr-only" role="status">{results.length.toLocaleString()} 条</span>}
-            </div>
-            <div className="mem-galaxy-search">
-              <AppIcon name="search" />
-              <input
-                ref={searchField}
-                type="search"
-                value={search}
-                placeholder="搜索标题、正文或 Agent"
-                aria-label="搜索记忆"
-                onChange={event => { setSearch(event.target.value); goToPage(1) }}
-              />
-              {search && <button type="button" aria-label="清除搜索" onClick={() => { setSearch(''); goToPage(1); searchField.current?.focus() }}><AppIcon name="close" size={15} /></button>}
-            </div>
-            <div className="mem-galaxy-scope">
-              <AppIcon name="agent" />
-              <select aria-label="筛选 Agent" value={focusId ?? ''} onChange={event => changeFocus(event.target.value || null)}>
-                <option value="">全部星系</option>
-                {clusters.map(cluster => <option key={cluster.id} value={cluster.id}>{cluster.name}</option>)}
-              </select>
-              <AppIcon name="chevron-down" size={15} />
-            </div>
-            <div className="mem-galaxy-filters" role="group" aria-label="到期筛选">
-              <button type="button" aria-pressed={!attentionOnly} onClick={() => { setAttentionOnly(false); goToPage(1) }}>全部{data && <span>{scoped.length}</span>}</button>
-              <button type="button" aria-pressed={attentionOnly} onClick={() => { setAttentionOnly(true); goToPage(1) }}>7 天内到期{data && <span>{due.length}</span>}</button>
-            </div>
-          </header>
-
-          <div ref={list} className="mem-galaxy-index-body scrollbar-slim">
-            {visible.length > 0 ? (
-              <ul className="mem-galaxy-index-list">
-                {visible.map(item => (
-                  <li key={item.id}>
-                    <button type="button" className="mem-galaxy-result" onClick={() => setSelectedId(item.id)}>
-                      <span className="mem-galaxy-row-content">
-                        <strong>{item.title || item.body || '未命名记忆'}</strong>
-                        {item.title && item.body && <span className="mem-galaxy-excerpt">{item.body}</span>}
-                        <span className="mem-galaxy-row-meta">
-                          <span className="mem-galaxy-owner">{agentNames.get(item.agentId ?? '') ?? ownerNames[item.owner ?? ''] ?? '未绑定 Agent'}</span>
-                          <time dateTime={new Date(item.createdAt).toISOString()} title={time(item.createdAt)}>{dateLabel.format(item.createdAt)}</time>
-                          {item.pinned && <span>已固定</span>}
-                          {dueIds.has(item.id) && <span className="mem-galaxy-due">即将到期</span>}
-                        </span>
-                      </span>
-                      <AppIcon name="chevron-right" size={16} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <div className="mem-galaxy-index-empty" role="status">
-                <AppIcon name={loading ? 'loading' : error && !data ? 'alert' : filtersOn ? 'search' : 'file'} size={23} />
-                <strong>{loading ? '正在读取记忆…' : error && !data ? '记忆暂不可用' : filtersOn ? '没有匹配的记忆' : '暂无有效记忆'}</strong>
-                {!loading && data && (filtersOn
-                  ? <button type="button" onClick={clearFilters}>清除筛选</button>
-                  : <a href="#/memory/ops">管理记忆<AppIcon name="arrow-right" size={14} /></a>)}
-              </div>
-            )}
-          </div>
-
-          {pages > 1 && (
-            <nav className="mem-galaxy-pagination" aria-label="记忆分页">
-              <span>第 {currentPage} / {pages} 页</span>
-              <button type="button" disabled={currentPage === 1} onClick={() => goToPage(currentPage - 1)} aria-label="上一页"><AppIcon name="chevron-left" /></button>
-              <button type="button" disabled={currentPage === pages} onClick={() => goToPage(currentPage + 1)} aria-label="下一页"><AppIcon name="chevron-right" /></button>
-            </nav>
-          )}
-        </section>
+  return <main className="mem-galaxy-page">
+    <header className="memory-heading">
+      <div><h2>记忆星云</h2>
+        <small>{data.now ? `${galaxy.agents.size} 个星系 · ${galaxy.longCount} 条有效记忆 · 近 7 天新增 ${galaxy.recent} 条` : loading ? '正在读取记忆…' : '记忆暂不可用'}</small>
       </div>
-
-      {selected && createPortal(
-        <div
-          className="mem-observatory rukksh-surface mem-detail-overlay mem-galaxy-detail"
-          onClick={event => {
-            if (event.target === event.currentTarget) setSelectedId(null)
-          }}
-        >
-          <MemoryInspector
-            key={selected.id}
-            item={selected}
-            shares={details.shares ?? []}
-            sharesAvailable={details.shares != null}
-            showDiagnostics={false}
-            agentNames={agentNames}
-            projectNames={new Map(details.projects?.map(project => [project.id, project.name]))}
-            sessionNames={new Map(details.sessions?.map(session => [session.id, session.title || session.id]))}
-            changed={refresh}
-            close={() => setSelectedId(null)}
-          />
-        </div>,
-        document.body,
-      )}
+      <nav>
+        <button onClick={refresh} disabled={loading} aria-label="刷新星云" title="刷新星云"><AppIcon name={loading ? 'loading' : 'refresh'} /></button>
+        <a href="#/graph"><AppIcon name="graph" />知识图谱</a>
+        <a href="#/memory/ops" className="mg-action"><AppIcon name="analyze" />运行时观察</a>
+      </nav>
+    </header>
+    {error && <div className="mg-error" role="alert"><span className="scrollbar-slim">{error}</span><button disabled={loading} onClick={refresh}>重试</button></div>}
+    <section className="mg-bar" aria-label="星云筛选">
+      <label className="mg-search"><AppIcon name="search" /><input type="search" aria-label="搜索记忆" placeholder="搜索记忆或实体" value={filters.query} onChange={e => change({ query: e.target.value })} />
+        {filters.query && <button aria-label="清除搜索" onClick={() => change({ query: '' })}><AppIcon name="close" size={14} /></button>}
+      </label>
+      <Select
+        label="筛选 Agent"
+        size="xs"
+        variant="subtle"
+        className="mg-bar-select"
+        searchable={galaxy.agents.size > 6}
+        searchPlaceholder="搜索智能体…"
+        value={filters.agent}
+        onChange={agent => change({ agent })}
+        options={[
+          { value: '', label: '全部智能体' },
+          ...[...galaxy.agents].map(id => ({ value: id, label: galaxy.names.get(id) ?? id })),
+        ]}
+      />
+      <Select
+        label="短期记忆状态"
+        size="xs"
+        variant="subtle"
+        className="mg-bar-select"
+        value={filters.state}
+        onChange={state => change({ state, kind: state ? 'short' : '', due: false })}
+        options={[
+          { value: '', label: '短期状态' },
+          ...workStatus.map(s => ({ value: s, label: s })),
+        ]}
+      />
+      <button aria-pressed={filters.due} onClick={() => change({ due: !filters.due, state: '' })}><AppIcon name="clock" size={14} />7 天内到期 {dueCount}</button>
+    </section>
+    <div className={'mg-layout' + (wide ? ' is-wide' : '')}>
+      <section className="mg-map" aria-label="星云图" onPointerDown={e => {
+        if (help.current && !help.current.contains(e.target as Node)) help.current.open = false
+      }}>
+        <details ref={help} className="mg-help">
+          <summary aria-label="如何阅读星云" title="如何阅读星云"><AppIcon name="about" size={15} /></summary>
+          <div>
+            <strong>阅读星云</strong>
+            <p>实线连接知识关系和记忆来源，虚线表示归属同一智能体、会话或任务。</p>
+            <p>空心蓝点表示已结束的工作项。橙色外圈表示 7 天内到期。</p>
+            <p>点击节点查看关联，点击智能体筛选。拖动旋转，滚轮或双指缩放，放大后拖动平移。</p>
+          </div>
+        </details>
+        <div className="mg-legend" role="group" aria-label="节点类型">
+          {kinds.map(kind => <button key={kind} aria-pressed={filters.kind === kind}
+            onClick={() => change({ kind: filters.kind === kind ? '' : kind, state: '', due: false })}>
+            <i data-kind={kind} />{types[kind]}<b>{counts[kind]}</b>
+          </button>)}
+        </div>
+        {graph.nodes.length ? <MemoryGalaxy graph={graph} active={hover ?? preview?.id ?? null} onPick={choose} />
+          : <div className="mg-empty" role="status"><AppIcon name={loading ? 'loading' : 'search'} size={22} />
+            {loading ? '正在读取星云…' : filtering ? '没有匹配的节点' : error ? '暂时无法绘制星云' : '还没有记忆或知识实体'}
+            {!loading && (filtering ? <button onClick={() => change(noFilters)}>清除筛选</button> : <a href="#/memory/ops?tab=items">添加记忆</a>)}
+          </div>}
+        <footer>
+          <span>{graph.nodes.length} 节点 · {graph.links.length} 连线</span>
+          <button onClick={() => { setWide(v => !v); setPreviewId('') }} title={wide ? '显示索引' : '展开星云'} aria-label={wide ? '显示索引' : '展开星云'}>
+            <AppIcon name={wide ? 'exit-fullscreen' : 'fullscreen'} size={15} /></button>
+        </footer>
+      </section>
+      {!wide && <aside ref={index} className="mg-index" aria-label="条目索引" aria-busy={loading}>
+        {preview ? <Preview key={preview.id} node={preview} galaxy={galaxy} choose={choose} inspect={setSelectedId} /> : <>
+          <header>条目索引<span>{visible.length}</span>{filtering && <button onClick={() => change(noFilters)}>清除筛选</button>}</header>
+          <div ref={list} className="mg-list scrollbar-slim">
+            {visible.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE).map(n =>
+              <div className="mg-row" key={n.id}>
+              <button className="mem-galaxy-result" data-kind={n.kind}
+                onPointerEnter={() => setHover(n.id)} onPointerLeave={() => setHover(null)}
+                onFocus={() => setHover(n.id)} onBlur={() => setHover(null)}
+                onClick={() => n.kind === 'long' ? setSelectedId(n.item.id) : choose(n)}>
+                <i data-kind={n.kind} /><div>
+                  <strong title={n.title}>{n.title}</strong>
+                  {n.kind === 'long' && n.item.title && <p>{n.item.body}</p>}
+                  <div><span>{rowMeta(n)}</span>{n.kind === 'long' && n.item.pinned && <b>已固定</b>}{n.due && <em>即将到期</em>}
+                    <time title={time(n.date)}>{n.date ? dateLabel.format(n.date) : ''}</time></div>
+                </div>
+              </button>
+              {n.kind === 'long' && <button className="mg-locate" aria-label={'查看关联 · ' + n.title} title="查看关联" onClick={() => choose(n)}><AppIcon name="graph" size={14} /></button>}
+              </div>)}
+            {!visible.length && <p>{loading ? '读取中…' : filtering ? '没有匹配的条目' : '暂无条目'}</p>}
+          </div>
+          {pages > 1 && <nav aria-label="记忆分页">
+            <span>第 {current} / {pages} 页</span>
+            <button disabled={current === 1} onClick={() => changePage(current - 1)} aria-label="上一页"><AppIcon name="chevron-left" /></button>
+            <button disabled={current === pages} onClick={() => changePage(current + 1)} aria-label="下一页"><AppIcon name="chevron-right" /></button>
+          </nav>}
+        </>}
+      </aside>}
     </div>
-  )
+    {selected && createPortal(<div className="mem-observatory rukksh-surface mem-detail-overlay"
+      onClick={event => { if (event.target === event.currentTarget) setSelectedId(null) }}>
+      <MemoryInspector key={selected.id} item={selected} shares={details.shares ?? []} sharesAvailable={details.shares != null}
+        showDiagnostics={false} agentNames={galaxy.names}
+        projectNames={new Map(details.projects?.map(p => [p.id, p.name]))}
+        sessionNames={new Map(details.sessions?.map(s => [s.id, s.title || s.id]))}
+        changed={refresh} close={() => setSelectedId(null)} />
+    </div>, document.body)}
+  </main>
 }

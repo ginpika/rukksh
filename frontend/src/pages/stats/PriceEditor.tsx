@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { deleteStatsPrice, loginUrlOf, saveStatsPrice, type StatsModel, type StatsPrice, type StatsView } from '../../api/client'
+import { AppIcon } from '../../components/AppIcon'
 import { Button } from '../../components/ui'
+import { DatePicker } from '../../components/DatePicker'
 import { DraftNotice } from '../../components/DraftNotice'
 import { Select } from '../../components/Select'
+import { useConfirmDialog } from '../../components/useConfirmDialog'
 import { resetWindowStates, useDraftState, useRememberedState } from '../../components/windowState'
 import { amount, statsError } from './format'
 
@@ -32,7 +35,7 @@ export function PriceEditor({ data, target, onSaved }: {
   const busy = operation !== null
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState<number | null>(null)
+  const { confirm: confirmDeletePrice, dialog: deletePriceDialog } = useConfirmDialog()
 
   useEffect(() => {
     if (version) initialize(draftFromVersion(version))
@@ -47,18 +50,22 @@ export function PriceEditor({ data, target, onSaved }: {
     setLoadedVersion(price)
     setNotice('')
     setError(null)
-    setConfirmDelete(null)
     providerInput.current?.focus()
   }
-  async function remove(id: number) {
+  async function remove(price: StatsPrice) {
     if (busy) return
-    if (confirmDelete !== id) { setConfirmDelete(id); return }
-    setOperation({ kind: 'delete', id }); setError(null); setNotice('')
+    const ok = await confirmDeletePrice({
+      title: `删除「${price.model}」价格版本？`,
+      description: `将删除生效日 ${price.effectiveFrom} 的 ${price.currency} 单价配置，并重新估算受影响的历史费用。`,
+      confirmLabel: '确认删除此版本',
+      danger: true,
+    })
+    if (!ok) return
+    setOperation({ kind: 'delete', id: price.id }); setError(null); setNotice('')
     try {
-      await deleteStatsPrice(id)
-      resetWindowStates(versionKey(id))
-      if (version?.id === id) setLoadedVersion(null)
-      setConfirmDelete(null)
+      await deleteStatsPrice(price.id)
+      resetWindowStates(versionKey(price.id))
+      if (version?.id === price.id) setLoadedVersion(null)
       setNotice('价格版本已删除，费用估算会随统计刷新。')
       onSaved()
     }
@@ -68,7 +75,7 @@ export function PriceEditor({ data, target, onSaved }: {
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
-    setError(null); setNotice(''); setConfirmDelete(null)
+    setError(null); setNotice('')
     if (!input.trim() || !output.trim()) { setError('请填写输入和输出单价；明确免费时填写 0'); return }
     setOperation({ kind: 'save' })
     try {
@@ -113,7 +120,7 @@ export function PriceEditor({ data, target, onSaved }: {
           </label>
           <label className="usage-field">
             <span>生效日期</span>
-            <input required type="date" min="1970-01-01" value={effectiveFrom} onChange={e => change('effectiveFrom', e.target.value)} />
+            <DatePicker required min="1970-01-01" today={data.today} value={effectiveFrom} disabled={busy} onChange={v => change('effectiveFrom', v)} />
           </label>
           <div className="usage-field">
             <span>币种</span>
@@ -147,8 +154,8 @@ export function PriceEditor({ data, target, onSaved }: {
         {error && <p role="alert" className="usage-error">{error}</p>}
       </form>
       {data.prices.length > 0 && (
-        <details>
-          <summary>已保存的价格版本（{data.prices.length}）</summary>
+        <details className="sl-disclosure">
+          <summary><AppIcon name="chevron-right" size={14} className="sl-disclosure__chevron" /><span>已保存的价格版本（{data.prices.length}）</span></summary>
           <div className="usage-table-wrap scrollbar-slim" tabIndex={0} role="region" aria-label="价格版本，可横向滚动">
             <table className="usage-table">
               <thead>
@@ -166,10 +173,9 @@ export function PriceEditor({ data, target, onSaved }: {
                     <td>
                       <div className="usage-actions">
                         <Button type="button" disabled={busy} onClick={() => load(p)}>载入编辑</Button>
-                        <Button type="button" variant="danger" disabled={busy} onClick={() => remove(p.id)}>
-                          {operation?.kind === 'delete' && operation.id === p.id ? '正在删除…' : confirmDelete === p.id ? '确认删除此版本' : '删除'}
+                        <Button type="button" variant="danger" disabled={busy} onClick={() => void remove(p)}>
+                          {operation?.kind === 'delete' && operation.id === p.id ? '正在删除…' : '删除'}
                         </Button>
-                        {confirmDelete === p.id && <Button type="button" disabled={busy} onClick={() => setConfirmDelete(null)}>取消</Button>}
                       </div>
                     </td>
                   </tr>
@@ -179,6 +185,7 @@ export function PriceEditor({ data, target, onSaved }: {
           </div>
         </details>
       )}
+      {deletePriceDialog}
     </div>
   )
 }

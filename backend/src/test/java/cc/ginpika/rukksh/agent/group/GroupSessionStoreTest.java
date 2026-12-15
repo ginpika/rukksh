@@ -22,6 +22,24 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 
 class GroupSessionStoreTest {
 
+    @Test
+    void sidebarTimesIgnoreConfigurationChangesAndNonMessageEvents() throws Exception {
+        try (var f = new Fixture()) {
+            f.insertSession("single", "ai");
+            f.insertSession("group", GroupSessionStore.MODE);
+            f.jdbc.update("UPDATE hub_session SET updated_at = 100");
+            f.jdbc.update("""
+                    INSERT INTO chat_message (session_id, role, content, created_at)
+                    VALUES ('single', 'assistant', 'answer', 3), ('group', 'peer', 'speech', 5),
+                           ('single', 'event', 'event', 8), ('group', 'event', 'event', 9)
+                    """);
+            var single = new HubSessionStore(f.jdbc).listWithActivity().getFirst();
+            assertEquals(3, single.lastInteractionAt());
+            var group = f.store.findById("group").orElseThrow();
+            assertEquals(new GroupSessionStore.MessageStats(2, 5), f.store.messageStats(group));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {GroupSessionStore.MODE, GroupSessionStore.LEGACY_MODE})
     void deletesGroupWithTurnAndLegacyChildren(String mode) throws Exception {

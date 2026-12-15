@@ -46,7 +46,7 @@ class CodingAgentGatewayTest {
 
     @Test void collaborationListsOnlyItsExplicitRepositoryAndRejectsOtherProjectsAndRuns() throws Exception {
         when(projectWorkspaces.scope("collaboration")).thenReturn(new cc.ginpika.rukksh.project.ProjectWorkspaceStore.Scope(true,"project","p1"));
-        when(agent.profile()).thenReturn(new Agent("coding","编码 Agent",null));
+        when(agent.toolProfile("builtin")).thenReturn(new Agent("coding","编码 Agent",null));
         when(projects.projects("alice")).thenReturn(List.of(new CodingProject("p1","本项目","w","工作空间","ssh","new-app",null,true,0),new CodingProject("p2","其他现有项目","w","工作空间","ssh","old-app",null,true,0)));
         when(store.repositories("alice")).thenReturn(List.of(new Repository("p1","alice","本项目","workspace://w/new-app",null,null,0),new Repository("p2","alice","其他现有项目","workspace://w/old-app",null,null,0)));
         String listed=facade.assistantTool("alice",json.createObjectNode().put("action","list"),"key","collaboration");
@@ -66,7 +66,7 @@ class CodingAgentGatewayTest {
         when(store.repository("p1","alice")).thenReturn(new Repository("p1","alice","project","workspace://w1/app",null,null,0));
         when(projects.binding("p1")).thenReturn(new WorkspaceProjects.Binding("p1","w1","app","/workspace/app","fingerprint"));
         when(projects.project("alice","p1")).thenReturn(new CodingProject("p1","project","w1","workspace","ssh","app",null,true,0));
-        when(agent.modelId(null)).thenReturn("agent-model");when(agent.instructions()).thenReturn("shared identity");
+        when(agent.modelId("builtin",null)).thenReturn("agent-model");when(agent.instructions("builtin")).thenReturn("shared identity");
         when(settings.resolveChatModel("agent-model")).thenReturn(new ModelTarget("fixture","key","model"));
         when(settings.chatContextWindow("agent-model")).thenReturn(32000);
         when(store.create(eq("alice"),any(),anyInt(),eq("request-1"),isNull(),eq("shared identity"))).thenReturn(run);
@@ -107,7 +107,7 @@ class CodingAgentGatewayTest {
         when(store.request("alice","same-key")).thenReturn(run);when(store.requestedModel("r1")).thenReturn(null);
         when(projects.binding("p1")).thenReturn(new WorkspaceProjects.Binding("p1","w1","app","/workspace/app","fingerprint"));
         assertEquals(run,facade.submit("alice",new StartRun("p1","goal",null,Mode.PLAN,Runner.DOCKER,null),"same-key"));
-        verify(agent,never()).modelId(any());verify(store,never()).create(anyString(),any(),anyInt(),any(),any(),any());
+        verify(agent,never()).modelId(any(),any());verify(store,never()).create(anyString(),any(),anyInt(),any(),any(),any());
     }
     @Test void unsetAgentModelResolvesTheSavedGlobalModelBeforeTaskCreation(){
         when(store.repository("p1","alice")).thenReturn(new Repository("p1","alice","project","/fixture",null,null,0));
@@ -119,12 +119,14 @@ class CodingAgentGatewayTest {
 
     @Test void agentStartLinksTheSameRunToItsOriginatingConversation() throws Exception {
         doReturn(run).when(facade).submit(eq("alice"),any(StartRun.class),eq("gateway-request"));
-        when(agent.profile()).thenReturn(new Agent(BuiltinAgents.CORE,"编码 Agent","agent-model"));
+        when(agent.toolProfile("planner")).thenReturn(new Agent("planner","编码 Agent","agent-model"));
         String result=AgentScope.run("planner",()->facade.assistantTool("alice",json.createObjectNode()
                 .put("action","start").put("repositoryId","p1").put("prompt","goal"),"gateway-request","chat-session"));
         assertEquals("r1",json.readTree(result).path("run").path("id").asText());
         assertEquals("#/coding?project=p1&run=r1",json.readTree(result).path("url").asText());
-        verify(store).linkConversation("alice","r1","chat-session","planner");
+        verify(facade).submit("alice",new StartRun("p1","goal",null,Mode.PLAN,Runner.DOCKER,null,null,true,
+                "planner","chat-session"),"gateway-request");
+        assertEquals("planner",json.readTree(result).path("agent").path("id").asText());
     }
 
     @Test void missingUserAndCommandModeAreRejectedByTheGateway(){
@@ -147,7 +149,7 @@ class CodingAgentGatewayTest {
         when(store.repository("p1","alice")).thenReturn(new Repository("p1","alice","project","workspace://w1/app",null,null,0));
         when(projects.binding("p1")).thenReturn(new WorkspaceProjects.Binding("p1","w1","app","/workspace/app","fingerprint"));
         when(projects.project("alice","p1")).thenReturn(new CodingProject("p1","project","w1","workspace","ssh","app",null,true,0));
-        when(agent.modelId(null)).thenReturn("agent-model");when(agent.instructions()).thenReturn("identity");
+        when(agent.modelId("builtin",null)).thenReturn("agent-model");when(agent.instructions("builtin")).thenReturn("identity");
         when(settings.resolveChatModel("agent-model")).thenReturn(new ModelTarget("fixture","key","model"));
         when(settings.chatContextWindow("agent-model")).thenReturn(32000);
         when(store.profile("r1")).thenReturn(new CodingStore.Profile(BuiltinAgents.CORE,null,"identity"));
@@ -170,4 +172,78 @@ class CodingAgentGatewayTest {
         verify(loop,times(1)).run(any());
     }
 
+
+    @Test void interactiveCommandsWaitForTheOwnerAndNeverGrantTheRestOfTheBatch() throws Exception {
+        var interactive=new Run("r1",1,"alice","p1","goal","agent-model",Mode.INTERACTIVE,Runner.WORKSPACE,
+                "RUNNING",1,0,null,null,"NOT_RUN",null,0,0);
+        var repo=new Repository("p1","alice","project","workspace://w1/app",null,"npm test",0);
+        var runner=mock(CodingProcesses.class);
+        var realTools=new CodingTools(json,files,runner,store);
+        when(files.mutex("r1")).thenReturn(new Object());
+        when(files.diff("r1")).thenReturn(new Diff("hash",List.of(),"",false));
+        when(store.repository("p1","alice")).thenReturn(repo);
+        when(store.run("r1","alice")).thenReturn(interactive);
+        when(store.create(eq("alice"),any(),anyInt(),eq("ask"),isNull(),any())).thenReturn(interactive);
+        when(projects.binding("p1")).thenReturn(new WorkspaceProjects.Binding("p1","w1","app","/workspace/app","fingerprint"));
+        when(projects.project("alice","p1")).thenReturn(new CodingProject("p1","project","w1","workspace","ssh","app",null,true,0));
+        when(projects.bound(interactive)).thenReturn(true);
+        when(agent.modelId("builtin",null)).thenReturn("agent-model");
+        when(settings.resolveChatModel("agent-model")).thenReturn(new ModelTarget("fixture","key","model"));
+        when(settings.chatContextWindow("agent-model")).thenReturn(32000);
+        when(context.messages(eq(interactive),any(),isNull(),any())).thenReturn(json.createArrayNode());
+        var requests=new java.util.concurrent.LinkedBlockingQueue<com.fasterxml.jackson.databind.JsonNode>();
+        doAnswer(inv->{requests.add(json.valueToTree((Object)inv.getArgument(2)));return 1L;})
+                .when(store).event(eq("r1"),eq("command.requested"),any());
+        var validation=json.createObjectNode().put("id","one");
+        validation.putObject("function").put("name","run_validation").put("arguments","{\"command\":\"other\"}");
+        var process=json.createObjectNode().put("id","two");
+        process.putObject("function").put("name","start_process").put("arguments","{\"command\":\"npm run build\"}");
+        var results=new java.util.concurrent.CompletableFuture<List<String>>();
+        when(loop.run(any())).thenAnswer(inv->{
+            ModelLoop.Spec spec=inv.getArgument(0);
+            results.complete(spec.dispatch().execute(List.of(validation,process)));
+            return new ModelLoop.Result("done","raw",ModelLoop.End.ANSWERED,1,json.createObjectNode().put("role","assistant").put("content","done"));
+        });
+        var service=new CodingService(new CodingProps(),store,files,runner,realTools,context,loop,settings,json,projects,agent,projectWorkspaces);
+        try {
+            service.submitFromUser("alice",new StartRun("p1","goal",null,Mode.INTERACTIVE,Runner.WORKSPACE,null),"ask");
+            var first=requests.poll(3,TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertEquals("npm test",first.path("command").asText());
+            String key=first.path("requestId").asText();
+            assertThrows(DomainException.class,()->service.decideCommand("bob","r1",new CommandDecision(key,true)));
+            assertThrows(DomainException.class,()->service.decideCommand("alice","r1",new CommandDecision("wrong",true)));
+            service.decideCommand("alice","r1",new CommandDecision(key,false));
+            var second=requests.poll(3,TimeUnit.SECONDS);
+            assertNotNull(second);
+            assertEquals("npm run build",second.path("command").asText());
+            assertThrows(DomainException.class,()->service.decideCommand("alice","r1",new CommandDecision(key,true)));
+            verify(runner,never()).start(any(),any(),anyInt());
+            service.decideCommand("alice","r1",new CommandDecision(second.path("requestId").asText(),true));
+            assertTrue(results.get(3,TimeUnit.SECONDS).getFirst().contains("DENIED"));
+            verify(store,timeout(3000)).phase("r1","COMPLETED",null);
+            verify(runner).start(any(),eq("npm run build"),anyInt());
+            verify(runner,times(1)).start(any(),any(),anyInt());
+            verify(store,never()).phase("r1","REVIEWABLE",null);
+            verify(store,never()).mode(any(),any());
+        } finally {service.close();}
+    }
+
+    @Test void interactiveCommandsCannotBypassApprovalViaNormalToolDispatch() {
+        var runner=mock(CodingProcesses.class);
+        var realTools=new CodingTools(json,files,runner,store);
+        when(files.mutex("r1")).thenReturn(new Object());
+        var interactive=new Run("r1",1,"alice","p1","goal","agent-model",Mode.INTERACTIVE,Runner.WORKSPACE,
+                "RUNNING",1,0,null,null,"NOT_RUN",null,0,0);
+        var repo=new Repository("p1","alice","project","workspace://w1/app",null,null,0);
+        for(String name:CodingTools.COMMANDS){
+            var call=json.createObjectNode().put("id","one");
+            call.putObject("function").put("name",name).put("arguments","{\"command\":\"npm test\"}");
+            var stopped=new java.util.concurrent.atomic.AtomicBoolean();
+            assertTrue(realTools.execute(interactive,repo,List.of(call),stopped).getFirst().contains("DENIED"));
+            assertThrows(java.util.concurrent.CancellationException.class,()->realTools.interactiveCommand(
+                    interactive,repo,call,stopped,cmd->{stopped.set(true);return true;}));
+        }
+        verifyNoInteractions(runner);
+    }
 }

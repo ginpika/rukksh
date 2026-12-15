@@ -11,6 +11,7 @@ import cc.ginpika.rukksh.agent.runtime.ExecStore;
 import cc.ginpika.rukksh.agent.runtime.TaskStore;
 import cc.ginpika.rukksh.agent.subagent.SubagentService;
 import cc.ginpika.rukksh.ai.knowledge.recall.RagRecallStore;
+import cc.ginpika.rukksh.ai.runtime.AgentActivitySource;
 import cc.ginpika.rukksh.agent.member.AgentDtos;
 import cc.ginpika.rukksh.agent.member.AgentStore.AgentRow;
 import cc.ginpika.rukksh.ai.core.prompt.dto.PromptDtos;
@@ -20,6 +21,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -71,6 +74,7 @@ public class AgentController {
     private final ExecStore execs;
     /** 任务：子代理列表据此把「重跑」接到任务上 */
     private final TaskStore tasks;
+    private final List<AgentActivitySource> activitySources;
     /** 子代理模块：重跑一条被中断的子代理任务由它重新派活 */
     private final SubagentService subagent;
     /** RAG 召回留痕：各 Agent 的「RAG 召回」子页（只读 + 清空） */
@@ -89,7 +93,9 @@ public class AgentController {
                            ObjectMapper om,
                            HeartbeatService heartbeat, HeartbeatDashboardService dashboard,
                            PlanStore plans, ExecStore execs,
-                           TaskStore tasks, SubagentService subagent, RagRecallStore ragRecalls) {
+                           TaskStore tasks, SubagentService subagent, RagRecallStore ragRecalls,
+                           List<AgentActivitySource> activitySources) {
+        this.activitySources = activitySources;
         this.peers = peers;
         this.peerPrompts = peerPrompts;
         this.peerAnchors = peerAnchors;
@@ -105,6 +111,19 @@ public class AgentController {
 
     // ---------- 名册（配置面） ----------
 
+    /** 只返回忙碌成员的 ID，避免轮询名册头像、任务明细和历史记录。 */
+    @GetMapping("/working")
+    public Set<String> working(HttpServletRequest request) {
+        Set<String> ids = new LinkedHashSet<>(tasks.workingAgentIds());
+        String owner = codingOwner(request);
+        for (AgentActivitySource source : activitySources) {
+            for (var activity : source.activities(owner, null)) {
+                if (activity.working() && activity.agentId() != null) ids.add(activity.agentId());
+            }
+        }
+        return ids;
+    }
+
     @GetMapping("/peers")
     public List<AgentDtos.AgentView> peers() {
         return peers.peers().stream().map(this::toPeer).toList();
@@ -112,11 +131,13 @@ public class AgentController {
 
     @PostMapping("/peers")
     public AgentDtos.AgentView createPeer(@RequestBody AgentDtos.AgentRequest req) {
-        AgentRow row = peers.create(req == null ? null : req.name(),
-                req == null ? null : req.terminals(), req == null ? null : req.modelId(),
-                req == null ? null : req.note(), req == null ? null : req.avatar(),
-                req == null ? null : req.role(), req == null ? null : req.roleColor());
-        return toPeer(row);
+        if (req == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请填写智能体名称");
+        try {
+            return toPeer(peers.create(req.name(), req.terminals(), req.modelId(), req.note(),
+                    req.avatar(), req.role(), req.roleColor()));
+        } catch (IllegalArgumentException invalid) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage(), invalid);
+        }
     }
 
     @PutMapping("/peers/{id}")

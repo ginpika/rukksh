@@ -13,6 +13,7 @@ const { chromium } = require('playwright')
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const errors = []
+let working = ['analyst']
 
 const peers = [
   { id: 'builtin', sort: 0, name: '核心助手', builtin: true, terminals: [], modelId: 'm1', avatar: null, note: '主助手', role: '主控', roleColor: '#1f883d', executionKind: 'CHAT' },
@@ -69,6 +70,9 @@ try {
     '查看架构文档',
   )
 
+  const project = { id: 'proj1', name: 'Rukksh 重构', status: 'active', kind: 'software', note: '', createdAt: Date.now(), updatedAt: Date.now() }
+  const todo = { id: 't1', title: '确认内部窗口导航', note: '', projectId: project.id, projectName: project.name,
+    projectStatus: 'active', state: 'idea', plannedOn: null, dueAt: null, version: 0, spentMillis: 0 }
   const liveStore = new Map()
   const recorded = {
     opens: [],
@@ -199,7 +203,8 @@ try {
     if (p === '/api/settings/deployment') return json([])
     if (p === '/api/settings/tts') return json({ endpoints: [], profiles: [], defaultProfileId: null })
     if (p === '/api/agents/peers') return json(peers)
-    if (p === '/api/agents/workflow') return json({ agents: peers.map(peer => ({ id: peer.id, working: false })) })
+    if (p === '/api/agents/working') return json(working)
+    if (p === '/api/agents/workflow') errors.push('retired workflow request')
     if (p === '/api/sessions') return json([{ id: 's1', title: '首页活跃对话', generating: false, updatedAt: new Date().toISOString() }])
     if (p === '/api/sessions/previews') return json({ s1: '我们在首页保留这个对话状态' })
     if (p === '/api/sessions/s1/messages') return json([
@@ -208,7 +213,15 @@ try {
     ])
     if (p.endsWith('/live')) return json({ running: false, content: '', trace: [] })
     if (p === '/api/groups') return json([])
-    if (p === '/api/projects') return json([{ id: 'proj1', name: 'Rukksh 重构', status: 'active', kind: 'software', note: '', createdAt: Date.now(), updatedAt: Date.now() }])
+    if (p === '/api/projects') return json([project])
+    if (p === '/api/todos/overview') return json({
+      today: '2026-12-14', zone: 'Asia/Shanghai', now: Date.now(), items: [todo], projects: [project],
+      todayFocus: [], active: null, dayNote: { day: '2026-12-14', body: '', version: -1 },
+    })
+    if (p === '/api/todos/t1') return json({ item: todo, focus: [], events: [] })
+    if (p === '/api/search') return json({ query: 'notes', graph: { nodes: [], edges: [] }, hits: [
+      { kind: 'doc', title: '架构笔记', source: 'doc', sourceRef: 'doc:1', url: 'arch-notes', matched: [] },
+    ] })
     if (p === '/api/articles') return json({ total: 1, items: [{ url: 'arch-notes', title: '架构笔记', summary: '内部窗口设计说明', updatedAt: Date.now() }] })
     if (p === '/api/articles/arch-notes') return json({ url: 'arch-notes', title: '架构笔记', summary: '内部窗口设计说明', markdown: '# 架构笔记\n\n标签页管理测试内容。', updatedAt: Date.now() })
     if (p.endsWith('/prompts')) return json({ categories: [] })
@@ -230,11 +243,37 @@ try {
   })
 
   // 1. Land on home page and write an unsent draft in the composer.
-  await page.goto('http://dashboard-window.test/#/')
+  const homeUrl = 'http://dashboard-window.test/?entry=chat#/?keep=1'
+  await page.goto(homeUrl)
   const homeMain = page.locator('main.sl-chat__main')
   await homeMain.waitFor()
   const composer = homeMain.locator('.sl-chat__composer textarea')
   await composer.fill('切出 Dashboard 后仍须保留首页草稿')
+
+  const homeTitle = await page.title()
+  assert.ok(homeTitle.length > 0, 'home page must have a document title')
+  await page.evaluate(() => {
+    window.__titleChanges = []
+    const titleEl = document.querySelector('title')
+    if (titleEl) {
+      new MutationObserver(() => window.__titleChanges.push(document.title)).observe(titleEl, {
+        childList: true, characterData: true, subtree: true,
+      })
+    }
+  })
+
+  const historyLength = await page.evaluate(() => history.length)
+  const navigations = []
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) navigations.push(frame.url())
+  })
+  const checkHomeUrl = async () => {
+    assert.equal(page.url(), homeUrl)
+    assert.equal(await page.evaluate(() => history.length), historyLength)
+    assert.deepEqual(navigations, [], 'Dashboard should never navigate the host, even temporarily')
+    assert.equal(await page.title(), homeTitle, 'Dashboard must not change document.title')
+    assert.deepEqual(await page.evaluate(() => window.__titleChanges), [], 'Dashboard should never mutate document.title, even temporarily')
+  }
 
   // 2. Click Dashboard in sidebar -> opens internal window directly above live AgentHome.
   await page.locator('.sl-agents__dashboard').click()
@@ -306,11 +345,16 @@ try {
   await quickMenu.waitFor()
   await quickMenu.getByRole('menuitem', { name: '系统设置' }).click()
   await win.getByRole('tabpanel', { name: '大模型' }).waitFor()
+  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
+  await quickMenu.waitFor()
+  await quickMenu.getByRole('menuitem', { name: 'IDE' }).click()
+  await win.locator('[data-page="coding"]').waitFor()
+  await checkHomeUrl()
 
   // 6. Close entire Dashboard window -> user browser session stays alive (NOT closed!), home draft intact.
   await win.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
   await win.waitFor({ state: 'detached' })
-  assert.equal(new URL(page.url()).hash, '#/')
+  await checkHomeUrl()
   assert.equal(await composer.inputValue(), '切出 Dashboard 后仍须保留首页草稿')
   assert.equal(recorded.interacts.some(i => i.action === 'close'), false)
 
@@ -328,7 +372,11 @@ try {
   await page.screenshot({ path: path.join(output, '05-browser-agent-live-light.png'), animations: 'disabled' })
 
   // Switch to Dark mode and capture live Agent browser tab screenshot.
-  await win.getByRole('button', { name: /切换为深色/ }).click()
+  assert.equal(await win.locator('.sl-appearance').count(), 0)
+  await win.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
+  await homeMain.getByRole('button', { name: /切换为深色/ }).click()
+  await livePill.click()
+  await win.locator('[data-ai-cursor="true"]').waitFor()
   await page.screenshot({ path: path.join(output, '06-browser-agent-live-dark.png'), animations: 'disabled' })
 
   // Close the Agent browser tab via tab "×" -> sends close command to Playwright!
@@ -350,6 +398,90 @@ try {
   await win.waitFor({ state: 'detached' })
   assert.equal(await composer.inputValue(), '切出 Dashboard 后仍须保留首页草稿')
 
+  await page.setViewportSize({ width: 1516, height: 982 })
+  await page.locator('.sl-agents__dashboard').click()
+  await win.locator('a.dash-card[href="#/multi-agent"]').click()
+  const grid = win.locator('.agent-roster__grid')
+  await grid.getByText('工作中', { exact: true }).waitFor()
+  await grid.getByText('空闲中', { exact: true }).waitFor()
+  const columns = () => grid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+  assert.equal(await columns(), 3)
+  await page.screenshot({ path: path.join(output, '08-roster-1516.png'), animations:'disabled' })
+  working = []
+  await grid.locator('li').filter({ hasText: '研究员' }).getByText('空闲中', { exact: true }).waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await columns(), 1)
+  assert.ok(await grid.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await page.setViewportSize({ width: 1440, height: 920 })
+  await grid.locator('a[href="#/multi-agent/analyst"]').click()
+  await win.getByRole('heading', { name: '提示词与上下文' }).waitFor()
+  await win.locator('.dash-win__crumb a').click()
+  await grid.waitFor()
+  await tabRegion.locator('.dash-tab--pinned').click()
+  const filter = win.getByRole('searchbox', { name: '筛选 Dashboard 模块' })
+  await filter.fill('项目列表')
+  await filter.press('Enter')
+  await win.locator('.work-projects__row').click()
+  const projectLink = win.locator('a[href="#/?groupProject=proj1"]')
+  await projectLink.waitFor()
+  await tabRegion.locator('.dash-tab--pinned').click()
+  await win.locator('.dash-sections a[href="#/todos/projects?project=proj1"]').click()
+  await projectLink.waitFor()
+  await win.locator('a[href="#/todos/tasks?project=proj1"]').click()
+  const quickInput = win.locator('#todo-quick-input')
+  await quickInput.fill('草稿保留')
+  await win.getByRole('button', { name: todo.title, exact: true }).click()
+  const detail = page.getByRole('dialog', { name: '待办详情' })
+  await detail.getByRole('button', { name: '保存修改' }).waitFor()
+  await detail.getByRole('button', { name: '关闭', exact: true }).click()
+  await detail.waitFor({ state: 'detached' })
+  assert.equal(await quickInput.inputValue(), '草稿保留')
+  await win.getByRole('link', { name: '查看项目' }).click()
+  await projectLink.waitFor()
+  await checkHomeUrl()
+  await projectLink.click()
+  await win.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '创建项目群聊' }).waitFor()
+  await checkHomeUrl()
+
+  // Legacy deep links load the requested tab without becoming the source of tab state.
+  const legacyUrl = 'http://dashboard-window.test/#/todos/projects?project=proj1'
+  await page.goto(legacyUrl)
+  await projectLink.waitFor()
+  assert.equal(await page.title(), homeTitle)
+  await tabRegion.locator('.dash-tab--pinned').click()
+  await win.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
+  assert.equal(await page.title(), homeTitle)
+  await win.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
+  await win.waitFor({ state: 'detached' })
+  assert.equal(page.url(), legacyUrl)
+  assert.equal(await page.title(), homeTitle)
+
+  // An address without a fragment must also stay fragment-free on close.
+  const bareUrl = 'http://dashboard-window.test/?bare'
+  await page.goto(bareUrl)
+  await page.locator('.sl-agents__dashboard').click()
+  await win.locator('a.dash-card[href="#/knowledge"]').click()
+  await win.locator('a[href="#/articles"]').click()
+  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
+  await quickMenu.getByRole('menuitem', { name: /关闭全部标签/ }).click()
+  await win.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
+  assert.equal(await tabRegion.locator('.dash-tab__select').count(), 0)
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
+  assert.equal(page.url(), bareUrl)
+
+  const searchUrl = 'http://dashboard-window.test/#/search?q=notes'
+  await page.goto(searchUrl)
+  const result = page.getByRole('link', { name: '架构笔记' })
+  await result.click()
+  await win.getByText('标签页管理测试内容。').waitFor()
+  await win.locator('.dash-win__crumb a[href="#/articles"]').click()
+  await win.locator('.kn-row').waitFor()
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
+  assert.equal(page.url(), searchUrl)
+  await result.waitFor()
   assert.deepEqual(errors, [])
   await context.close()
   console.log('Dashboard internal window + built-in Playwright AI co-browsing end-to-end checks passed.')

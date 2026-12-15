@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.web.controller;
 
+import cc.ginpika.rukksh.web.support.ClientEnvironmentReader;
 import cc.ginpika.rukksh.agent.group.GroupChatService;
 import cc.ginpika.rukksh.agent.group.GroupDtos;
 import cc.ginpika.rukksh.ai.core.UserScope;
@@ -36,11 +37,13 @@ public class GroupChatController {
 
     private static final long STREAM_TIMEOUT_MS = 300_000L;
 
+    private final ClientEnvironmentReader environments;
     private final GroupChatService groups;
     private final ObjectMapper om;
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
-    public GroupChatController(GroupChatService groups, ObjectMapper om) {
+    public GroupChatController(GroupChatService groups, ObjectMapper om, ClientEnvironmentReader environments) {
+        this.environments = environments;
         this.groups = groups;
         this.om = om;
     }
@@ -114,6 +117,7 @@ public class GroupChatController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "消息内容不能为空");
         }
         String userId = userIdOf(http);
+        var environment = environments.capture(http, req.clientContext());
         SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
         AtomicBoolean alive = new AtomicBoolean(true);
         emitter.onCompletion(() -> alive.set(false));
@@ -184,7 +188,7 @@ public class GroupChatController {
                     public void onError(String message) {
                         send(emitter, alive, "error", Map.of("message", message));
                     }
-                });
+                }, environment);
             } catch (Exception e) {
                 send(emitter, alive, "error", Map.of(
                         "message", e.getMessage() == null ? "群聊执行出错" : e.getMessage()));

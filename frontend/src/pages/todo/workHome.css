@@ -78,7 +78,7 @@
 }
 
 .work-entry__items li:last-child .work-entry__row { border-radius: 0 0 7px 7px; }
-.work-entry__row:is(:hover, :focus-visible) { background: var(--sl-side); }
+.work-entry__row:is(:hover, :focus-visible) { background: var(--sl-hover); }
 .work-entry__row:is(:hover, :focus-visible) .work-entry__name { color: var(--sl-link); }
 .work-entry__row svg, .work-entry__meta { color: var(--sl-muted); }
 .work-entry__row[data-active] :is(svg, .work-entry__meta) { color: var(--work-success); }
@@ -101,7 +101,7 @@
 .work-entry__state button { flex: none; padding: .125rem .25rem; border-radius: .25rem; color: var(--sl-link); }
 .work-entry__state button:hover { text-decoration: underline; }
 
-@media (max-width: 36rem) {
+@container (max-width: 36rem) {
   .work-entry { margin-block: 0 auto; }
   .work-entry__previews { grid-template-columns: minmax(0, 1fr); }
 }

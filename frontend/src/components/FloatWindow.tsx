@@ -132,7 +132,7 @@ export default function FloatWindow({ title, onClose, children, width = 520, con
     if (!pos || !el || focusPlaced.current) return
     focusPlaced.current = true
     if (!el.contains(document.activeElement)) {
-      const control = el.querySelector<HTMLElement>('input:not(:disabled),textarea:not(:disabled),select:not(:disabled)')
+      const control = el.querySelector<HTMLElement>('input:not(:disabled),textarea:not(:disabled),select:not(:disabled),button[role="combobox"]:not(:disabled)')
       ;(control ?? el).focus({ preventScroll: true })
     }
   }, [pos])
@@ -179,7 +179,7 @@ export default function FloatWindow({ title, onClose, children, width = 520, con
               top: expanded ? 8 : pos?.y ?? 0,
               width: expanded ? 'calc(100vw - 16px)' : width,
               ...(expanded ? { height: 'calc(100dvh - 16px)', maxHeight: 'calc(100dvh - 16px)' } : {}),
-              zIndex: 60 + Math.max(0, stack.indexOf(id)),
+              zIndex: 115 + Math.max(0, stack.indexOf(id)),
               /* 量到尺寸前先隐身，避免在 (0,0) 处闪一下 */
               visibility: pos ? 'visible' : 'hidden',
             }}
@@ -207,14 +207,14 @@ export default function FloatWindow({ title, onClose, children, width = 520, con
               <div className="flex shrink-0 items-center">
               {expandable && <button type="button" onClick={() => { drag.current = null; setExpanded(v => !v) }}
                 aria-label={expanded ? '退出全屏阅读' : '全屏阅读'} title={expanded ? '退出全屏阅读' : '全屏阅读'}
-                className="flex h-10 w-10 items-center justify-center rounded-sm text-muted hover:bg-fg/[0.06] hover:text-fg">
+                className="flex h-10 w-10 items-center justify-center rounded-sm text-muted hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
                 <AppIcon name={expanded ? 'exit-fullscreen' : 'fullscreen'} className="h-4 w-4" />
               </button>}
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="关闭"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-sm text-muted transition hover:bg-fg/[0.06] hover:text-fg"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-sm text-muted transition hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
               >
                 <AppIcon name="close" className="h-3.5 w-3.5" />
               </button>

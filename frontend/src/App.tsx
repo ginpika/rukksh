@@ -22,7 +22,6 @@ import {
   useBrowserLiveStream,
   useLiveBrowsers,
 } from './components/browserLive'
-import { replacePageHash } from './shell/pageHistory'
 import { ThemePanel } from './theme/registry'
 import { useThemeState } from './theme/store'
 import { PageSlot } from './theme/overrides'
@@ -32,7 +31,8 @@ import { ShellIcon } from './shell/icons'
 import { activePathOf } from './shell/nav'
 import { isKnownRoute, routeFromHash } from './shell/routes'
 import { btnOutline } from './components/ui'
-import ChatNotifier from './components/ChatNotifier'
+import { PortalAppearanceContext } from './components/portalAppearance'
+import ChatNotifier, { requestOpenSession } from './components/ChatNotifier'
 
 function readHashLocation() {
   const hash = window.location.hash || '#/'
@@ -171,7 +171,7 @@ function UserMenu({
         )}
       </button>
       {open && (sidebar ? (
-        <div id={panelId} className="sl-agents__account-panel">
+        <div id={panelId} className="sl-agents__account-panel scrollbar-slim">
           <div className="sl-agents__account-identity">
             {renderAvatar('h-8 w-8', '')}
             <span>{name}</span>
@@ -246,38 +246,64 @@ function UserMenu({
 
 function App() {
   const [location, setLocation] = useState(readHashLocation)
-  const { hash, route } = location
-  const dashboardOpen = isDashboardRoute(route)
-  const [hasVisitedHome, setHasVisitedHome] = useState(() => route === '/')
+  // Bookmarked Dashboard URLs are entry points only. Tabs never write back to them.
+  const route = isDashboardRoute(location.route) ? '/' : location.route
+  const [dashboardOpen, setDashboardOpen] = useState(() => isDashboardRoute(location.route))
+  const [hasVisitedHome, setHasVisitedHome] = useState(() => location.route === '/')
   const [dashboardTabs, setDashboardTabs] = useState<DashboardTabState>(() =>
-    createInitialDashboardTabs(window.location.hash),
+    createInitialDashboardTabs(location.hash),
   )
+
+  const openDashboard = useCallback((href: string) => {
+    setDashboardTabs(current => openOrActivateDashboardTab(current, href))
+    setDashboardOpen(true)
+  }, [])
+
+  const closeDashboardWindow = useCallback(() => {
+    setHasVisitedHome(true)
+    setDashboardOpen(false)
+  }, [])
 
   useEffect(() => {
     const onChange = () => {
       const next = readHashLocation()
       setLocation(next)
-      if (next.route === '/') setHasVisitedHome(true)
       if (isDashboardRoute(next.route)) {
-        setDashboardTabs(current => openOrActivateDashboardTab(current, next.hash))
+        openDashboard(next.hash)
+      } else {
+        setDashboardOpen(false)
+        if (next.route === '/') setHasVisitedHome(true)
       }
       window.scrollTo(0, 0)
     }
     window.addEventListener('hashchange', onChange)
     return () => window.removeEventListener('hashchange', onChange)
-  }, [])
+  }, [openDashboard])
 
-  const effectiveDashboardTabs = useMemo(
-    () => (dashboardOpen ? openOrActivateDashboardTab(dashboardTabs, hash) : dashboardTabs),
-    [dashboardOpen, dashboardTabs, hash],
-  )
-
-  const closeDashboardWindow = useCallback(() => {
-    setHasVisitedHome(true)
-    if (routeFromHash(window.location.hash) !== '/') {
-      window.location.hash = '#/'
+  useEffect(() => {
+    // Capture links from every shell and portal, including dialogs that stop bubbling.
+    const onLink = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+      if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download') || (link.target && link.target !== '_self')) return
+      const href = link.getAttribute('href')
+      if (!href?.startsWith('#/')) return
+      if (isDashboardRoute(routeFromHash(href))) {
+        event.preventDefault()
+        openDashboard(href)
+      } else if (href.startsWith('#/?workChat=') && link.closest('[data-internal-window]')) {
+        event.preventDefault()
+        const id = new URLSearchParams(href.slice(3)).get('workChat')
+        if (id) { requestOpenSession(id); closeDashboardWindow() }
+      } else if ((href.startsWith('#/?groupProject=') || href.startsWith('#/?codingRun=')) && link.closest('[data-internal-window]')) {
+        event.preventDefault()
+        setLocation({ route: '/', hash: href })
+        closeDashboardWindow()
+      }
     }
-  }, [])
+    document.addEventListener('click', onLink, true)
+    return () => document.removeEventListener('click', onLink, true)
+  }, [openDashboard, closeDashboardWindow])
 
   const [user, setUser] = useState<SsoUser | null>(null)
   const [connErr, setConnErr] = useState<string | null>(null)
@@ -299,17 +325,7 @@ function App() {
       ))
     },
     onClosed: browserId => {
-      let redirectHref: string | null = null
-      setDashboardTabs(current => {
-        const { state, nextHref } = removeBrowserTabIfPresent(current, browserId)
-        redirectHref = nextHref
-        return state
-      })
-      queueMicrotask(() => {
-        if (redirectHref && isDashboardRoute(routeFromHash(window.location.hash))) {
-          replacePageHash(redirectHref)
-        }
-      })
+      setDashboardTabs(current => removeBrowserTabIfPresent(current, browserId).state)
     },
   }), [])
 
@@ -359,7 +375,34 @@ function App() {
           <PageSlot route="search" props={{}} fallback={<Search />} />
         </div>
       )}
-      {!isKnownRoute(route) && <p className="pt-24 text-base text-faint">404 —— 没有这个页面。</p>}
+      {!isKnownRoute(route) && (
+        <div className="rukksh-surface flex min-h-[60vh] items-center justify-center !bg-transparent px-6 py-16">
+          <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-xl border border-line bg-[var(--sl-panel,var(--c-surface))] px-8 py-10 text-center">
+            <span className="rounded-full bg-[var(--sl-side)] px-3 py-1 font-mono text-xs font-semibold tracking-wider text-muted">
+              404
+            </span>
+            <h1 className="text-lg font-semibold text-fg">页面不存在</h1>
+            <p className="text-sm leading-relaxed text-muted">
+              你访问的地址没有对应页面，可能已被移动或链接有误。
+            </p>
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
+              <a
+                href="#/"
+                className="inline-flex h-9 items-center rounded-md bg-[var(--sl-accent)] px-4 text-sm font-medium text-[var(--sl-on-accent)] transition hover:bg-[var(--sl-accent-hover)]"
+              >
+                返回首页
+              </a>
+              <button
+                type="button"
+                onClick={() => openDashboard('#/dashboard')}
+                className="inline-flex h-9 items-center rounded-md border border-line bg-[var(--sl-side)] px-4 text-sm font-medium text-fg transition hover:bg-[var(--sl-hover)]"
+              >
+                打开 Dashboard
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 
@@ -406,54 +449,54 @@ function App() {
     ) : null
 
   /* 对话首页与叠在其上方的 Dashboard 内部多标签窗口共用无侧栏舞台。 */
+  const dashboard = dashboardOpen && (
+    <DashboardWindow tabState={dashboardTabs} setTabState={setDashboardTabs} onClose={closeDashboardWindow} />
+  )
   let standalone: ReactNode = null
-  if (route === '/' || dashboardOpen) {
+  if (route === '/') {
     standalone = (
-      <div className="rukksh-app-host rukksh-surface">
-        {(hasVisitedHome || route === '/') && (
-          <div
-            className="rukksh-app-host__home"
-            aria-hidden={dashboardOpen || undefined}
-            inert={dashboardOpen || undefined}
-          >
-            <AgentHome
-              connErr={connErr}
-              occluded={dashboardOpen}
-              userSlot={settings => renderUser({
-                placement: 'up', withName: false, variant: 'sidebar', balance: <SidebarDeepSeekBalance settings={settings} />,
-              })}
-            />
-          </div>
-        )}
-        {!dashboardOpen && bannerBrowser && (
-          <a
-            href={browserTabHref(bannerBrowser.browserId)}
-            className="live-browser-pill"
-            aria-label={activeAgentBrowser ? '查看 AI 实时浏览器' : '打开 AI 随行网页'}
-          >
-            <span className={`live-browser-pill__dot${activeAgentBrowser ? '' : ' is-shared'}`} />
-            <span className="live-browser-pill__text">
-              {activeAgentBrowser
-                ? `AI 正在浏览：${activeAgentBrowser.lastDetail || activeAgentBrowser.title || '网页'}`
-                : `AI 随行网页 · ${bannerBrowser.title || '网页'}${liveBrowsers.length > 1 ? ` (${liveBrowsers.length})` : ''}`}
-            </span>
-            <span className="live-browser-pill__cta">
-              {activeAgentBrowser ? '实时查看' : '继续浏览'}
-            </span>
-          </a>
-        )}
-        {dashboardOpen && (
-          <DashboardWindow
-            route={route}
-            tabState={effectiveDashboardTabs}
-            setTabState={setDashboardTabs}
-            onClose={closeDashboardWindow}
-          />
-        )}
-      </div>
+      <PortalAppearanceContext value="rukksh-surface">
+        <div className="rukksh-app-host rukksh-surface">
+          {(hasVisitedHome || !dashboardOpen) && (
+            <div
+              className="rukksh-app-host__home"
+              aria-hidden={dashboardOpen || undefined}
+              inert={dashboardOpen || undefined}
+            >
+              <AgentHome
+                connErr={connErr}
+                homeLocation={location}
+                openDashboard={openDashboard}
+                occluded={dashboardOpen}
+                userSlot={settings => renderUser({
+                  placement: 'up', withName: false, variant: 'sidebar', balance: <SidebarDeepSeekBalance settings={settings} />,
+                })}
+              />
+            </div>
+          )}
+          {!dashboardOpen && bannerBrowser && (
+            <a
+              href={browserTabHref(bannerBrowser.browserId)}
+              className="live-browser-pill"
+              aria-label={activeAgentBrowser ? '查看 AI 实时浏览器' : '打开 AI 随行网页'}
+            >
+              <span className={`live-browser-pill__dot${activeAgentBrowser ? '' : ' is-shared'}`} />
+              <span className="live-browser-pill__text">
+                {activeAgentBrowser
+                  ? `AI 正在浏览：${activeAgentBrowser.lastDetail || activeAgentBrowser.title || '网页'}`
+                  : `AI 随行网页 · ${bannerBrowser.title || '网页'}${liveBrowsers.length > 1 ? ` (${liveBrowsers.length})` : ''}`}
+              </span>
+              <span className="live-browser-pill__cta">
+                {activeAgentBrowser ? '实时查看' : '继续浏览'}
+              </span>
+            </a>
+          )}
+          {dashboard}
+        </div>
+      </PortalAppearanceContext>
     )
   } else if (route === '/agent-conversation') {
-    standalone = <AgentConversation />
+    standalone = <PortalAppearanceContext value="rukksh-surface"><div className="contents" inert={dashboardOpen}><AgentConversation /></div></PortalAppearanceContext>
   }
 
   if (standalone) {
@@ -466,7 +509,8 @@ function App() {
         ) : (
           standalone
         )}
-        <ChatNotifier />
+        {route !== '/' && dashboard}
+        <ChatNotifier onOpenHome={route === '/' ? closeDashboardWindow : undefined} />
       </>
     )
   }
@@ -487,19 +531,21 @@ function App() {
 
   return (
     <>
-      {desktop ? (
-        <DesktopFrame
-          activePath={activePathOf(route)}
-          toolsSlot={hideChrome ? themePanel : null}
-          homeSlot={homeButton}
-          userSlot={renderUser({ placement: 'down', withName: true, variant: 'chip' })}
-        >
-          {shell}
-        </DesktopFrame>
-      ) : (
-        shell
-      )}
-
+      <div className="contents" inert={dashboardOpen}>
+        {desktop ? (
+          <DesktopFrame
+            activePath={activePathOf(route)}
+            toolsSlot={hideChrome ? themePanel : null}
+            homeSlot={homeButton}
+            userSlot={renderUser({ placement: 'down', withName: true, variant: 'chip' })}
+          >
+            {shell}
+          </DesktopFrame>
+        ) : (
+          shell
+        )}
+      </div>
+      {dashboard}
       {/* 页级消息通知：大模型把应答异步投回会话时，无论当前在哪一页，左上角弹气泡提醒 */}
       <ChatNotifier />
     </>

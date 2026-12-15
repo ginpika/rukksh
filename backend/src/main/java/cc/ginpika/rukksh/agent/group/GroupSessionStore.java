@@ -205,11 +205,13 @@ public class GroupSessionStore implements SessionMemberLookup {
                 Math.clamp(limit,1,100)).reversed();
     }
 
-    public int countMessages(String sessionId) {
-        Integer n = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM chat_message WHERE session_id = ? AND role IN ('user', 'peer', 'assistant')",
-                Integer.class, sessionId);
-        return n == null ? 0 : n;
+    public record MessageStats(int count, long lastInteractionAt) {}
+
+    public MessageStats messageStats(GroupRow group) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*), COALESCE(MAX(created_at), ?) FROM chat_message
+                WHERE session_id = ? AND role IN ('user', 'peer', 'assistant')
+                """, (rs, n) -> new MessageStats(rs.getInt(1), rs.getLong(2)), group.createdAt(), group.id());
     }
 
     public Optional<String> messageContext(String sessionId, long messageId) {
@@ -347,7 +349,7 @@ public class GroupSessionStore implements SessionMemberLookup {
                 rs.getString("context_stage"),
                 rs.getInt("memory_off") != 0, rs.getLong("revision"),
                 rs.getLong("created_at"),
-                (Long) rs.getObject("updated_at"));
+                rs.getObject("updated_at") == null ? null : rs.getLong("updated_at"));
     }
 
     private static GroupMessageRow mapMessage(ResultSet rs, int rowNum) throws SQLException {

@@ -27,6 +27,7 @@ public class ToolRegistry {
     /** 单聊默认常驻展开的高频核心工具集（稳定集合，其余走按需加载） */
     public static final Set<String> CORE_CHAT_TOOLS = Set.of(
             LoadToolsTool.NAME,
+            ClientEnvironmentTool.NAME,
             "read_context_source",
             "recall_memory",
             "update_memory",

@@ -22,18 +22,26 @@ public class ProjectWorkspaceStore {
     public void bind(String project, String repository) {
         jdbc.update("INSERT INTO project_workspace(project_id,repository_id) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET repository_id=excluded.repository_id", project, repository);
     }
+    public boolean matchesChat(String session, String agent, String repository) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM hub_session h
+                    LEFT JOIN project_workspace w ON w.project_id=h.project_id
+                    WHERE h.id=? AND h.mode='ai' AND COALESCE(h.memory_off,0)=0
+                    AND COALESCE(NULLIF(h.agent_id,''),'builtin')=?
+                    AND (NULLIF(h.project_id,'') IS NULL OR w.repository_id=?))
+                """, Boolean.class, session, agent, repository));
+    }
+
     public Scope scope(String session) {
         if (session == null || session.isBlank()) {
             return new Scope(false, null, null);
         }
-        return jdbc.query("SELECT s.mode, s.project_id, w.repository_id "
+        return jdbc.query("SELECT s.project_id, w.repository_id "
                         + "FROM hub_session s LEFT JOIN project_workspace w ON w.project_id = s.project_id WHERE s.id = ?",
                 (r, n) -> {
-                    String mode = r.getString(1);
-                    String projectId = r.getString(2);
-                    boolean constrained = ("group".equals(mode) || "multi-agent".equals(mode))
-                            && projectId != null && !projectId.isBlank();
-                    return new Scope(constrained, projectId, r.getString(3));
+                    String projectId = r.getString(1);
+                    boolean constrained = projectId != null && !projectId.isBlank();
+                    return new Scope(constrained, projectId, r.getString(2));
                 }, session)
                 .stream().findFirst().orElse(new Scope(false, null, null));
     }

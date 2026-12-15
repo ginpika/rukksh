@@ -7,10 +7,40 @@ const source = readFileSync(join(__dirname, '../src/components/settledChat.ts'),
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
 const loaded = { exports: {} }
 new Function('exports', compiled.outputText)(loaded.exports)
-const { backfillSettledReply, mergeLiveChat } = loaded.exports
+const { backfillSettledReply, mergeLiveChat, positionStopNotices } = loaded.exports
 const live = { sessionId: 's', userText: 'question', userMessageId: 10, content: 'answer', reasoning: '', trace: [], steers: [], interims: [], running: false, error: null }
 const history = () => [{ id: 10, role: 'user', content: 'question' }, { role: 'assistant', content: 'answer', streaming: false }]
 const row = (id, role, content, extra = {}) => ({ id, role, content, reasoning: null, trace: null, kind: null, subagent: null, createdAt: null, ...extra })
+
+test('stopping without text keeps the question and never creates a blank assistant message', () => {
+  const user = row(10, 'user', 'question')
+  for (const content of ['', '  \n']) {
+    const stopped = { ...live, stopped: true, content, trace: [{ type: 'reasoning', text: 'thinking' }] }
+    const merged = mergeLiveChat([user], stopped)
+    assert.deepEqual(merged, [{ ...user, stopped: true }])
+    assert.equal(user.stopped, undefined)
+    const restored = backfillSettledReply([user], live, [{ ...user, stopped: true }])
+    assert.deepEqual(restored, merged)
+  }
+})
+
+test('stopping after a follow-up places one notice after the last turn message, ignoring background deliveries', () => {
+  const stopped = { ...live, content: '', stopped: true, steers: [{ messageId: 12, input: 'follow-up' }] }
+  const messages = mergeLiveChat([row(10, 'user', 'question'), row(11, 'assistant', 'report', {kind: 'subagent'})], stopped)
+  const view = positionStopNotices([...messages, row(13, 'user', 'next'), row(14, 'assistant', 'done')])
+  assert.deepEqual(view.filter(m => m.stopped).map(m => m.id), [12])
+  assert.equal(messages[0].stopped, true)
+})
+
+test('partial answers retain the stop notice through backfill without changing the text', () => {
+  const stopped = { ...live, stopped: true }
+  const rows = [row(10, 'user', 'question'), row(11, 'assistant', 'answer', { stopped: true })]
+  const messages = backfillSettledReply(mergeLiveChat([], stopped), stopped, rows)
+  assert.equal(messages[1].content, 'answer')
+  assert.equal(messages[1].stopped, true)
+  assert.equal(messages[1].id, 11)
+  assert.ok(!mergeLiveChat([], { ...live, stopping: true, stopped: false })[1].stopped)
+})
 
 test('attachment uploads show in the transcript only after the server accepts the message', () => {
   const userAttachments = [{ name: 'report.pdf', image: false }]
@@ -71,4 +101,13 @@ test('backfilling the old turn preserves newer messages', () => {
   assert.equal(result[1].id, 11)
   assert.equal(result[2], messages[2])
   assert.equal(result[3], messages[3])
+})
+
+test('a project delivery does not finish a chat turn or replace the assistant reply', () => {
+  const user = row(10, 'user', 'question')
+  const card = row(11, 'assistant', '项目需要你决定', { kind: 'project_work' })
+  const merged = mergeLiveChat([user, card], live)
+  assert.equal(merged.at(-1).content, 'answer')
+  const settled = backfillSettledReply(merged, live, [user, card, row(12, 'assistant', 'answer')])
+  assert.deepEqual(settled.map(m => m.id), [10, 11, 12])
 })

@@ -3,7 +3,9 @@ package cc.ginpika.rukksh.web.controller;
 import static org.junit.jupiter.api.Assertions.*;
 import cc.ginpika.rukksh.agent.chat.turn.TurnStore;
 import cc.ginpika.rukksh.ai.core.*;
+import cc.ginpika.rukksh.ai.knowledge.store.GraphStore;
 import cc.ginpika.rukksh.ai.memory.*;
+import cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore;
 import cc.ginpika.rukksh.ai.memory.dto.MemoryViews;
 import cc.ginpika.rukksh.ai.memory.store.*;
 import cc.ginpika.rukksh.config.MemoryProps;
@@ -14,6 +16,9 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import org.springframework.web.server.ResponseStatusException;
 
 /** 真 SQLite 观察接口：访问边界、历史事实与实际请求不能相互冒充。 */
@@ -43,6 +48,32 @@ class MemoryObservationControllerTest {
         }
         public void close() { ds.destroy(); MemoryLiveContext.clear(); }
     }
+    @Test void galaxyRoutesExposeTheClaimIdAndKeepRecentAndCursorOrderingSeparate() throws Exception {
+        try (var f = new Fixture()) {
+            var graph = new GraphStore(f.jdbc, f.json);
+            var memory = new MemoryGraphStore(f.jdbc);
+            f.items.setGraph(memory);
+            var endpoints = MockMvcBuilders.standaloneSetup(f.controller,
+                    new MemoryGraphController(memory, graph)).build();
+            long id = f.item("AGENT", "L2", null, "a", "s");
+            f.items.attachTriples(id, f.json.readTree("[{\"subject\":\"team\",\"predicate\":\"uses\",\"object\":\"tool\"}]"));
+            endpoints.perform(get("/api/memory/graph/topology"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.nodes.length()").value(2))
+                    .andExpect(jsonPath("$.edges[0].claimId").value((int) id))
+                    .andExpect(jsonPath("$.edges[0].from").isString())
+                    .andExpect(jsonPath("$.edges[0].to").isString());
+            long first = f.works.add("s", null, "a", null, "progress", null, "first", null, null, null);
+            long last = f.works.add("s", null, "a", null, "progress", null, "last", null, null, null);
+            f.jdbc.update("UPDATE memory_work SET updated_at=1 WHERE id=?", last);
+            endpoints.perform(get("/api/memory/observation/working?limit=1"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int) first));
+            endpoints.perform(get("/api/memory/observation/working?limit=1&beforeId=0"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int) last));
+            endpoints.perform(get("/api/memory/observation/working?limit=1&beforeId=" + last))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value((int) first));
+        }
+    }
+
     @Test void perAnswerProvenanceWorksWithoutStoringRawPrompts() throws Exception {
         try (var f=new Fixture()) {
             f.jdbc.update("INSERT INTO hub_session(id,created_at) VALUES('s',0)");

@@ -146,11 +146,16 @@ public class ContextProps {
         this.compressHistory = compressHistory;
     }
 
-    /** Anthropic 请求始终携带 max_tokens，输入预算必须实际预留这部分输出。 */
+    /** Anthropic 必带 max_tokens，Google AI 在配置了 maxOutputTokens 时也会显式下发；输入预算必须实际预留。 */
     public int outputReserve(ModelTarget target) {
-        if (target.apiFormat() != ModelApiFormat.ANTHROPIC_MESSAGES) return reserveOutputTokens;
-        return Math.max(reserveOutputTokens, target.maxOutputTokens() == null
-                ? ModelTarget.DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS : target.maxOutputTokens());
+        if (target.apiFormat() == ModelApiFormat.ANTHROPIC_MESSAGES) {
+            return Math.max(reserveOutputTokens, target.maxOutputTokens() == null
+                    ? ModelTarget.DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS : target.maxOutputTokens());
+        }
+        if (target.apiFormat() == ModelApiFormat.GOOGLE_AI && target.maxOutputTokens() != null) {
+            return Math.max(reserveOutputTokens, target.maxOutputTokens());
+        }
+        return reserveOutputTokens;
     }
 
     public int getReserveOutputTokens() {

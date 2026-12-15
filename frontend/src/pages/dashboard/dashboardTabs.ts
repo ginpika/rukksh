@@ -71,10 +71,10 @@ export const DASHBOARD_TOOLS: readonly DashboardToolDef[] = [
     path: '/memory',
     href: '#/memory',
     label: '记忆',
-    description: '探索记忆星云、查看各智能体记忆归属与运行时观察',
+    description: '在星云中查看长短期记忆与知识实体，回放运行记录',
     icon: 'memory',
     group: 'intelligence',
-    keywords: ['memory', '星云', '画像', '共享', '遗忘'],
+    keywords: ['memory', '星云', '知识图谱', '短期', '工作集', '画像', '共享', '遗忘'],
   },
   {
     path: '/knowledge',
@@ -97,7 +97,7 @@ export const DASHBOARD_TOOLS: readonly DashboardToolDef[] = [
   {
     path: '/coding',
     href: codingPickerHref,
-    label: 'AI IDE',
+    label: 'IDE',
     description: '代码浏览、多轮编码任务执行、变更审阅与内置终端',
     icon: 'code',
     group: 'work',

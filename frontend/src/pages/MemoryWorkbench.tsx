@@ -21,6 +21,8 @@ import {
   consolidateMemory,
   createMemoryItem,
   deleteMemoryItem,
+  listMaPeers,
+  listProjects,
   memoryAsOf,
   memoryCandidates,
   memoryCheckpoint,
@@ -42,6 +44,7 @@ import {
   shareMemoryItem,
   updateMemoryItem,
   type AsOfView,
+  type MaPeer,
   type MemoryCandidate,
   type MemoryHealth,
   type MemoryMetrics,
@@ -50,11 +53,17 @@ import {
   type MemoryPromotion,
   type MemoryShare,
   type MemorySummary,
+  type Project,
   type WorkingCheckpoint,
   type WorkingItem,
 } from '../api/client'
+import ConfirmDialog from '../components/ConfirmDialog'
+import { DateTimePicker } from '../components/DatePicker'
+import { Select } from '../components/Select'
 import Toast from '../components/Toast'
 import { Control } from '../components/ui'
+import { useConfirmDialog } from '../components/useConfirmDialog'
+import { workKinds, workState } from './memory/galaxyModel'
 import { MemorySelect } from './memory/MemoryControls'
 
 /** 新增时的 scope 选项（域内细分） */
@@ -202,7 +211,9 @@ function evidenceQuotes(refs: string): string[] {
   catch { return [] }
 }
 
-export default function MemoryWorkbench({ initialTab = 'items', onChanged, embedded = false }: { initialTab?: Tab; onChanged?: () => void; embedded?: boolean }) {
+export default function MemoryWorkbench({ initialTab = 'items', initialSession = '', refreshVersion = 0, onChanged, embedded = false }: {
+  initialTab?: Tab; initialSession?: string; refreshVersion?: number; onChanged?: () => void; embedded?: boolean
+}) {
   const [tab, setTab] = useState<Tab>(initialTab)
   const [items, setItems] = useState<MemoryItem[]>([])
   const [summary, setSummary] = useState<MemorySummary | null>(null)
@@ -217,7 +228,8 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
   const [draft, setDraft] = useState({ scope: 'fact', owner: '', title: '', body: '' })
   const [swimlaneMode, setSwimlaneMode] = useState<'layer' | 'domain'>('layer')
   const [workItems, setWorkItems] = useState<WorkingItem[]>([])
-  const [workSession, setWorkSession] = useState('')
+  const [workCheckedAt, setWorkCheckedAt] = useState(0)
+  const [workSession, setWorkSession] = useState(initialSession)
   const [cpTaskId, setCpTaskId] = useState('')
   const [checkpoint, setCheckpoint] = useState<WorkingCheckpoint | null>(null)
   const [health, setHealth] = useState<MemoryHealth | null>(null)
@@ -247,19 +259,27 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
 
   useEffect(() => {
     load()
-  }, [load])
+  }, [load, refreshVersion])
 
   /** 工作集：按 sessionId 过滤（缺省全量），随输入变化重取 */
-  const loadWork = useCallback(() => {
-    const sid = workSession.trim()
-    return memoryWorkingSet(sid ? { sessionId: sid } : undefined)
-      .then(setWorkItems)
-      .catch((e: unknown) => notify('error', '工作集读取失败：' + errMsg(e)))
-  }, [workSession, notify])
-
+  const [workVersion, setWorkVersion] = useState(0)
   useEffect(() => {
-    if (tab === 'working') void loadWork()
-  }, [tab, loadWork])
+    if (tab !== 'working') return
+    let live = true
+    const sid = workSession.trim()
+    memoryWorkingSet(sid ? { sessionId: sid } : undefined)
+      .then(rows => {
+        if (!live) return
+        setWorkItems(rows)
+        setWorkCheckedAt(Date.now())
+      })
+      .catch((e: unknown) => {
+        if (!live) return
+        setWorkItems([])
+        notify('error', '工作集读取失败：' + errMsg(e))
+      })
+    return () => { live = false }
+  }, [tab, workSession, notify, refreshVersion, workVersion])
 
   const loadHealth = useCallback(() => {
     return Promise.all([memoryHealth().then(setHealth), memoryMetrics().then(setMetrics)])
@@ -268,7 +288,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
 
   useEffect(() => {
     if (tab === 'health') void loadHealth()
-  }, [tab, loadHealth])
+  }, [tab, loadHealth, refreshVersion])
 
   /** 时间轴：按选定时刻做双时态点查 */
   const loadAsOf = useCallback(async () => {
@@ -326,7 +346,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
       void loadInbox()
       void loadPromotions()
     }
-  }, [tab, loadInbox, loadPromotions])
+  }, [tab, loadInbox, loadPromotions, refreshVersion])
 
   /** 交接状态机：接受 / 拒绝 / 完成 */
   const onHandoff = async (id: number, state: 'accept' | 'reject' | 'done', ok: string) => {
@@ -378,7 +398,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
       await closeWorkingItem(id)
       onChanged?.()
       notify('success', '已关闭工作项')
-      await loadWork()
+      setWorkVersion(v => v + 1)
     } catch (e) {
       notify('error', errMsg(e))
     } finally {
@@ -410,7 +430,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
       const r = await restoreWorkingSet(taskId)
       onChanged?.()
       notify('success', r.changed > 0 ? '已还原工作状态' : '此前已还原过，无新增')
-      await loadWork()
+      setWorkVersion(v => v + 1)
     } catch (e) {
       notify('error', errMsg(e))
     } finally {
@@ -510,37 +530,82 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
     setEditing(null)
   }
 
-  const onDelete = (it: MemoryItem) => {
-    if (!window.confirm(`删除这条记忆？\n${it.body.slice(0, 60)}`)) return
+  const { confirm, dialog: confirmDialog } = useConfirmDialog()
+  const [shareTarget, setShareTarget] = useState<{ item: MemoryItem; toKind: string; toRef: string } | null>(null)
+  const [sharePeers, setSharePeers] = useState<MaPeer[]>([])
+  const [shareProjects, setShareProjects] = useState<Project[]>([])
+
+  useEffect(() => {
+    if (!shareTarget) return
+    let alive = true
+    void Promise.all([
+      listMaPeers().catch(() => [] as MaPeer[]),
+      listProjects().catch(() => [] as Project[]),
+    ]).then(([peers, projects]) => {
+      if (!alive) return
+      setSharePeers(peers)
+      setShareProjects(projects)
+    })
+    return () => { alive = false }
+  }, [Boolean(shareTarget)])
+
+  const onDelete = async (it: MemoryItem) => {
+    const ok = await confirm({
+      title: '删除这条记忆？',
+      description: it.body.slice(0, 120),
+      confirmLabel: '删除',
+      danger: true,
+    })
+    if (!ok) return
     void run(() => deleteMemoryItem(it.id), '已删除')
   }
 
   const onPin = (it: MemoryItem) =>
     void run(() => pinMemoryItem(it.id, !it.pinned), it.pinned ? '已取消固定' : '已固定')
 
-  const onRevoke = (it: MemoryItem) => {
-    if (!window.confirm('撤销这条记忆？画像会写墓碑，同内容不再自动重建。')) return
+  const onRevoke = async (it: MemoryItem) => {
+    const ok = await confirm({
+      title: '撤销这条记忆？',
+      description: '撤销后画像会写入墓碑，相同内容不再自动重建。',
+      note: it.body.slice(0, 100),
+      confirmLabel: '撤销',
+      danger: true,
+    })
+    if (!ok) return
     void run(() => revokeMemoryItem(it.id), '已撤销')
   }
 
   const onShare = (it: MemoryItem) => {
-    const toKind = window.prompt('共享给谁？（user / project / agent / session）', 'user')
-    if (!toKind) return
-    if (!['user', 'project', 'agent', 'session'].includes(toKind)) return notify('error', '请选择有效的共享范围')
-    const toRef = toKind === 'user' ? null : window.prompt('接收方 id（projectId / agentId / sessionId）', '')?.trim()
-    if (toKind !== 'user' && !toRef) return
-    void run(() => shareMemoryItem(it.id, { toKind, toRef }), '已发布共享')
+    setShareTarget({ item: it, toKind: 'user', toRef: '' })
   }
 
-  const onClear = () => {
-    if (!window.confirm('清空全部记忆？此操作不可撤销。')) return
+  const submitShare = () => {
+    if (!shareTarget) return
+    const { item, toKind, toRef } = shareTarget
+    const trimmed = toRef.trim()
+    if (toKind !== 'user' && !trimmed) {
+      notify('error', '请填写接收方 ID')
+      return
+    }
+    setShareTarget(null)
+    void run(() => shareMemoryItem(item.id, { toKind, toRef: toKind === 'user' ? null : trimmed }), '已发布共享')
+  }
+
+  const onClear = async () => {
+    const ok = await confirm({
+      title: '清空全部记忆？',
+      description: '将删除所有已保存的记忆条目。此操作不可撤销。',
+      confirmLabel: '清空全部',
+      danger: true,
+    })
+    if (!ok) return
     void run(() => clearMemory(), '已清空')
   }
 
   const total = summary?.total ?? items.length
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="mem-workbench flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         {!embedded && <div className="min-w-0">
           <h2 className="ui-heading text-md">记忆</h2>
@@ -794,7 +859,16 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                   type="button"
                   className="ui-btn ui-btn--sm ui-btn--danger"
                   disabled={busy}
-                  onClick={() => void run(() => rejectCandidate(c.id), '已拒绝（写墓碑）')}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: '拒绝这条画像候选？',
+                      description: '拒绝后将写入墓碑记录，避免系统后续重复提炼相同候选。',
+                      note: c.body.slice(0, 100),
+                      confirmLabel: '确认拒绝',
+                      danger: true,
+                    })
+                    if (ok) void run(() => rejectCandidate(c.id), '已拒绝（写墓碑）')
+                  }}
                 >
                   拒绝
                 </button>
@@ -822,7 +896,15 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                 type="button"
                 className="ui-btn ui-btn--sm ui-btn--danger"
                 disabled={busy}
-                onClick={() => void run(() => revokeMemoryShare(s.id), '已撤销共享')}
+                onClick={async () => {
+                  const ok = await confirm({
+                    title: `撤销条目 #${s.itemId} 的共享？`,
+                    description: `目标 ${s.toKind}${s.toRef ? `：${s.toRef}` : ''} 将无法再读取此记忆条目。`,
+                    confirmLabel: '确认撤销',
+                    danger: true,
+                  })
+                  if (ok) void run(() => revokeMemoryShare(s.id), '已撤销共享')
+                }}
               >
                 撤销
               </button>
@@ -851,7 +933,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
             </button>
           </div>
           {items.length === 0 && <p className="text-xs text-muted">（暂无记忆）</p>}
-          <div className="flex gap-3 overflow-x-auto">
+          <div className="mem-swimlanes scrollbar-slim flex gap-3 overflow-x-auto pb-1">
             {swimlanes.map((lane) => (
               <div
                 key={lane.key}
@@ -897,7 +979,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                 
                 value={workSession}
                 placeholder="留空显示全部会话"
-                onChange={(e) => setWorkSession(e.target.value)}
+                onChange={(e) => { setWorkItems([]); setWorkSession(e.target.value) }}
               /></Control>
             </label>
             <label className="flex flex-col gap-1 text-xs text-muted">
@@ -936,7 +1018,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                   </button>
                 )}
               </div>
-              <pre className="max-h-[320px] overflow-auto border border-line p-2 text-xs whitespace-pre-wrap">
+              <pre className="scrollbar-slim max-h-[320px] overflow-auto border border-line p-2 text-xs whitespace-pre-wrap">
                 {checkpointText(checkpoint)}
               </pre>
             </div>
@@ -959,7 +1041,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                     {w.title && <div className="text-sm font-medium">{w.title}</div>}
                     <div className="text-sm">{w.body}</div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
-                      <span>{w.kind}</span>
+                      <span>{workKinds[w.kind] || w.kind} · {workState(w, workCheckedAt)}</span>
                       {w.taskId != null && <span>· 任务 #{w.taskId}</span>}
                       <span>· 到期 {fmtTs(w.expiresAt)}</span>
                     </div>
@@ -967,7 +1049,7 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                   <button
                     type="button"
                     className="ui-btn ui-btn--sm ui-btn--quiet shrink-0"
-                    disabled={busy}
+                    disabled={busy || w.status !== 'open'}
                     onClick={() => void onCloseWork(w.id)}
                   >
                     关闭
@@ -1083,12 +1165,13 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
           <div className="flex flex-wrap items-end gap-2 border border-line-strong p-3">
             <label className="flex flex-col gap-1 text-xs text-muted">
               时间点
-              <Control><input
-                type="datetime-local"
-                
+              <DateTimePicker
+                size="sm"
+                className="min-w-[196px]"
                 value={asOfInput}
-                onChange={(e) => setAsOfInput(e.target.value)}
-              /></Control>
+                disabled={busy}
+                onChange={setAsOfInput}
+              />
             </label>
             <button
               type="button"
@@ -1252,7 +1335,15 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                     type="button"
                     className="ui-btn ui-btn--sm ui-btn--danger"
                     disabled={busy}
-                    onClick={() => void onHandoff(e.handoffId, 'reject', '已拒绝交接')}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: '拒绝这条交接？',
+                        description: '拒绝后该交接任务将被标记为拒绝状态。',
+                        confirmLabel: '确认拒绝',
+                        danger: true,
+                      })
+                      if (ok) void onHandoff(e.handoffId, 'reject', '已拒绝交接')
+                    }}
                   >
                     拒绝
                   </button>
@@ -1294,7 +1385,15 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
                   type="button"
                   className="ui-btn ui-btn--sm ui-btn--danger shrink-0"
                   disabled={busy}
-                  onClick={() => void run(() => revokeMemoryShare(s.id), '已撤销共享')}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: `撤销条目 #${s.itemId} 的共享？`,
+                      description: `目标 ${s.toKind}${s.toRef ? `：${s.toRef}` : ''} 将无法再读取此记忆条目。`,
+                      confirmLabel: '确认撤销',
+                      danger: true,
+                    })
+                    if (ok) void run(() => revokeMemoryShare(s.id), '已撤销共享')
+                  }}
                 >
                   撤销
                 </button>
@@ -1335,6 +1434,76 @@ export default function MemoryWorkbench({ initialTab = 'items', onChanged, embed
         </div>
       )}
 
+      {confirmDialog}
+      {shareTarget && (
+        <ConfirmDialog
+          title="发布共享记忆"
+          description="选择接收范围后，其他上下文即可在对应范围内读取这条记忆。"
+          note={shareTarget.item.title || shareTarget.item.body.slice(0, 100)}
+          confirmLabel="发布共享"
+          danger={false}
+          busy={busy}
+          confirmDisabled={shareTarget.toKind !== 'user' && !shareTarget.toRef.trim()}
+          onCancel={() => setShareTarget(null)}
+          onConfirm={submitShare}
+        >
+          <div className="flex flex-col gap-2.5 pt-1">
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+              共享范围
+              <Select
+                label="共享范围"
+                size="sm"
+                value={shareTarget.toKind}
+                onChange={toKind => setShareTarget(cur => (cur ? { ...cur, toKind, toRef: '' } : null))}
+                options={[
+                  { value: 'user', label: '用户全局 (user)', description: '对所有会话与智能体可见' },
+                  { value: 'project', label: '指定项目 (project)', description: '仅共享给特定项目' },
+                  { value: 'agent', label: '指定智能体 (agent)', description: '仅共享给特定智能体' },
+                  { value: 'session', label: '指定会话 (session)', description: '仅共享给特定会话 ID' },
+                ]}
+              />
+            </label>
+            {shareTarget.toKind === 'project' && shareProjects.length > 0 ? (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+                目标项目
+                <Select
+                  label="目标项目"
+                  size="sm"
+                  searchable
+                  placeholder="选择项目…"
+                  value={shareTarget.toRef}
+                  onChange={toRef => setShareTarget(cur => (cur ? { ...cur, toRef } : null))}
+                  options={shareProjects.map(p => ({ value: p.id, label: p.name, description: p.id }))}
+                />
+              </label>
+            ) : shareTarget.toKind === 'agent' && sharePeers.length > 0 ? (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+                目标智能体
+                <Select
+                  label="目标智能体"
+                  size="sm"
+                  searchable
+                  placeholder="选择智能体…"
+                  value={shareTarget.toRef}
+                  onChange={toRef => setShareTarget(cur => (cur ? { ...cur, toRef } : null))}
+                  options={sharePeers.map(p => ({ value: p.id, label: p.name, description: p.role || p.id }))}
+                />
+              </label>
+            ) : shareTarget.toKind !== 'user' && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+                接收方 ID
+                <input
+                  type="text"
+                  value={shareTarget.toRef}
+                  onChange={e => setShareTarget(cur => (cur ? { ...cur, toRef: e.target.value } : null))}
+                  placeholder={shareTarget.toKind === 'project' ? '输入 projectId…' : shareTarget.toKind === 'agent' ? '输入 agentId…' : '输入 sessionId…'}
+                  className="ui-input w-full rounded-md border border-line bg-bg px-3 py-2 text-sm text-fg placeholder:text-hint"
+                />
+              </label>
+            )}
+          </div>
+        </ConfirmDialog>
+      )}
       <Toast message={toast?.msg ?? null} kind={toast?.kind} onClose={() => setToast(null)} />
     </div>
   )

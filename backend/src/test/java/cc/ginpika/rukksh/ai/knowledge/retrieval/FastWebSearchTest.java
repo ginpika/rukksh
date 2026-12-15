@@ -12,6 +12,26 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class FastWebSearchTest {
+    @Test void sidebarScopesDoNotQueryTheOtherSource() {
+        var chunks = mock(ChunkStore.class);
+        var graph = mock(GraphStore.class);
+        var docs = mock(DocumentStore.class);
+        var web = mock(WebRetrievalService.class);
+        var embedding = mock(EmbeddingClient.class);
+        var fast = new FastSearchService(chunks, docs, graph, embedding, mock(RerankClient.class), new FastProps(), web);
+        var remote = new Web(true, List.of());
+        when(web.search("public", false)).thenReturn(remote);
+        var online = fast.search("public", false, Scope.WEB);
+        assertSame(remote, online.web());
+        assertTrue(online.hits().isEmpty());
+        verifyNoInteractions(chunks, docs, graph, embedding);
+        verify(web).search("public", false);
+        var internal = fast.search("private", false, Scope.RAG);
+        verify(embedding).model();
+        assertFalse(internal.web().enabled());
+        verifyNoMoreInteractions(web);
+    }
+
     @Test void remoteFailureDoesNotEraseLocalDocumentAndDiagnosticUsesRagSwitch() {
         var chunks = mock(ChunkStore.class); var docs = mock(DocumentStore.class);
         var graph = mock(GraphStore.class); var web = mock(WebRetrievalService.class);

@@ -41,3 +41,47 @@ test('提升候选仅接受有效私有条目或有非推断证据的项目发�
     assert.equal(promotionTarget(item({ ...project, ...change })), null)
   }
 })
+
+const { buildGalaxy, filterGalaxy, noFilters, workState } = require(require('node:path').join(process.env.MEMORY_BUILD_ROOT, 'pages/memory/galaxyModel.js'))
+const sample = () => ({
+  now: 100, peers: [{ id: 'a', name: '研究员' }],
+  items: [item({ id: 1, agentId: 'a', title: '方案', sessionId: 's', sourceRefs: '[{"ref":"memory_work:1"}]', validUntil: 1000 }),
+    item({ id: 2, status: 'revoked' }), item({ id: 3, active: false }), item({ id: 4, agentId: null, title: '用户偏好' })],
+  work: [{ id: 1, agentId: 'a', title: '提炼前的结论', sessionId: 's', kind: 'temp_conclusion', status: 'distilled', expiresAt: 1 },
+    { id: 2, agentId: 'b', title: '进度', sessionId: 's2', kind: 'progress', status: 'open', expiresAt: 3 }],
+  topology: {
+    nodes: [{ id: '1', name: '同名实体' }, { id: 'other', name: '同名实体' }, { id: 'isolated', name: '孤立实体' }],
+    edges: [{ from: '1', predicate: '引用', to: 'other', claimId: 1, sourceClaim: 4 }],
+  },
+})
+test('星云按存储类型及 ID 区分条目，保留孤立实体及同名不同实体，连通三元组和提炼来源', () => {
+  const { graph, counts } = filterGalaxy(buildGalaxy(sample()), noFilters)
+  assert.deepEqual(counts, { long: 2, short: 2, entity: 3 })
+  const ids = new Set(graph.nodes.map(n => n.id))
+  for (const id of ['m:1', 'w:1', 'e:1', 'e:other', 'e:isolated', 'session:s']) assert.ok(ids.has(id))
+  for (const id of ['m:2', 'm:3', 'session:s2']) assert.ok(!ids.has(id))
+  const paths = graph.links.map(l => [l.from, l.label, l.to].join(' '))
+  for (const path of ['e:1 引用 e:other', 'm:1 主语 e:1', 'm:1 宾语 e:other', 'w:1 提炼来源 m:1', 'm:4 来源条目 m:1']) assert.ok(paths.includes(path))
+})
+test('智能体筛选只保留归属条目和直接相关实体，搜索与到期状态不留下悬空边', () => {
+  const model = buildGalaxy(sample())
+  const filter = opts => filterGalaxy(model, { ...noFilters, ...opts })
+  assert.deepEqual(filter({ agent: 'a' }).counts, { long: 1, short: 1, entity: 2 })
+  assert.equal(filter({ agent: 'shared' }).visible[0].title, '用户偏好')
+  assert.deepEqual(filter({ due: true }).visible.map(n => n.id), ['m:1'])
+  assert.deepEqual(filter({ state: '已过期' }).visible.map(n => n.id), ['w:2'])
+  assert.equal(filter({ query: '研究员' }).visible.length, 2)
+  assert.equal(filter({ query: '孤立' }).graph.links.length, 0)
+  assert.deepEqual(filter({ query: '无匹配' }).graph, { nodes: [], links: [] })
+})
+test('工作项保留已落库的终态，只有仍开放的工作项按到期时间推断过期', () => {
+  const states = ['open','distilling','distilled','closed','archived','other']
+  assert.deepEqual(states.map(status => workState({ status, expiresAt: 12 }, 12)), ['已过期','蒸馏中','已蒸馏','已关闭','已归档','other'])
+  assert.equal(workState({ status: 'open', expiresAt: 13 }, 12), '进行中')
+})
+test('星云绘制所有有效条目，搜索可以找到同一智能体第 40 条以前的记录', () => {
+  const items = Array.from({ length: 250 }, (_, i) => item({ id: i, agentId: 'a', title: '记忆 ' + i, createdAt: i }))
+  const model = buildGalaxy({ ...sample(), items })
+  assert.equal(filterGalaxy(model, noFilters).graph.nodes.filter(n => n.kind === 'long').length, 250)
+  assert.equal(filterGalaxy(model, { ...noFilters, query: '记忆 0' }).visible[0].id, 'm:0')
+})

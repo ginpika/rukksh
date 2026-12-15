@@ -1,5 +1,7 @@
+import ProjectWork from './todo/ProjectWork'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { listProjects, createProject, updateProject, type Project } from '../api/client'
+import { createPortal } from 'react-dom'
+import { listProjects, createProject, updateProject, deleteProject, type Project } from '../api/client'
 import {
   bindProjectWorkspace,
   listProjectWorkspaceBindings,
@@ -8,13 +10,17 @@ import {
 } from '../api/groups'
 import { getTodoProjects, type TodoProjectSummary } from '../api/todo'
 import { AppIcon, type AppIconName } from '../components/AppIcon'
+import ConfirmDialog from '../components/ConfirmDialog'
+import Toast from '../components/Toast'
 import { PortalAppearanceContext } from '../components/portalAppearance'
+import { Select } from '../components/Select'
 import { codingHref, codingPickerHref } from './coding/navigation'
 import ProjectEditor from './todo/ProjectEditor'
-import { duration } from './todo/format'
+import { duration, todoError } from './todo/format'
 import { PROJECT_STATUSES, projectKind, projectStatus, type PersonalProjectInput } from './todo/projectModel'
 import { useTodoResource } from './todo/useTodoResource'
-import { useWorkSearchParams, workProjectsHref, workTasksHref } from './todo/workRoutes'
+import { useDashboardRoute } from './dashboard/dashboardContext'
+import { workProjectsHref, workTasksHref } from './todo/workRoutes'
 import './todo/todo.css'
 import './todo/projects.css'
 
@@ -45,7 +51,8 @@ function ProjectProblem({ label, error, retry }: { label: string; error: string;
 }
 
 export default function Projects() {
-  const projectId = useWorkSearchParams().get('project') || ''
+  const { params, navigate, isCurrent } = useDashboardRoute()
+  const projectId = params.get('project') || ''
   const [catalogRevision, setCatalogRevision] = useState(0)
   const [summaryRevision, setSummaryRevision] = useState(0)
   const [workspaceRevision, setWorkspaceRevision] = useState(0)
@@ -56,15 +63,21 @@ export default function Projects() {
   const [kind, setKind] = useState('')
   const [editor, setEditor] = useState<{ project?: Project } | null>(null)
   const [workspaceEditor, setWorkspaceEditor] = useState<Project | null>(null)
+  const [deleting, setDeleting] = useState<Project | null>(null)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleted, setDeleted] = useState<Set<string>>(() => new Set())
+  const [notice, setNotice] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
-  const projectEntries: ProjectEntry[] = (catalog.data ?? []).map(info => ({ id: info.id, name: info.name, status: info.status, info }))
+  const current = (catalog.data ?? []).filter(project => !deleted.has(project.id))
+  const projectEntries: ProjectEntry[] = current.map(info => ({ id: info.id, name: info.name, status: info.status, info }))
   const ids = new Set(projectEntries.map(project => project.id))
   const historical = (summaries.data ?? []).filter(project => project.status === 'deleted' && !ids.has(project.id))
-  const projects = [...projectEntries, ...historical.map(project => ({ ...project, info: null }))]
-  const selected = projects.find(project => project.id === projectId)
+  const history = historical.map(project => ({ ...project, info: null }))
+  const projects = status === 'deleted' ? history : projectEntries
+  const selected = projectEntries.find(project => project.id === projectId) ?? history.find(project => project.id === projectId)
   const summary = summaries.data?.find(project => project.id === projectId)
   const workspaces = useTodoResource(selected?.info ? 'project-workspaces' : null, workspaceRevision, listProjectWorkspaceBindings)
   const workspace = workspaces.data?.find(binding => binding.projectId === projectId)
@@ -87,18 +100,17 @@ export default function Projects() {
     if (savingRef.current) return
     savingRef.current = true
     setSaving(true)
-    const locationAtSave = window.location.hash
     try {
       const editing = editor?.project
       const saved = editing ? await updateProject(editing.id, input) : await createProject(input)
       setEditor(null)
       retryCatalog()
       retrySummaries()
-      if (!editing && rootRef.current && window.location.hash === locationAtSave) {
+      if (!editing && isCurrent()) {
         setSearch('')
         setStatus('')
         setKind('')
-        window.location.hash = workProjectsHref(saved.id)
+        navigate(workProjectsHref(saved.id))
       }
     } finally {
       savingRef.current = false
@@ -106,7 +118,30 @@ export default function Projects() {
     }
   }
 
-  const kinds = [...new Set((catalog.data ?? []).map(project => project.kind))]
+  async function removeProject(project: Project) {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setDeleteError('')
+    try {
+      const { changed } = await deleteProject(project.id)
+      // Keep a successful removal visible even if the subsequent catalog refresh fails.
+      setDeleted(previous => new Set(previous).add(project.id))
+      setDeleting(null)
+      retryCatalog()
+      retrySummaries()
+      retryWorkspaces()
+      setNotice(changed ? `已删除项目「${project.name}」` : '项目已不存在，已刷新列表。')
+      navigate(workProjectsHref())
+    } catch (error) {
+      setDeleteError(todoError(error))
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
+  const kinds = [...new Set(current.map(project => project.kind))]
   const statuses = [...new Set([...PROJECT_STATUSES.map(option => option.value), ...projects.map(project => project.status)])]
   const query = search.trim().toLocaleLowerCase()
   const filtered = projects.filter(project =>
@@ -134,6 +169,7 @@ export default function Projects() {
               retryWorkspaces={retryWorkspaces}
               saving={saving}
               onEdit={project => setEditor({ project })}
+              onDelete={project => { setDeleteError(''); setDeleting(project) }}
               onBindWorkspace={project => setWorkspaceEditor(project)}
             />
           ) : catalog.loading || summaries.loading ? (
@@ -159,23 +195,43 @@ export default function Projects() {
                   <AppIcon name="search" />
                   <span className="sr-only">搜索项目</span>
                   <input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索项目名称或说明" />
+                  {search && (
+                    <button
+                      type="button"
+                      className="work-projects__search-clear"
+                      aria-label="清空搜索"
+                      onClick={() => setSearch('')}
+                    >
+                      <AppIcon name="close" size={13} />
+                    </button>
+                  )}
                 </label>
-                <label className="work-projects__select">
-                  <span className="sr-only">项目状态</span>
-                  <select value={status} onChange={event => setStatus(event.target.value)}>
-                    <option value="">全部状态</option>
-                    {statuses.map(value => <option key={value} value={value}>{projectStatus(value)}</option>)}
-                  </select>
-                  <AppIcon name="chevron-down" size={14} />
-                </label>
-                <label className="work-projects__select">
-                  <span className="sr-only">项目分类</span>
-                  <select value={kind} onChange={event => setKind(event.target.value)}>
-                    <option value="">全部分类</option>
-                    {kinds.map(value => <option key={value} value={value}>{projectKind(value)}</option>)}
-                  </select>
-                  <AppIcon name="chevron-down" size={14} />
-                </label>
+                <Select
+                  label="项目状态"
+                  size="sm"
+                  className="work-projects__select-wrap"
+                  value={status}
+                  onChange={value => {
+                    setStatus(value)
+                    if (value === 'deleted') setKind('')
+                  }}
+                  options={[
+                    { value: '', label: '现有项目' },
+                    ...statuses.map(value => ({ value, label: projectStatus(value) })),
+                  ]}
+                />
+                <Select
+                  label="项目分类"
+                  size="sm"
+                  className="work-projects__select-wrap"
+                  value={kind}
+                  disabled={status === 'deleted'}
+                  onChange={setKind}
+                  options={[
+                    { value: '', label: '全部分类' },
+                    ...kinds.map(value => ({ value, label: projectKind(value) })),
+                  ]}
+                />
               </div>
               <h3 id="work-projects-directory-title">
                 {catalog.data ? `${hasFilters ? `显示 ${filtered.length} / ` : ''}${projects.length} 个项目` : '项目列表'}
@@ -214,6 +270,21 @@ export default function Projects() {
         </>
       )}
       <PortalAppearanceContext.Provider value="rukksh-surface work-surface todo-portal">
+        <Toast message={notice} onClose={() => setNotice(null)} />
+        {deleting && deleting.id === projectId && (
+          <ConfirmDialog
+            title="删除项目？"
+            description={`将永久删除「${deleting.name}」及其项目知识文档和全部版本，同时结束自主推进。此操作无法撤销。`}
+            note={<>关联会话和工作目录将解绑。聊天记录、个人待办、投入记录和目录中的文件都会保留。
+              {deleteError && <span className="work-projects__delete-error" role="alert">{deleteError}</span>}
+            </>}
+            confirmLabel={deleteError ? '重试删除' : '确认删除'}
+            busyLabel="正在删除…"
+            busy={saving}
+            onCancel={() => setDeleting(null)}
+            onConfirm={() => void removeProject(deleting)}
+          />
+        )}
         {editor && <ProjectEditor key={editor.project?.id ?? 'new'} project={editor.project} busy={saving} onClose={() => setEditor(null)} onSave={saveProject} />}
         {workspaceEditor && (
           <WorkspaceBindDialog
@@ -233,7 +304,7 @@ export default function Projects() {
 
 type ResourceState = { loading: boolean; error: string | null }
 
-function ProjectDetail({ project, summary, summaryState, workspace, workspaceState, headingRef, retrySummaries, retryWorkspaces, saving, onEdit, onBindWorkspace }: {
+function ProjectDetail({ project, summary, summaryState, workspace, workspaceState, headingRef, retrySummaries, retryWorkspaces, saving, onEdit, onDelete, onBindWorkspace }: {
   project: ProjectEntry
   summary?: TodoProjectSummary
   summaryState: ResourceState
@@ -244,6 +315,7 @@ function ProjectDetail({ project, summary, summaryState, workspace, workspaceSta
   retryWorkspaces: () => void
   saving: boolean
   onEdit: (project: Project) => void
+  onDelete: (project: Project) => void
   onBindWorkspace: (project: Project) => void
 }) {
   const { id, info } = project
@@ -251,9 +323,9 @@ function ProjectDetail({ project, summary, summaryState, workspace, workspaceSta
   const coding = workspace?.enabled
     ? codingHref({ projectId: workspace.repositoryId, globalProjectId: id })
     : codingPickerHref
-  const codingLabel = workspace?.enabled ? 'AI IDE' : workspace ? '调整工作目录' : '绑定工作目录'
+  const codingLabel = workspace?.enabled ? 'IDE' : workspace ? '调整工作目录' : '绑定工作目录'
   const directory = workspace?.enabled ? `${workspace.workspaceName} / ${workspace.directory ?? '.'}`
-    : workspace ? '当前目录不可用，点击重新核对工作空间绑定' : '尚未绑定工作空间，点击为 AI IDE 与群聊绑定目录'
+    : workspace ? '当前目录不可用，点击重新核对工作空间绑定' : '尚未绑定工作空间，点击为 IDE 与群聊绑定目录'
   const date = (value: number) => new Date(value).toLocaleDateString('zh-CN')
 
   return (
@@ -267,27 +339,31 @@ function ProjectDetail({ project, summary, summaryState, workspace, workspaceSta
           </div>
         </div>
         {info && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="work-projects__button" disabled={saving} onClick={() => onBindWorkspace(info)}>
               <AppIcon name="workspace" />{workspace?.enabled ? '更换目录' : '绑定工作目录'}
             </button>
             <button type="button" className="work-projects__button" disabled={saving} onClick={() => onEdit(info)}>
               <AppIcon name="edit" />编辑项目
             </button>
+            <button type="button" className="work-projects__button work-projects__button--danger" disabled={saving} onClick={() => onDelete(info)}>
+              <AppIcon name="trash" />删除项目
+            </button>
           </div>
         )}
       </header>
       {info?.note && <p className="work-projects__description">{info.note}</p>}
       {!info && <p className="work-projects__description">项目已删除，仍可查看关联的待办和投入记录。</p>}
+      {info && <ProjectWork key={id} projectId={id} workspace={workspace} enabled={info.status === "active"} />}
       <div className="work-projects__detail-grid">
         <section className="work-projects__panel" aria-labelledby="work-projects-links-title">
           <h3 id="work-projects-links-title">工作入口</h3>
           <div className="work-projects__links">
             {info && <ProjectLink href={groupChat} icon="table" label="群聊" detail="多智能体共享该项目记忆协同讨论" />}
             {info && (workspaceState.error ? (
-              <ProjectProblem label="无法读取 AI IDE 工作目录" error={workspaceState.error} retry={retryWorkspaces} />
+              <ProjectProblem label="无法读取 IDE 工作目录" error={workspaceState.error} retry={retryWorkspaces} />
             ) : workspaceState.loading && !workspace ? (
-              <p className="work-projects__loading" role="status">正在读取 AI IDE 工作目录…</p>
+              <p className="work-projects__loading" role="status">正在读取 IDE 工作目录…</p>
             ) : workspace?.enabled ? (
               <ProjectLink href={coding} icon="code" label={codingLabel} detail={directory} />
             ) : (
@@ -296,7 +372,7 @@ function ProjectDetail({ project, summary, summaryState, workspace, workspaceSta
                 className="work-projects__link w-full cursor-pointer text-left"
                 onClick={() => onBindWorkspace(info)}
               >
-                <span className="work-projects__link-icon"><AppIcon name="code" size={18} /></span>
+                <span className="work-projects__glyph"><AppIcon name="code" size={18} /></span>
                 <span><strong>{codingLabel}</strong><small>{directory}</small></span>
                 <AppIcon name="chevron-right" />
               </button>
@@ -344,10 +420,8 @@ function WorkspaceBindDialog({ project, current, onClose, onBound }: {
       .then(items => {
         if (!alive) return
         setList(items)
-        if (!workspaceId) {
-          const first = items.find(w => w.enabled) ?? items[0]
-          if (first) setWorkspaceId(first.id)
-        }
+        const first = items.find(w => w.enabled) ?? items[0]
+        if (first) setWorkspaceId(previous => previous || first.id)
       })
       .catch(e => {
         if (alive) setError(e instanceof Error ? e.message : String(e))
@@ -380,21 +454,43 @@ function WorkspaceBindDialog({ project, current, onClose, onBound }: {
     }
   }
 
-  return (
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (!saving) onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [onClose, saving])
+
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label="绑定项目工作目录"
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      onClick={() => { if (!saving) onClose() }}
+      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[4px]"
     >
       <div
         onClick={e => e.stopPropagation()}
-        className="w-full max-w-md space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-xl"
+        className="rukksh-surface w-full max-w-md space-y-4 rounded-2xl border border-line !bg-[var(--sl-panel)] p-5 text-fg shadow-[var(--sl-shadow-modal)]"
       >
-        <div>
-          <h3 className="text-base font-semibold text-fg">绑定工作目录 · {project.name}</h3>
-          <p className="mt-1 text-xs text-muted">绑定后，AI IDE 与绑定该项目的群聊都将共用此工作目录。</p>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-fg">绑定工作目录 · {project.name}</h3>
+            <p className="mt-1 text-xs text-muted">绑定后，IDE 与绑定该项目的群聊都将共用此工作目录。</p>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭弹窗"
+            disabled={saving}
+            onClick={onClose}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-fg/[0.06] hover:text-fg disabled:opacity-40"
+          >
+            <AppIcon name="close" size={15} />
+          </button>
         </div>
 
         {loading ? (
@@ -405,43 +501,46 @@ function WorkspaceBindDialog({ project, current, onClose, onBound }: {
           </p>
         ) : (
           <div className="space-y-3">
-            <div className="space-y-1">
-              <label className="text-xs text-muted">选择工作空间</label>
-              <select
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-muted">选择工作空间</label>
+              <Select
+                label="选择工作空间"
+                size="sm"
+                searchable={list.length > 6}
+                searchPlaceholder="搜索工作空间…"
                 value={workspaceId}
-                onChange={e => setWorkspaceId(e.target.value)}
-                className="w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm text-fg"
-              >
-                {list.map(w => (
-                  <option key={w.id} value={w.id} disabled={!w.enabled}>
-                    {w.name}（{w.kind}{w.enabled ? '' : ' · 已停用'}）
-                  </option>
-                ))}
-              </select>
+                onChange={setWorkspaceId}
+                options={list.map(w => ({
+                  value: w.id,
+                  label: `${w.name}（${w.kind}${w.enabled ? '' : ' · 已停用'}）`,
+                  disabled: !w.enabled,
+                }))}
+              />
             </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted">相对目录路径（工作空间根目录填 .）</label>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-muted">相对目录路径（工作空间根目录填 .）</label>
               <input
                 value={directory}
                 onChange={e => setDirectory(e.target.value)}
                 placeholder="例如：. 或 apps/my-project"
-                className="w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm text-fg"
+                className="ui-input w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm text-fg placeholder:text-hint"
               />
             </div>
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted">
-              <input type="checkbox" checked={create} onChange={e => setCreate(e.target.checked)} />
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-fg-2">
+              <input type="checkbox" className="h-4 w-4 rounded accent-accent" checked={create} onChange={e => setCreate(e.target.checked)} />
               <span>如果该子目录尚不存在，自动创建</span>
             </label>
           </div>
         )}
 
-        {error && <p className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500">{error}</p>}
+        {error && <p role="alert" className="rounded-lg border border-danger/35 bg-danger-soft px-3 py-2 text-xs text-danger">{error}</p>}
 
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
-            className="cursor-pointer rounded-xl border border-line px-4 py-2 text-xs text-muted hover:text-fg"
+            className="work-projects__button"
           >
             取消
           </button>
@@ -449,12 +548,13 @@ function WorkspaceBindDialog({ project, current, onClose, onBound }: {
             type="button"
             disabled={saving || loading || list.length === 0 || !workspaceId}
             onClick={() => void submit()}
-            className="cursor-pointer rounded-xl bg-accent px-4 py-2 text-xs font-medium text-accent-fg disabled:opacity-40"
+            className="work-projects__button work-projects__button--primary"
           >
             {saving ? '绑定中…' : '确认绑定'}
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

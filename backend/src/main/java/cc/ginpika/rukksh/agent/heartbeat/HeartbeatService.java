@@ -17,6 +17,9 @@ import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.core.MemoryScopeCtx;
 import cc.ginpika.rukksh.ai.core.MemorySurface;
 import cc.ginpika.rukksh.agent.runtime.TaskStore;
+import cc.ginpika.rukksh.agent.work.WorkCoordinator;
+import cc.ginpika.rukksh.agent.work.WorkService;
+import cc.ginpika.rukksh.shared.error.DomainException;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
@@ -130,6 +133,9 @@ public class HeartbeatService implements HeartbeatToolPort {
 
     /** 正在跑拍的 Agent：同一时刻每个 Agent 至多一拍，避免自动与手动叠加 */
     private final Set<String> inflight = ConcurrentHashMap.newKeySet();
+    @org.springframework.beans.factory.annotation.Autowired
+    private WorkCoordinator work;
+    private final Set<String> lastWasProject = ConcurrentHashMap.newKeySet();
 
     /** 正在运行的心跳/职责底层 HTTP 取消句柄（停机时统一取消） */
     private final Set<cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl> activeControls = ConcurrentHashMap.newKeySet();
@@ -187,6 +193,14 @@ public class HeartbeatService implements HeartbeatToolPort {
     /** 一次扫描：逐个「开着心跳」的 Agent 判到点，到点且有名册活就派一拍 */
     private void scan() {
         try {
+            if (work!=null) {
+                work.flushNotices();
+                for (var pending:work.continuations()) {
+                    if (inflight.contains(pending.agent())) continue;
+                    try { startWork(pending.agent(),pending.target(),false); }
+                    catch (DomainException changed) { log.debug("会话答复等待续推 {}",pending.agent()); }
+                }
+            }
             long now = System.currentTimeMillis();
             for (PlanStore.HeartbeatRow hb : plans.enabledHeartbeats()) {
                 if (inflight.contains(hb.agentId())) {
@@ -197,10 +211,23 @@ public class HeartbeatService implements HeartbeatToolPort {
                     continue;
                 }
                 /* 预筛：没活就别叫模型（判定只看库里的便宜数据，见 hasDueDuty） */
-                if (!hasDueDuty(hb.agentId())) {
+                boolean regular = hasDueDuty(hb.agentId());
+                var target = work == null || (regular && lastWasProject.contains(hb.agentId()))
+                        ? null : work.due(hb.agentId());
+                if (target != null && evolution != null && evolution.withinBudget(hb.agentId())) {
+                    try {
+                        startWork(hb.agentId(), target, true);
+                        lastWasProject.add(hb.agentId());
+                    } catch (DomainException changed) {
+                        log.debug("项目已变化，跳过本轮 {}", hb.agentId());
+                    }
+                    continue;
+                }
+                if (!regular) {
                     idleSkips.incrementAndGet();
                     continue;
                 }
+                lastWasProject.remove(hb.agentId());
                 beats.execute(() -> {
                     try {
                         beat(hb.agentId(), "beat");
@@ -211,6 +238,29 @@ public class HeartbeatService implements HeartbeatToolPort {
             }
         } catch (RuntimeException e) {
             log.warn("心跳扫描异常：{}", e.getMessage());
+        }
+    }
+
+    public void startWork(String agent, WorkService.Target target, boolean automatic) {
+        if (!inflight.add(agent)) throw DomainException.conflict("负责人正在工作，请稍后重试");
+        var control = new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.CallControl();
+        activeControls.add(control);
+        running.incrementAndGet();
+        Runnable release = () -> {
+            running.decrementAndGet();
+            activeControls.remove(control);
+            inflight.remove(agent);
+        };
+        try {
+            Runnable execute = work.prepare(target, automatic, control);
+            if (automatic) plans.markHeartbeatBeat(agent, System.currentTimeMillis());
+            beats.execute(() -> {
+                try { execute.run(); }
+                finally { release.run(); }
+            });
+        } catch (RuntimeException failure) {
+            release.run();
+            throw failure;
         }
     }
 

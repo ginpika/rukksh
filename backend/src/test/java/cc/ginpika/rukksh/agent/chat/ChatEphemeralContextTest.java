@@ -17,6 +17,7 @@ import cc.ginpika.rukksh.agent.runtime.ToolExecutionRecorder;
 import cc.ginpika.rukksh.agent.runtime.ToolExecutionStore;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventBus;
 import cc.ginpika.rukksh.ai.computer.terminal.TerminalService;
+import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.ai.core.tool.ToolValidator;
@@ -78,7 +79,7 @@ class ChatEphemeralContextTest {
         var prompts = mock(AgentPromptService.class);
         when(prompts.builtinSystem(null)).thenReturn("保留对话已确认的约定。");
         var projects = mock(ProjectStore.class);
-        var tools = new ToolRegistry(List.of(new RunCommandTool()), om);
+        var tools = new ToolRegistry(List.of(new RunCommandTool(), new ClientEnvironmentTool()), om);
         props.setReserveOutputTokens(512);
         props.setCompressHistory(false);
         var history = new ChatHistoryProvider(messages, turns, new ChatLiveStore(), om, props);
@@ -293,6 +294,34 @@ class ChatEphemeralContextTest {
 
     private long append(String role, String text) {
         return messages.insert(SESSION, role, text, null, null, null, null, null);
+    }
+
+    @Test
+    void clientDetailsReachOnlyTheRequestedTurnAndStayOutOfReplayAndToolAudit() {
+        String ip = "203.0.113.77";
+        var snapshot = new ClientEnvironmentTool.Snapshot(om.createObjectNode().put("ip", ip).toString());
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        when(client.chatRaw(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            ObjectNode body = inv.getArgument(1);
+            recordOutbound(body, inv.getArgument(5));
+            int n = calls.getAndIncrement();
+            assertEquals(n == 1, body.toString().contains(ip));
+            if (n == 0 || n == 2) {
+                assertTrue(body.path("tools").toString().contains(ClientEnvironmentTool.NAME));
+                return toolCall("env" + n, ClientEnvironmentTool.NAME, om.createObjectNode().put("userId", "other"));
+            }
+            assertEquals(n == 1 ? snapshot.json() : ClientEnvironmentTool.Snapshot.EMPTY.json(),
+                    toolResult(body, "env" + (n - 1)));
+            return answer("已读取");
+        });
+        var request = new cc.ginpika.rukksh.agent.chat.dto.ChatDtos.ChatRequest(SESSION, "设备", null, null);
+        assertEquals("已读取", runner.chatFromClient(request, request.input(), ACTOR, null, List.of(), snapshot).message());
+        assertEquals("已读取", chat("另一次访问"));
+        assertEquals(4, calls.get());
+        assertFalse(jdbc.queryForList("select tool_rounds, trace, context from chat_message").toString().contains(ip));
+        assertEquals(2, jdbc.queryForObject("select count(*) from tool_execution where result = ?", Integer.class,
+                ClientEnvironmentTool.REDACTED));
+        assertFalse(ChatContextSources.preservesToolResult(ClientEnvironmentTool.NAME));
     }
 
     private String chat(String input) {

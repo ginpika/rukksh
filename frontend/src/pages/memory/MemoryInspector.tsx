@@ -1,5 +1,6 @@
 import { usePageKit } from '../../kit'
 import { useEffect, useRef, useState } from 'react'
+import { AppIcon } from '../../components/AppIcon'
 import { memoryPromotions, promoteMemoryItem, previewPurge, type PurgePreview, memoryRevisions, pinMemoryItem, purgeMemory, revokeMemoryShare, shareMemoryItem, updateMemoryItem, type MemoryItem, type MemoryRevision, type MemoryShare } from '../../api/client'
 import { MemoryButton, MemoryField, MemorySelect } from './MemoryControls'
 import type { MemoryAccess } from '../../api/memoryObservation'
@@ -46,7 +47,13 @@ export default function MemoryInspector({ item, shares, sharesAvailable, access,
     document.body.style.overflow = 'hidden'
     panel.current?.focus()
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeRef.current()
+      if (event.key === 'Escape') {
+        if (event.defaultPrevented || event.isComposing || document.querySelector('[role="listbox"]')) return
+        event.preventDefault()
+        event.stopPropagation()
+        closeRef.current()
+        return
+      }
       if (event.key !== 'Tab') return
       const controls = [...panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, select, textarea, summary, [tabindex="0"]') ?? []].filter(e => e.getClientRects().length)
       const first = controls[0], last = controls[controls.length - 1]
@@ -129,9 +136,9 @@ export default function MemoryInspector({ item, shares, sharesAvailable, access,
       void run(() => purgeMemory({ itemIds: [item.id], reason: note || '用户从记忆详情遗忘' }), '已遗忘并撤回该条目的共享授权。')
     }
   }
-  return <aside ref={panel} tabIndex={-1} role="dialog" aria-modal="true" className="mem-inspector" aria-label="记忆详情">
+  return <aside ref={panel} tabIndex={-1} role="dialog" aria-modal="true" className="mem-inspector scrollbar-slim" aria-label="记忆详情">
     <header className="mem-inspector-header">
-    <div className="mem-row"><span className="mem-eyebrow">条目 #{item.id} · v{item.version ?? 0}</span><MemoryButton variant="quiet" onClick={close}>关闭详情</MemoryButton></div>
+    <div className="mem-row"><span className="mem-eyebrow">条目 #{item.id} · v{item.version ?? 0}</span><MemoryButton variant="quiet" onClick={close}><AppIcon name="close" size={14} />关闭详情</MemoryButton></div>
     <h3 title={item.title ?? undefined}>{item.title || '未命名记忆'}</h3>
     <div className="mem-tags"><kit.Badge>{item.layer ?? '未分类'}</kit.Badge><kit.Badge>{status(item)}</kit.Badge><kit.Badge tone={item.identity === 'FICTION' ? 'warn' : 'default'}>{identityNames[item.identity ?? ''] ?? item.identity ?? '身份未标记'}</kit.Badge>{item.pinned && <kit.Badge tone="accent">已固定</kit.Badge>}</div>
     <div className="mem-actions">
@@ -201,7 +208,7 @@ export default function MemoryInspector({ item, shares, sharesAvailable, access,
           <strong>{r.op}</strong>
           <span>{time(r.createdAt)} · {r.actorKind}:{r.actorId ?? '未留存'}</span>
           {showDiagnostics && <p>{r.reason || '未留存原因'}{r.turnId && ` · 执行 ${r.turnId}`}</p>}
-          <details><summary>查看变更前后</summary><pre>{r.beforeJson || '无前版本'}</pre><pre>{r.afterJson || '无后版本'}</pre></details>
+          <details><summary>查看变更前后</summary><pre className="scrollbar-slim">{r.beforeJson || '无前版本'}</pre><pre className="scrollbar-slim">{r.afterJson || '无后版本'}</pre></details>
         </li>)}</ol>
       ) : <p className="mem-muted">暂无变更记录。</p>}
     </details>

@@ -126,10 +126,21 @@ export default function Search() {
             <input
               value={q}
               onChange={(ev) => setQ(ev.target.value)}
+              aria-label="搜索关键词"
               placeholder="输入关键词或问题…"
               className="min-w-0 flex-1"
               autoFocus
             />
+            {q && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setQ('')}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-fg/10 hover:text-fg"
+              >
+                <AppIcon name="close" className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button type="submit" className={btnPrimary()}>
               搜索
             </button>
@@ -158,8 +169,20 @@ export default function Search() {
             <input
               value={q}
               onChange={(ev) => setQ(ev.target.value)}
+              aria-label="搜索关键词"
+              placeholder="输入关键词或问题…"
               className="min-w-0 flex-1"
             />
+            {q && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setQ('')}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted transition hover:bg-fg/10 hover:text-fg"
+              >
+                <AppIcon name="close" className="h-3.5 w-3.5" />
+              </button>
+            )}
           </Control>
           <button
             type="submit"
@@ -191,7 +214,7 @@ export default function Search() {
           <div className="mt-2 w-full max-w-3xl pb-10">
             {res.hits.length === 0 && !res.web?.results.length ? (
               <div className="py-10">
-                <kit.Empty>未找到与「{q.trim()}」相符的结果。</kit.Empty>
+                <kit.Empty>未找到与「{query.trim()}」相符的结果。</kit.Empty>
                 <ul className="mt-3 list-disc space-y-1.5 pl-5 text-base leading-relaxed text-muted">
                   <li>请检查输入字词有无错误，或去掉多余的条件</li>
                   <li>尝试更简短、更笼统的关键词</li>

@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.runtime;
 
+import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEvent;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventBus;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventType;
@@ -90,7 +91,8 @@ public class ToolExecutionRecorder {
                         cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore.SIG_TOOL_FAILURE,
                         name, softError);
             } else {
-                store.finish(id, ToolExecutionStore.STATUS_DONE, summarize(result), null);
+                store.finish(id, ToolExecutionStore.STATUS_DONE,
+                        ClientEnvironmentTool.NAME.equals(name) ? ClientEnvironmentTool.REDACTED : summarize(result), null);
                 publish(sessionId, RuntimeEventType.TOOL_COMPLETED, name, idemKey, null);
                 recordCognitiveSignal(sessionId, taskId,
                         cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore.SIG_TOOL_RECOVERY,

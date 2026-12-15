@@ -22,7 +22,7 @@ public final class ChatToolPolicy {
             DelegateSubagentTool.NAME, ReadSubagentRunTool.NAME);
 
     public static boolean requiresMemory(String name) {
-        return cc.ginpika.rukksh.ai.memory.MemoryToolExecutor.handles(name)
+        return PersonalTodoTools.handles(name) || cc.ginpika.rukksh.ai.memory.MemoryToolExecutor.handles(name)
                 || ManageProjectTool.NAME.equals(name) || AgentMessageService.handles(name)
                 || PLAN_TOOLS.contains(name) || SUBAGENT_TOOLS.contains(name)
                 || cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME.equals(name);

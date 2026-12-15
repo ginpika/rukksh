@@ -11,19 +11,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
-/**
- * write_todos：写下／更新这一轮活的「待办清单」（plan-of-record，STEP 4）。
- *
- * <p>这是<b>任务分解</b>：把一件多步的活拆成几条可跟踪的小步，边做边把状态改成进行中 / 完成 / 失败。
- * 与 {@code create_heartbeat} 的区别（二者语义不同，别混用）：那个立的是<b>常驻编制</b>——有名字、有节拍、
- * 由心跳反复派出去；本工具写的是<b>这一轮活的清单</b>——随会话存档，做完即尘封。
- *
- * <p>写入是<b>全量覆盖</b>式的：每次调用把该会话的清单整体替换，调用方给的是「当前完整视图」。
- * 于是模型改一条状态时把它连同其余几条一起写回，清单永远只有一份、不会分叉。
- *
- * <p>写完的清单会随下一轮上下文回灌 system（见 {@code TodoProvider}），模型因此不必自己在正文里
- * 复述进度；人也能从工具调用痕迹里看到这份清单怎么变的。
- */
+/** 兼容原工具名，仅维护本轮临时执行步骤。 */
 @Component
 public class WriteTodosTool implements AiTool {
 
@@ -42,15 +30,10 @@ public class WriteTodosTool implements AiTool {
 
     @Override
     public String description() {
-        return "写下或更新这一轮活的「待办清单」：把一件多步的活拆成几条可跟踪的小步，"
-                + "边做边把每条的状态改成进行中 / 完成 / 失败。每次调用请给出<b>当前完整清单</b>"
-                + "（覆盖式写入，不是追加）——改了一条状态就把其余几条一并带上。"
-                + "清单会随下一轮上下文回灌给你，于是你不必在正文里复述进度，照它往下做即可；"
-                + "哪一步卡住了、失败了，就在那条的 note 里写清原因。"
-                + "适合需要多步、结果要人能跟的活（调研、改造、排障）；"
-                + "一句话能答完的别写清单，也别拿它当便签记无关的事。"
-                + "每条 content 控制在 " + MAX_CONTENT_LEN + " 字内（一句祈使句），细节写 note。"
-                + "要派活给人/子代理时用 " + DelegateSubagentTool.NAME + "。";
+        return "仅维护本轮临时执行步骤，例如检索、读文件、运行测试。每次提供完整步骤覆盖旧步骤。"
+                + "用户要求记录、安排或更新待办时，使用 read_personal_todos 和 manage_personal_todos。"
+                + "这里的步骤不会写入会话待办和项目看板。每条 content 最多 " + MAX_CONTENT_LEN + " 字。"
+                + "委派工作使用 " + DelegateSubagentTool.NAME + "。";
     }
 
     @Override

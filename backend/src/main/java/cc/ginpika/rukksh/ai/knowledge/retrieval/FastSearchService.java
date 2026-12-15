@@ -64,6 +64,15 @@ public class FastSearchService {
     }
 
     public SearchDtos.SearchResponse search(String raw, boolean rag) {
+        return search(raw, rag, null);
+    }
+
+    public SearchDtos.SearchResponse search(String raw, boolean legacyRag, SearchDtos.Scope scope) {
+        if (scope == SearchDtos.Scope.WEB) {
+            return new SearchDtos.SearchResponse(raw, List.of(), SearchDtos.Graph.EMPTY,
+                    raw == null || raw.isBlank() ? SearchDtos.Web.DISABLED : web.search(raw, false));
+        }
+        boolean rag = scope == SearchDtos.Scope.RAG || legacyRag;
         QueryTerms.Parsed q = QueryTerms.parse(raw);
         if (q.raw().isBlank()) {
             return new SearchDtos.SearchResponse(raw, List.of(),
@@ -90,7 +99,7 @@ public class FastSearchService {
                         scores.getOrDefault(row.id(), 0d), matched, row.status()));
             }
             return new SearchDtos.SearchResponse(raw, hits,
-                    SearchDtos.Graph.EMPTY, web.search(raw, true));
+                    SearchDtos.Graph.EMPTY, scope == null ? web.search(raw, true) : SearchDtos.Web.DISABLED);
         }
 
         List<SearchDtos.Hit> hits = new ArrayList<>();

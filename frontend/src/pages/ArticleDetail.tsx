@@ -2,9 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { articleDetail, loginUrlOf, type ArticleDetail } from '../api/client'
-import Toast from '../components/Toast'
 import TocRail, { type TocItem } from '../components/TocRail'
-import { useDashboardTabTitle } from './dashboard/dashboardContext'
+import { useDashboardTabTitle, useDashboardWindow } from './dashboard/dashboardContext'
 import './knowledge.css'
 
 /** 渲染前预处理：剥离 hexo/hugo front-matter 头部块与 <!--more--> 摘要分割标记（原文存储不动） */
@@ -73,7 +72,11 @@ const MD = {
       {...domProps(p)}
     />
   ),
-  table: (p: object) => <table className="my-4 w-full border-collapse text-base" {...domProps(p)} />,
+  table: (p: object) => (
+    <div className="scrollbar-slim my-4 max-w-full overflow-x-auto">
+      <table className="w-full border-collapse text-sm" {...domProps(p)} />
+    </div>
+  ),
   th: (p: object) => (
     <th className="border border-line bg-fg/5 px-3 py-1.5 text-left font-semibold" {...domProps(p)} />
   ),
@@ -84,11 +87,12 @@ const MD = {
 
 /** 文档详情页：渲染 markdown 原文（data/article/{url}.md），左侧悬浮目录 */
 export default function ArticleDetailPage({ url }: { url: string }) {
+  const inWindow = Boolean(useDashboardWindow()?.inWindow)
   const [doc, setDoc] = useState<ArticleDetail | null>(null)
   useDashboardTabTitle(doc?.title)
   const [loading, setLoading] = useState(true)
-  /** 加载失败/文章缺失（err 有值时以错误 message box 提示，页内仅保留返回入口） */
   const [err, setErr] = useState<string | null>(null)
+  const [retry, setRetry] = useState(0)
   const [toc, setToc] = useState<TocItem[]>([])
   const articleRef = useRef<HTMLElement>(null)
 
@@ -116,7 +120,7 @@ export default function ArticleDetailPage({ url }: { url: string }) {
     return () => {
       alive = false
     }
-  }, [url])
+  }, [url, retry])
 
   /* 渲染完成后从正文 DOM 提取标题并分配锚点（不解析 markdown 源码，
      天然避开代码块里的 # 行与行内语法；层级取自实际 h2/h3 元素） */
@@ -153,40 +157,41 @@ export default function ArticleDetailPage({ url }: { url: string }) {
   if (err || !doc) {
     return (
       <div className="kn-page kn-page--reading">
-        {/* 加载失败/文章缺失：错误文案经 message box 提示，页内仅保留返回入口 */}
-        <Toast
-          kind="error"
-          message={err ?? '文章不存在。'}
-          onClose={() => setErr(null)}
-        />
-        <a href="#/articles" className="kn-article__back">← 返回文档列表</a>
+        <div className="kn-alert" role="alert">
+          <p>{err ?? '文章不存在或已被删除。'}</p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button type="button" className="kn-btn kn-btn--sm" onClick={() => setRetry(v => v + 1)}>重新读取</button>
+            <a href="#/articles" className="kn-btn kn-btn--sm">返回文档列表</a>
+          </div>
+        </div>
       </div>
     )
   }
 
   return (
-    /* 目录固定悬浮在正文左缘外侧留白区并垂直居中（超宽视口才显示），不挤占文档流空间 */
-    <div className="kn-page kn-page--reading">
+    <div className={`kn-page kn-page--reading${toc.length > 0 ? ' has-toc' : ''}`}>
       {toc.length > 0 && (
         <aside className="kn-article__toc">
           <TocRail items={toc} />
         </aside>
       )}
 
-      <header>
-        <a href="#/articles" className="kn-article__back">← 返回文档列表</a>
-        <h1 className="kn-article__title">{doc.title}</h1>
-        <p className="kn-article__meta">{new Date(doc.createdAt).toLocaleDateString('zh-CN')}</p>
-      </header>
+      <div className="kn-article__main">
+        <header>
+          {!inWindow && <a href="#/articles" className="kn-article__back">← 返回文档列表</a>}
+          <h1 className="kn-article__title">{doc.title}</h1>
+          <p className="kn-article__meta">{new Date(doc.createdAt).toLocaleDateString('zh-CN')}</p>
+        </header>
 
-      {doc.summary && <p className="kn-article__summary">{doc.summary}</p>}
+        {doc.summary && <p className="kn-article__summary">{doc.summary}</p>}
 
-      {/* Markdown 正文：内容优先，不套面板 */}
-      <article ref={articleRef} className="kn-article__body">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>
-          {body}
-        </ReactMarkdown>
-      </article>
+        {/* Markdown 正文：内容优先，不套面板 */}
+        <article ref={articleRef} className="kn-article__body">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>
+            {body}
+          </ReactMarkdown>
+        </article>
+      </div>
     </div>
   )
 }

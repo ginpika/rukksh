@@ -127,10 +127,14 @@
   min-height: 2.375rem;
   padding: .375rem .625rem;
   border: 1px solid var(--sl-line);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--sl-panel);
   color: var(--sl-fg);
-  font-size: 1rem;
+  font-size: .875rem;
+}
+
+.usage-custom-range .sl-date {
+  width: 10.25rem;
 }
 
 .usage-field :is(input, button[role='combobox']):hover:not(:focus) { border-color: var(--sl-line-strong); }
@@ -163,7 +167,8 @@
 .usage-page .ui-btn::before,
 .usage-page .ui-btn::after { content: none; }
 .usage-page .ui-btn:hover { background: var(--sl-hover); }
-.usage-page .ui-btn--quiet { background: var(--sl-panel); }
+.usage-page .ui-btn--quiet { border-color: transparent; background: transparent; color: var(--sl-muted); font-weight: 500; }
+.usage-page .ui-btn--quiet:hover { background: var(--sl-hover); color: var(--sl-fg); }
 .usage-page .ui-btn--primary {
   border-color: var(--sl-accent);
   background: var(--sl-accent);
@@ -285,6 +290,8 @@
   border: 1px solid var(--sl-line);
   border-radius: 8px;
 }
+.usage-page details > summary { display: inline-flex; align-items: center; gap: .375rem; color: var(--sl-fg-2); font-weight: 500; }
+.usage-page details > summary:hover { color: var(--sl-fg); }
 .usage-page details .usage-table-wrap { margin-top: .5rem; }
 .usage-table {
   width: 100%;
@@ -292,6 +299,22 @@
   border-spacing: 0;
   background: var(--sl-panel);
 }
+.usage-table tbody tr { transition: background 110ms ease; }
+.usage-table tbody tr:hover { background: var(--sl-hover); }
+.usage-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: .0625rem .5rem;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.usage-pill--ok { background: var(--sl-ok-soft); color: var(--sl-ok); }
+.usage-pill--warn { background: var(--sl-warn-soft); color: var(--sl-warn); }
+.usage-pill--danger { background: var(--sl-danger-soft); color: var(--sl-danger); }
+.usage-pill--muted { background: var(--sl-hover); color: var(--sl-muted); }
 .usage-table :is(th, td) {
   padding: .625rem .75rem;
   border-bottom: 1px solid var(--sl-line);
@@ -356,35 +379,47 @@
   outline-offset: 0;
 }
 
+.usage-price input[type='number']::-webkit-outer-spin-button,
+.usage-price input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.usage-price input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
 .usage-popover {
   border-color: var(--sl-line);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--sl-panel);
-  box-shadow: 0 8px 24px rgb(0 0 0 / .18);
+  box-shadow: var(--sl-shadow-popover);
 }
-.usage-popover [role='option'][data-highlighted='true'] {
+.usage-popover [role='option'][data-highlighted='true']:not([aria-selected='true']) {
   background: var(--sl-hover);
   color: var(--sl-fg);
 }
 
-@media (min-width: 40rem) {
+@container (min-width: 38rem) {
   .usage-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .usage-price__fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .usage-field--wide { grid-column: span 2; }
 }
 
-@media (min-width: 64rem) {
+@container (min-width: 56rem) {
   .usage-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
-@media (max-width: 42rem) {
+@container (max-width: 40rem) {
   .usage-page { font-size: 1rem; }
   .usage-tabs > [role='tab'] {
     flex: 1 1 auto;
     padding-inline: .375rem;
   }
   .usage-page .ui-btn,
-  .usage-field button[role='combobox'] { min-height: 2.75rem; }
+  .usage-field button[role='combobox'] { min-height: 2.75rem; font-size: 1rem; }
+  .usage-field > input { font-size: 1rem; }
+  .usage-custom-range .sl-date { width: 100%; }
   .usage-filters > .usage-field { max-width: none; }
   .usage-snapshot > span:last-child { margin-inline-start: 0; }
   .usage-chart { padding: .5rem; }
@@ -395,6 +430,7 @@
     display: block;
     padding: .375rem .75rem;
     border-bottom: 1px solid var(--sl-line);
+    background: var(--sl-side);
     color: var(--sl-muted);
     font-size: var(--usage-small);
     content: '左右滑动查看全部列';

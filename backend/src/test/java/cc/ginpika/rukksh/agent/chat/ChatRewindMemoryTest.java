@@ -101,6 +101,21 @@ class ChatRewindMemoryTest {
         public void close() { ds.destroy(); }
     }
 
+    @Test void stoppedHistoryMarksThePartialReplyOrUnansweredQuestionOnly() throws Exception {
+        try (var f = new Fixture()) {
+            long task = f.tasks.insert("session", null, "等待", "s", "builtin", "等待");
+            long user = f.messages.insert("s", "user", "等待", null, null, null, null, null);
+            f.turns.begin("s", TurnTrigger.Source.USER_INPUT, user, task);
+            f.tasks.setStatus(task, TaskStore.ST_CANCELLED);
+            f.tasks.setStatus(f.task(f.pair("s", "部分回复")), TaskStore.ST_CANCELLED);
+            f.tasks.setStatus(f.task(f.pair("s", "正常回复")), TaskStore.ST_DONE);
+            f.tasks.setStatus(f.task(f.pair("other", "其他会话")), TaskStore.ST_CANCELLED);
+            var rows = f.service.messages("s");
+            assertEquals(List.of(true, false, true, false, false), rows.stream().map(m -> m.stopped()).toList());
+            assertEquals("答：部分回复", rows.get(2).content());
+        }
+    }
+
     @Test void rewindRetractsDerivedMemoryAndKeepsEarlierAndOtherSessionMaterial() throws Exception {
         try (var f = new Fixture()) {
             long kept = f.pair("s", "保留内容");

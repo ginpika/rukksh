@@ -135,7 +135,7 @@
 }
 
 .dash-tab__live.is-shared {
-  background: #22c55e;
+  background: var(--sl-ok);
   box-shadow: none;
   animation: none;
 }
@@ -241,7 +241,7 @@
 }
 
 .live-browser-pill__dot.is-shared {
-  background: #22c55e;
+  background: var(--sl-ok);
   animation: none;
 }
 
@@ -276,11 +276,7 @@
   border-radius: 12px;
   background: var(--sl-panel);
   color: var(--sl-fg);
-  box-shadow: 0 16px 40px rgb(15 23 34 / .18);
-}
-
-:root[data-scheme='dark'] .dash-quickmenu {
-  box-shadow: 0 20px 48px rgb(0 0 0 / .6);
+  box-shadow: var(--sl-shadow-popover);
 }
 
 .dash-quickmenu__head {
@@ -468,14 +464,6 @@
 .dash-win__pane .coding-toolbar > .coding-toolbar-icon:first-child,
 .dash-win__pane .coding-toolbar .sl-appearance {
   display: none;
-}
-
-.dash-win__pane .mem-galaxy-layout {
-  height: clamp(22rem, calc(80dvh - 13rem), 48rem);
-}
-
-.dash-win.is-maximized .dash-win__pane .mem-galaxy-layout {
-  height: clamp(26rem, calc(100dvh - 13rem), 56rem);
 }
 
 .dash-win__pane .kn-import {

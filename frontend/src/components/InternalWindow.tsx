@@ -28,7 +28,7 @@ export type InternalWindowProps = {
 function hasActiveInnerOverlay(): boolean {
   return Boolean(
     document.querySelector(
-      'dialog[open], .ui-float-window, .mem-detail-overlay, .coding-studio.is-fullscreen, .kn-dialog, [role="listbox"]',
+      'dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"], .ui-float-window, .mem-detail-overlay, .coding-studio.is-fullscreen, .kn-dialog, .cb-log-popover, .sl-date__popover, [role="listbox"]',
     ),
   )
 }

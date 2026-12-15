@@ -11,12 +11,19 @@ import java.util.Map;
 public final class CodingBudget {
     private final long limit;
     private final ObjectMapper json;
+    private final Runnable beforeRequest;
     private long consumed;
     private boolean estimated;
 
-    public CodingBudget(long limit,ObjectMapper json) { this.limit=Math.max(0,limit);this.json=json; }
+    public CodingBudget(long limit,ObjectMapper json) { this(limit,json,()->{}); }
+    public CodingBudget(long limit,ObjectMapper json,Runnable beforeRequest) {
+        this.limit=Math.max(0,limit);
+        this.json=json;
+        this.beforeRequest=beforeRequest;
+    }
 
     public synchronized void beforeRound() {
+        beforeRequest.run();
         if(limit>0 && consumed>=limit){
             throw new CodingContext.ContextOverflow("已达到配置的累计 token 额度（"+consumed+" / "+limit+
                     "），检查点已保存，可继续。RUKKSH_CODING_MAX_TOKENS=0 可关闭累计额度限制。");
@@ -33,7 +40,7 @@ public final class CodingBudget {
         consumed+=total;estimated|=!real;
         return Map.of("estimatedTokens",consumed,"totalTokens",consumed,"estimated",estimated,
                 "promptTokens",prompt,"completionTokens",completion,"limit",limit,"enabled",limit>0,
-                "attempt",attempt,"round",round);
+                "attempt",attempt,"round",round,"usageLinked",true);
     }
 
     private static long estimate(JsonNode node) {

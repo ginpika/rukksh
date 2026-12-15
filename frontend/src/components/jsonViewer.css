@@ -53,3 +53,13 @@
   .jv-tag-body { margin-left: 6px; padding-left: 8px; }
   .raw-turn { padding-left: 8px; }
 }
+@container (max-width: 600px) {
+  .raw-context-toolbar { padding: 12px; gap: 10px; }
+  .raw-context-actions { width: 100%; }
+  .raw-context-action { flex: 1; }
+  .raw-context-scroll { padding: 12px; }
+  .raw-message-body { padding: 8px; }
+  .jv-string-body { margin-left: 4px; padding-left: 8px; }
+  .jv-tag-body { margin-left: 6px; padding-left: 8px; }
+  .raw-turn { padding-left: 8px; }
+}

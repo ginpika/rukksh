@@ -29,7 +29,9 @@ import DeepSeekWebPanel from '../components/DeepSeekWebPanel'
 import DeepSeekBalance from '../components/DeepSeekBalance'
 import { isOfficialDeepSeek } from '../api/deepseekBalance'
 import { PortalAppearanceContext } from '../components/portalAppearance'
+import { Switch } from '../components/Switch'
 import Toast from '../components/Toast'
+import { useConfirmDialog } from '../components/useConfirmDialog'
 import { btnDanger, btnPrimary, btnQuiet, miniBtn } from '../components/ui'
 import { ModeBtn, Select } from '../components/formKit'
 import { PageKitProvider, usePageKit } from '../kit'
@@ -38,6 +40,7 @@ import { LoadState } from '../components/LoadState'
 import { resetWindowStates, useDraftState, useRememberedState } from '../components/windowState'
 import { settingsKit } from './settings/SettingsKit'
 import SettingsTabs, { SettingsTabPanel } from './settings/SettingsTabs'
+import ClientSharingPanel from './settings/ClientSharingPanel'
 import DeploymentPanels, { deploymentTabs } from './settings/DeploymentPanels'
 import './settings/settings.css'
 
@@ -48,16 +51,25 @@ const SETTINGS_SECTIONS = [
   { id: 'settings-deepseek-web', text: 'DeepSeek Search' },
   { id: 'settings-tts', text: 'TTS 语音' },
   { id: 'settings-comfyui', text: 'ComfyUI 绘图' },
+  { id: 'settings-client', text: '设备信息' },
   ...deploymentTabs,
   { id: 'settings-danger', text: '危险操作' },
 ]
 
 const OPENAI_FORMAT: ModelApiFormat = 'openai-chat-completions'
 const ANTHROPIC_FORMAT: ModelApiFormat = 'anthropic-messages'
+const GOOGLE_FORMAT: ModelApiFormat = 'google-ai'
 const MODEL_FORMAT_OPTIONS = [
   { value: OPENAI_FORMAT, label: 'OpenAI Chat Completions' },
   { value: ANTHROPIC_FORMAT, label: 'Anthropic Messages' },
+  { value: GOOGLE_FORMAT, label: 'Google AI API' },
 ]
+
+function normalizeApiFormat(value: string | undefined): ModelApiFormat {
+  if (value === ANTHROPIC_FORMAT) return ANTHROPIC_FORMAT
+  if (value === GOOGLE_FORMAT) return GOOGLE_FORMAT
+  return OPENAI_FORMAT
+}
 
 /** Embedding 表单草稿（可编辑态） */
 type EmbDraft = {
@@ -158,8 +170,9 @@ function ModelDialog({
   const kit = usePageKit()
   const [modelDraft, setModelDraft, modelDraftState] = useDraftState(`settings:model:${initial?.id ?? 'new'}`, () => draftFromModel(initial))
   const { name, baseUrl, apiKey, model, contextWindow } = modelDraft
-  const apiFormat = modelDraft.apiFormat ?? OPENAI_FORMAT
+  const apiFormat = normalizeApiFormat(modelDraft.apiFormat)
   const usesAnthropic = apiFormat === ANTHROPIC_FORMAT
+  const usesGoogle = apiFormat === GOOGLE_FORMAT
   const maxOutputTokens = modelDraft.maxOutputTokens ?? ''
   const initializeModelDraft = modelDraftState.initialize
   const setName = (value: string) => setModelDraft(v => ({ ...v, name: value }))
@@ -170,7 +183,9 @@ function ModelDialog({
   // Probe missing values as a suggestion without modifying the user's draft.
   const [probing, setProbing] = useState(false)
   const [detectedWindow, setDetectedWindow] = useState<number | null>(null)
-  const probeEndpoint = !usesAnthropic && initial && (initial.apiFormat ?? OPENAI_FORMAT) === OPENAI_FORMAT
+  const initialFormat = normalizeApiFormat(initial?.apiFormat)
+  const canProbeFormat = apiFormat === OPENAI_FORMAT || apiFormat === GOOGLE_FORMAT
+  const probeEndpoint = canProbeFormat && initial && initialFormat === apiFormat
     && baseUrl === initial.baseUrl && apiKey === initial.apiKey && model === initial.model
     ? initial : null
   const suggestion = probeEndpoint ? detectedWindow : null
@@ -191,7 +206,7 @@ function ModelDialog({
     if (!base.trim() || !key.trim() || !mid.trim()) return
     let alive = true
     setProbing(true)
-    fetchModelContextWindow({ baseUrl: base, apiKey: key, model: mid, apiFormat: OPENAI_FORMAT })
+    fetchModelContextWindow({ baseUrl: base, apiKey: key, model: mid, apiFormat: normalizeApiFormat(probeEndpoint.apiFormat) })
       .then(({ contextWindow: found }) => {
         if (alive && found != null && Number.isInteger(found) && found > 0 && found <= 2_147_483_647) setDetectedWindow(found)
       })
@@ -226,14 +241,29 @@ function ModelDialog({
       <form onSubmit={submit} className="space-y-3">
         <DraftNotice dirty={modelDraftState.dirty} onDiscard={modelDraftState.discard} disabled={busy} />
         <fieldset className="space-y-3" disabled={busy}>
-          <button type="button" className={btnQuiet()} disabled={busy} onClick={() => setModelDraft(current => ({
-            ...current, apiFormat: OPENAI_FORMAT, baseUrl: 'https://api.deepseek.com', name: current.name || 'DeepSeek', model: current.model || 'deepseek-flash',
-          }))}>使用 DeepSeek 官方端点</button>
-          <kit.Field label="名称" hint="用于在列表中区分，例如 GPT-4o / 本地 vLLM">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={btnQuiet()} disabled={busy} onClick={() => setModelDraft(current => ({
+              ...current,
+              apiFormat: OPENAI_FORMAT,
+              baseUrl: 'https://api.deepseek.com',
+              name: !current.name || current.name === 'Gemini 4 Neon' ? 'DeepSeek' : current.name,
+              model: !current.model || current.model === 'gemini-4-neon' ? 'deepseek-flash' : current.model,
+            }))}>使用 DeepSeek 官方端点</button>
+            <button type="button" className={btnQuiet()} disabled={busy} onClick={() => setModelDraft(current => ({
+              ...current,
+              apiFormat: GOOGLE_FORMAT,
+              baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+              name: !current.name || current.name === 'DeepSeek' ? 'Gemini 4 Neon' : current.name,
+              model: !current.model || current.model === 'deepseek-flash' ? 'gemini-4-neon' : current.model,
+              contextWindow: current.contextWindow || '1048576',
+              maxOutputTokens: current.maxOutputTokens || '65536',
+            }))}>使用 Google AI（Gemini 4 Neon）</button>
+          </div>
+          <kit.Field label="名称" hint="用于在列表中区分，例如 Gemini 4 Neon / GPT-4o / 本地 vLLM">
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="GPT-4o"
+              placeholder={usesGoogle ? 'Gemini 4 Neon' : 'GPT-4o'}
               autoFocus
             />
           </kit.Field>
@@ -241,41 +271,55 @@ function ModelDialog({
             <Select
               label="API 格式"
               value={apiFormat}
-              onChange={value => setModelDraft(current => ({ ...current, apiFormat: value === ANTHROPIC_FORMAT ? ANTHROPIC_FORMAT : OPENAI_FORMAT }))}
+              onChange={value => setModelDraft(current => ({ ...current, apiFormat: normalizeApiFormat(value) }))}
               options={MODEL_FORMAT_OPTIONS}
               disabled={busy}
             />
           </kit.Field>
           <kit.Field label="Base URL" hint={usesAnthropic
             ? '支持 Bedrock 的 /anthropic 基础路径，也可粘贴完整的 /anthropic/v1/messages 地址。'
-            : isOfficialDeepSeek(baseUrl)
-              ? '已识别 DeepSeek 官方端点；保存后自动查询账户余额。支持根地址或 /v1。'
-              : 'OpenAI Compatible 接口根地址，通常以 /v1 结尾'}>
+            : usesGoogle
+              ? 'Google AI API 根地址，默认 https://generativelanguage.googleapis.com/v1beta，也支持自定义反向代理。'
+              : isOfficialDeepSeek(baseUrl)
+                ? '已识别 DeepSeek 官方端点；保存后自动查询账户余额。支持根地址或 /v1。'
+                : 'OpenAI Compatible 接口根地址，通常以 /v1 结尾'}>
             <input
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               className="font-mono"
-              placeholder={usesAnthropic ? 'https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages' : 'https://api.openai.com/v1'}
+              placeholder={usesAnthropic
+                ? 'https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages'
+                : usesGoogle
+                  ? 'https://generativelanguage.googleapis.com/v1beta'
+                  : 'https://api.openai.com/v1'}
               spellCheck={false}
             />
           </kit.Field>
-          <kit.Field label="API Key" hint={usesAnthropic ? '连接 Bedrock 时填写 Amazon Bedrock API Key。' : undefined}>
+          <kit.Field label="API Key" hint={usesAnthropic
+            ? '连接 Bedrock 时填写 Amazon Bedrock API Key。'
+            : usesGoogle
+              ? '填写 Google AI Studio API Key（通过 x-goog-api-key 请求头发送）。'
+              : undefined}>
             <input
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               className="font-mono"
-              placeholder={usesAnthropic ? undefined : 'sk-...'}
+              placeholder={usesAnthropic ? undefined : usesGoogle ? 'AIza...' : 'sk-...'}
               spellCheck={false}
               autoComplete="off"
             />
           </kit.Field>
-          <kit.Field label="模型名" hint={usesAnthropic ? '使用 Bedrock 时填写 AWS 模型卡对应端点的模型 ID 或推理配置文件 ID。' : '请求体 model 字段，例如 gpt-4o / deepseek-chat'}>
+          <kit.Field label="模型名" hint={usesAnthropic
+            ? '使用 Bedrock 时填写 AWS 模型卡对应端点的模型 ID 或推理配置文件 ID。'
+            : usesGoogle
+              ? 'Gemini 模型 ID，例如 gemini-4-neon（支持低/中/高/极高思考强度）。'
+              : '请求体 model 字段，例如 gpt-4o / deepseek-chat'}>
             <input
               value={model}
               onChange={(e) => setModel(e.target.value)}
               className="font-mono"
-              placeholder={usesAnthropic ? undefined : 'gpt-4o'}
+              placeholder={usesAnthropic ? undefined : usesGoogle ? 'gemini-4-neon' : 'gpt-4o'}
               spellCheck={false}
             />
           </kit.Field>
@@ -288,20 +332,28 @@ function ModelDialog({
                   ? '按模型文档填写 token 数，留空使用默认值 262144。'
                   : detecting
                     ? '正在从模型 API 获取上下文窗口 …'
-                    : 'token 数；留空则保存时自动从模型 API（/models）获取，取不到用默认值 262144'
+                    : usesGoogle
+                      ? 'token 数；留空则保存时自动从 Google AI API（/models/{model}）获取，Gemini 4 Neon 为 1048576。'
+                      : 'token 数；留空则保存时自动从模型 API（/models）获取，取不到用默认值 262144'
             }
           >
             <input
               value={contextWindow}
               onChange={(e) => setContextWindow(e.target.value.replace(/[^\d]/g, ''))}
               className="font-mono"
-              placeholder={usesAnthropic ? '262144' : suggestion !== null ? `自动 · ${suggestion}` : detecting ? '获取中 …' : '自动获取'}
+              placeholder={usesAnthropic ? '262144' : suggestion !== null ? `自动 · ${suggestion}` : detecting ? '获取中 …' : usesGoogle ? '自动获取（如 1048576）' : '自动获取'}
               aria-invalid={invalidWindow || undefined}
               inputMode="numeric"
               spellCheck={false}
             />
           </kit.Field>
-          <kit.Field label="单次输出上限" hint={invalidOutput ? '请输入 1 至 1000000 的整数。' : usesAnthropic ? '聊天和编码使用的最大输出 token 数，留空使用 8192。' : '编码任务使用的 token 数；留空使用模型服务默认。'}>
+          <kit.Field label="单次输出上限" hint={invalidOutput
+            ? '请输入 1 至 1000000 的整数。'
+            : usesAnthropic
+              ? '聊天和编码使用的最大输出 token 数，留空使用 8192。'
+              : usesGoogle
+                ? '聊天和编码使用的 maxOutputTokens 上限；留空跟随模型默认（Gemini 4 Neon 默认 65536）。'
+                : '编码任务使用的 token 数；留空使用模型服务默认。'}>
             <input aria-label="单次输出上限" value={maxOutputTokens} onChange={e => setModelDraft(current => ({ ...current, maxOutputTokens: e.target.value.replace(/[^\d]/g, '') }))} className="font-mono" placeholder={usesAnthropic ? '8192' : '跟随模型服务'} inputMode="numeric" spellCheck={false} aria-invalid={invalidOutput || undefined} />
           </kit.Field>
         </fieldset>
@@ -492,8 +544,16 @@ function SettingsContent() {
     return saved
   }
 
-  const removeModel = (m: ModelView) => {
-    if (!window.confirm(`删除模型「${m.name}」？`)) return
+  const { confirm: confirmDeleteModel, dialog: deleteModelDialog } = useConfirmDialog()
+
+  const removeModel = async (m: ModelView) => {
+    const ok = await confirmDeleteModel({
+      title: `删除模型「${m.name}」？`,
+      description: '删除后该端点配置将被移除，已绑定该模型的智能体需重新选择模型。',
+      confirmLabel: '删除模型',
+      danger: true,
+    })
+    if (!ok) return
     void run(() => deleteModel(m.id), '模型已删除').then(saved => {
       if (!saved) return
       resetWindowStates(`settings:model:${m.id}`)
@@ -690,7 +750,7 @@ function SettingsContent() {
                 </button>
               }>
                 <p className="text-sm leading-relaxed text-muted">
-                  支持 OpenAI Chat Completions 和 Anthropic Messages，可配置多个模型端点。.env 传入的作为内置项不可修改。
+                  支持 OpenAI Chat Completions、Anthropic Messages 和 Google AI API，可配置多个模型端点。.env 传入的作为内置项不可修改。
                 </p>
                 <div className="sl-settings__model-list">
                   <p className="sl-settings__model-count">{data.models.length} 个端点</p>
@@ -704,10 +764,11 @@ function SettingsContent() {
                           </span>
                           {m.builtin && <kit.Badge>内置</kit.Badge>}
                           {m.apiFormat === ANTHROPIC_FORMAT && <kit.Badge>Anthropic Messages</kit.Badge>}
+                          {m.apiFormat === GOOGLE_FORMAT && <kit.Badge>Google AI API</kit.Badge>}
                           {ctxLabel(m.contextWindow) && (
                             <kit.Badge>上下文 {ctxLabel(m.contextWindow)}</kit.Badge>
                           )}
-                          {m.maxOutputTokens != null && m.maxOutputTokens > 0 && <kit.Badge>{m.apiFormat === ANTHROPIC_FORMAT ? '输出' : '编码输出'} {ctxLabel(m.maxOutputTokens)}</kit.Badge>}
+                          {m.maxOutputTokens != null && m.maxOutputTokens > 0 && <kit.Badge>{m.apiFormat === ANTHROPIC_FORMAT || m.apiFormat === GOOGLE_FORMAT ? '输出' : '编码输出'} {ctxLabel(m.maxOutputTokens)}</kit.Badge>}
                           {data.defaultModelId === m.id && <kit.Badge tone="accent">默认</kit.Badge>}
                         </div>
                         <p className="mt-1 break-all font-mono text-xs text-faint">
@@ -861,15 +922,11 @@ function SettingsContent() {
                       关闭后检索结果保持 RRF 融合原序，不再调用精排端点。
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={rnk.mode !== 'off'}
-                    aria-labelledby="settings-rerank-toggle"
-                    aria-describedby="settings-rerank-hint"
-                    title="开启 / 关闭 Rerank 精排"
-                    onClick={() => setRnk(toggleRerank)}
-                    className="sl-settings__switch"
+                  <Switch
+                    asSwitchRole
+                    checked={rnk.mode !== 'off'}
+                    ariaLabelledBy="settings-rerank-toggle"
+                    onChange={() => setRnk(toggleRerank)}
                   />
                 </div>
 
@@ -971,6 +1028,9 @@ function SettingsContent() {
             <SettingsTabPanel id="settings-comfyui" active={activeTab}>
               {visitedTabs.has('settings-comfyui') && <ComfyUiPanel />}
             </SettingsTabPanel>
+            <SettingsTabPanel id="settings-client" active={activeTab}>
+              {activeTab === 'settings-client' && <ClientSharingPanel />}
+            </SettingsTabPanel>
             <DeploymentPanels active={activeTab} models={data.models} />
             <SettingsTabPanel id="settings-danger" active={activeTab}>
               <kit.Panel title="危险操作">
@@ -1014,6 +1074,7 @@ function SettingsContent() {
         />
       )}
 
+      {deleteModelDialog}
       {resetOpen && (
         <ResetKnowledgeDialog
           busy={actionPending}

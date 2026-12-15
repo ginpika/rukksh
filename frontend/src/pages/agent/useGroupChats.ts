@@ -16,6 +16,7 @@ import {
   type GroupView,
 } from '../../api/groups'
 import { appendEvent, historyPage, rewindPreview } from '../groupTimeline'
+import type { ConfirmChatAction } from './useChatConfirmation'
 import type { GroupConfigPayload } from './GroupConfigModal'
 
 export type LiveGroupSpeaker = {
@@ -75,11 +76,13 @@ export function useGroupChats({
   selectedGroupId,
   projectTarget,
   enabled,
+  confirmAction,
   onNotify,
 }: {
   selectedGroupId: string | null
   projectTarget: string | null
   enabled: boolean
+  confirmAction: ConfirmChatAction
   onNotify: (msg: string) => void
 }) {
   const [groups, setGroups] = useState<GroupView[]>([])
@@ -190,6 +193,11 @@ export function useGroupChats({
     setPasses(streamId, NO_PASSES)
     setStreaming(streamId, true)
     const ac = new AbortController()
+    const markInteraction = (msg: GroupMessageView) => {
+      if (msg.sessionId !== streamId) return
+      setGroups(prev => prev.map(g => g.id === streamId ? { ...g, lastInteractionAt: msg.createdAt } : g))
+      setMessages(streamId, prev => appendEvent(streamId, prev, msg))
+    }
 
     try {
       await streamGroupChat(
@@ -200,7 +208,7 @@ export function useGroupChats({
             if (msg.sessionId !== streamId) return
             accepted = true
             setInput(streamId, prev => (prev === rawInput ? '' : prev))
-            setMessages(streamId, prev => appendEvent(streamId, prev, msg))
+            markInteraction(msg)
           },
           onSpeakerStart: s => {
             setLive(streamId, {
@@ -240,7 +248,7 @@ export function useGroupChats({
           },
           onSpeakerEnd: msg => {
             setLive(streamId, null)
-            setMessages(streamId, prev => appendEvent(streamId, prev, msg))
+            markInteraction(msg)
           },
           onPass: p => {
             setLive(streamId, null)
@@ -306,7 +314,10 @@ export function useGroupChats({
       return
     }
     const { last, count } = preview
-    if (!last || !window.confirm(`从「${group.title || '当前群聊'}」移除这条及后续共 ${count} 条消息？已执行的外部操作不会撤销。`)) return
+    if (!last || !await confirmAction({
+      title: '回退群聊', description: `从「${group.title || '当前群聊'}」移除这条及后续共 ${count} 条消息？`,
+      note: '本条消息会放回输入框，已执行的外部操作不会撤销。', confirmLabel: '确认回退',
+    })) return
     setLoading(id, true)
     requests.current.set(id, (requests.current.get(id) ?? 0) + 1)
     try {
@@ -320,7 +331,7 @@ export function useGroupChats({
     } finally {
       void loadMessages(id)
     }
-  }, [isGroupLocked, getLoading, setLoading, getMessages, setMessages, getInput, setInput, loadMeta, loadMessages])
+  }, [confirmAction, isGroupLocked, getLoading, setLoading, getMessages, setMessages, getInput, setInput, loadMeta, loadMessages])
 
   const inspectContext = useCallback(async (groupId: string, msg: GroupMessageView) => {
     if (msg.sessionId !== groupId) return
@@ -342,6 +353,7 @@ export function useGroupChats({
     setSavingRouting(id, true)
     try {
       const updated = await updateGroup(id, { routingMode: mode })
+      metaVersion.current++
       setGroups(prev => prev.map(g => (g.id === updated.id ? updated : g)))
     } catch (e) {
       notifyRef.current(errMsg(e))
@@ -366,6 +378,7 @@ export function useGroupChats({
   const updateExistingGroup = useCallback(async (groupId: string, payload: GroupConfigPayload): Promise<GroupView | null> => {
     try {
       const updated = await updateGroup(groupId, payload)
+      metaVersion.current++
       setGroups(prev => prev.map(g => (g.id === updated.id ? updated : g)))
       notifyRef.current('群聊配置已更新')
       return updated
@@ -377,7 +390,10 @@ export function useGroupChats({
 
   const deleteExistingGroup = useCallback(async (group: GroupView): Promise<boolean> => {
     if (group.running || isGroupLocked(group)) return false
-    if (!window.confirm(`删除「${group.title || '未命名群聊'}」和全部群聊记录？此操作无法撤销。`)) return false
+    if (!await confirmAction({
+      title: '删除群聊', description: `删除「${group.title || '未命名群聊'}」和全部群聊记录？此操作无法撤销。`,
+      confirmLabel: '确认删除群聊',
+    })) return false
     try {
       await deleteGroup(group.id)
       metaVersion.current++
@@ -389,7 +405,7 @@ export function useGroupChats({
       notifyRef.current(errMsg(e))
       return false
     }
-  }, [isGroupLocked, loadMeta])
+  }, [confirmAction, isGroupLocked, loadMeta])
 
   const activeState = {
     messages: getMessages(activeGroupId),

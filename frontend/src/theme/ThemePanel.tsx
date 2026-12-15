@@ -12,7 +12,8 @@
  * theme/registry.tsx 的 THEMES.panel，本文件不再做按主题分流。
  */
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { IconPalette, btnPrimary, btnQuiet } from '../components/ui'
+import { IconPalette, btnQuiet } from '../components/ui'
+import { useConfirmDialog } from '../components/useConfirmDialog'
 import { normalizeHex } from './color'
 import { FONT_STACKS, THEME_META } from './layers'
 import { THEME_IDS } from './palette'
@@ -48,10 +49,12 @@ export function useDismiss(
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest('dialog.sl-confirm')) return
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) onOpenChange(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onOpenChange(false)
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog.sl-confirm[open]')) return
+      onOpenChange(false)
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
@@ -203,7 +206,7 @@ function ThemeTab({
                   {[seed.primary, seed.secondary, seed.accent].map((c, i) => (
                     <span
                       key={i}
-                      className="h-3 w-3 rounded-xs border border-black/10"
+                      className="h-3 w-3 rounded-xs border border-line"
                       style={{ background: c }}
                     />
                   ))}
@@ -236,6 +239,7 @@ export function GlobalTab({ overridden }: { overridden: boolean }) {
   const st = useThemeState()
   const { seed } = st.override
   const base = rawSeed(st.themeId, st.scheme)
+  const { confirm: confirmReset, dialog: resetDialog } = useConfirmDialog()
 
   return (
     <div className="pt-3">
@@ -341,16 +345,21 @@ export function GlobalTab({ overridden }: { overridden: boolean }) {
         <span className="flex-1" />
         <button
           type="button"
-          onClick={() => {
-            if (window.confirm('恢复出厂设置将重置主题、外观与全部覆盖。继续？')) {
-              themeActions.reset()
-            }
+          onClick={async () => {
+            const ok = await confirmReset({
+              title: '恢复主题出厂设置？',
+              description: '将重置当前主题、浅/深色外观与全部自定义色板和字体覆盖。',
+              confirmLabel: '确认恢复',
+              danger: true,
+            })
+            if (ok) themeActions.reset()
           }}
           className="shrink-0 text-xs text-faint underline underline-offset-4 transition hover:text-fg"
         >
           恢复出厂
         </button>
       </div>
+      {resetDialog}
 
       {overridden && (
         <p className="mt-2 text-xs text-hint">
@@ -387,13 +396,19 @@ function ColorRow({
   return (
     <div className="flex items-center gap-2.5 py-2">
       <span className="w-16 shrink-0 text-xs text-muted">{label}</span>
-      <input
-        type="color"
-        value={norm ?? '#000000'}
-        onChange={(e) => onChange(e.target.value)}
-        aria-label={label}
-        className="h-6 w-8 shrink-0 cursor-pointer rounded-sm border border-line bg-transparent p-0.5"
-      />
+      <label
+        className="relative inline-flex h-6 w-8 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-line transition hover:border-line-strong"
+        title={label}
+        style={{ background: norm ?? '#000000' }}
+      >
+        <input
+          type="color"
+          value={norm ?? '#000000'}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={label}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        />
+      </label>
       <input
         value={text}
         spellCheck={false}
@@ -421,4 +436,4 @@ function ColorRow({
 }
 
 // 保留导出以便后续扩展（如表单里的单按钮触发）
-export { btnPrimary }
+export { btnPrimary } from '../components/ui'

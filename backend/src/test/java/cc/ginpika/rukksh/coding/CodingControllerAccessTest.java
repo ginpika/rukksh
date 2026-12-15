@@ -58,6 +58,31 @@ class CodingControllerAccessTest {
         verify(coding).saveRole("ordinary-user","explore",new RoleConfig(null,"查找相关入口"));
     }
 
+    @Test void projectGitRequiresSessionAndUsesItsOwner() throws Exception {
+        String path = "/api/coding/projects/p1/git";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        verifyNoInteractions(projects);
+        when(projects.git("ordinary-user", "p1")).thenReturn(new ProjectGit("OK", "main", "abcdef12", "origin/main"));
+        mvc.perform(get(path).requestAttr(SsoInterceptor.ATTR, actor("ordinary-user", "user")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.branch").value("main"));
+        when(coding.capabilities()).thenReturn(new Capabilities(false, false, "image", 60, 30, "workspace"));
+        mvc.perform(get(path).requestAttr(SsoInterceptor.ATTR, actor("ordinary-user", "user")))
+                .andExpect(status().isServiceUnavailable());
+        verify(projects, times(1)).git("ordinary-user", "p1");
+    }
+
+    @Test void contextReadAndCompactionAlwaysUseTheAuthenticatedOwner() throws Exception {
+        String path = "/api/coding/runs/r1/context";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(post(path+"/compact").contentType(MediaType.APPLICATION_JSON).content("{\"revision\":42}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get(path).requestAttr(SsoInterceptor.ATTR,actor("alice","user"))).andExpect(status().isOk());
+        mvc.perform(post(path+"/compact").contentType(MediaType.APPLICATION_JSON).content("{\"revision\":42}")
+                .requestAttr(SsoInterceptor.ATTR,actor("alice","user"))).andExpect(status().isOk());
+        verify(coding).contextView("alice","r1");
+        verify(coding).compactContext("alice","r1",42L);
+    }
+
     @Test void ordinaryAuthenticatedUserCanOpenExistingWorkspaceProject() throws Exception {
         mvc.perform(project(false).requestAttr(SsoInterceptor.ATTR, actor("ordinary-user", "user")))
                 .andExpect(status().isOk());

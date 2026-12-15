@@ -18,6 +18,7 @@ import {
   type PulseView,
   type ToolInfoView,
 } from '../api/client'
+import { AppIcon } from '../components/AppIcon'
 import Toast from '../components/Toast'
 import { fmtDay, fmtDur, ResultDetail, StatusDot, textPreview } from './AgentBackground'
 import PromptsPanel from './PromptsPanel'
@@ -230,6 +231,7 @@ const TOOL_SURFACE_LABELS: Record<string, string> = {
 function ToolsTab() {
   const [tools, setTools] = useState<ToolInfoView[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
 
   useEffect(() => {
     systemTools()
@@ -244,17 +246,41 @@ function ToolsTab() {
     return <p className="sys-empty" role="status">正在加载工具…</p>
   }
 
+  const needle = query.trim().toLocaleLowerCase()
+  const visibleTools = needle
+    ? tools.filter(t => `${t.name} ${t.description ?? ''}`.toLocaleLowerCase().includes(needle))
+    : tools
+
   return (
     <section aria-labelledby="sys-tools-heading">
       <header className="sys-section-head">
-        <h2 id="sys-tools-heading">工具清单</h2>
-        <span className="sys-label">{tools.length} 个</span>
+        <div className="flex items-center gap-2">
+          <h2 id="sys-tools-heading">工具清单</h2>
+          <span className="sys-label">{visibleTools.length}{needle ? ` / ${tools.length}` : ''} 个</span>
+        </div>
+        {tools.length > 0 && (
+          <label className="sys-tools-search">
+            <AppIcon name="search" size={14} />
+            <input
+              type="search"
+              value={query}
+              placeholder="筛选工具名或说明…"
+              aria-label="筛选工具"
+              onChange={e => setQuery(e.target.value)}
+            />
+            {query && (
+              <button type="button" aria-label="清空筛选" onClick={() => setQuery('')}>
+                <AppIcon name="close" size={12} />
+              </button>
+            )}
+          </label>
+        )}
       </header>
-      {tools.length === 0 ? (
-        <p className="sys-empty">暂无可用工具。</p>
+      {visibleTools.length === 0 ? (
+        <p className="sys-empty">{needle ? '没有匹配的工具。' : '暂无可用工具。'}</p>
       ) : (
         <ul className="sys-list" role="list">
-          {tools.map((t) => {
+          {visibleTools.map((t) => {
             const required = t.parameters.required ?? []
             const props = Object.entries(t.parameters.properties ?? {})
             return (
@@ -264,9 +290,9 @@ function ToolsTab() {
                   {t.surfaces.map((s) => (
                     <span key={s} className="sys-label">{TOOL_SURFACE_LABELS[s] ?? s}</span>
                   ))}
-                  {t.writes && <span className="sys-label">写库</span>}
-                  {t.parallelizable && <span className="sys-label">可并行</span>}
-                  {!t.agentsMayCall && <span className="sys-label">子代理不可调</span>}
+                  {t.writes && <span className="sys-label sys-label--warn">写库</span>}
+                  {t.parallelizable && <span className="sys-label sys-label--accent">可并行</span>}
+                  {!t.agentsMayCall && <span className="sys-label sys-label--danger">子代理不可调</span>}
                 </div>
                 {t.description && <p className="sys-description">{t.description}</p>}
                 {props.length > 0 ? (

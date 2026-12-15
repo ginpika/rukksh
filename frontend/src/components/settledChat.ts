@@ -13,7 +13,7 @@ function finishesTurn(message: MessageRole): boolean {
 }
 
 export function isBackgroundReply(message: MessageRole): boolean {
-  return message.kind === 'subagent' || message.kind === 'subagent_batch'
+  return message.kind === 'project_work' || message.kind === 'subagent' || message.kind === 'subagent_batch'
     || message.kind === 'agent_message' || message.kind === AGENT_MESSAGE_SENT
 }
 
@@ -57,10 +57,37 @@ export function mergeLiveChat(history: ChatMsg[], live: LiveChat): ChatMsg[] {
   }]
   messages.push(...live.steers.map(({ messageId, input }): ChatMsg => ({ id: messageId, role: 'user', content: input, kind: 'steer' })))
   messages.push(...live.interims.map(({ messageId, content }): ChatMsg => ({ id: messageId, role: 'assistant', content, kind: 'steer_reply' })))
-  return [...mergeById(history, messages), {
+  const merged = mergeById(history, messages)
+  // A stop before the first token has no persisted assistant row, even if reasoning arrived.
+  if (!live.running && !live.content.trim() && live.stopped) {
+    return markStopped(merged, live.userMessageId)
+  }
+  return [...merged, {
     role: 'assistant', content: live.content, reasoning: live.reasoning || undefined,
-    trace: live.trace.length ? live.trace : undefined, streaming: live.running,
+    trace: live.trace.length ? live.trace : undefined, streaming: live.running, stopped: live.stopped,
   }]
+}
+
+function markStopped(messages: ChatMsg[], id: number | null): ChatMsg[] {
+  return messages.map(message => message.id === id && !message.stopped ? { ...message, stopped: true } : message)
+}
+
+/** Without a final reply the server tags the initial question. Show the notice after any follow-ups. */
+export function positionStopNotices(messages: ChatMsg[]): ChatMsg[] {
+  let result = messages
+  let stopped = -1
+  messages.forEach((message, index) => {
+    if (isBackgroundReply(message)) return
+    if (startsTurn(message) || finishesTurn(message)) {
+      stopped = message.stopped && message.role === 'user' ? index : -1
+    } else if (stopped >= 0) {
+      if (result === messages) result = messages.slice()
+      result[stopped] = { ...result[stopped], stopped: false }
+      result[index] = { ...message, stopped: true }
+      stopped = index
+    }
+  })
+  return result
 }
 
 /** Backfill the persisted reply for this turn without replacing newer messages or an edited history. */
@@ -75,7 +102,10 @@ export function backfillSettledReply(history: ChatMsg[], live: LiveChat, rows: S
   const deliveries = turnRows.filter(isBackgroundReply).map(backgroundRow)
   const replyIndex = turnRows.findIndex(finishesTurn)
   const reply = turnRows[replyIndex]
-  if (!reply) return mergeById(history, deliveries)
+  if (!reply) {
+    const merged = mergeById(history, deliveries)
+    return rows[userIndex].stopped ? markStopped(merged, live.userMessageId) : merged
+  }
   const localReplyIndex = history.findIndex((msg, index) => index > localUser && (startsTurn(msg) || finishesTurn(msg)))
   const localReply = history[localReplyIndex]
   if (!localReply || !finishesTurn(localReply) || localReply.streaming
@@ -85,7 +115,7 @@ export function backfillSettledReply(history: ChatMsg[], live: LiveChat, rows: S
   const patched = history.map((msg, index) => index !== localReplyIndex ? msg : {
     ...msg, id: reply.id, content: reply.content, reasoning: reply.reasoning ?? undefined,
     trace: reply.trace ?? undefined, kind: reply.kind ?? undefined, subagent: reply.subagent ?? undefined,
-    streaming: false,
+    streaming: false, stopped: reply.stopped ?? msg.stopped,
   })
   const duringTurn = turnRows.slice(0, replyIndex)
     .filter(row => row.kind === 'steer' || row.kind === 'steer_reply')

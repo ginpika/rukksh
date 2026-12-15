@@ -13,7 +13,7 @@ import java.util.Set;
 import org.springframework.stereotype.Service;
 
 /**
- * 项目与本地工作空间的绑定服务（AI IDE、单聊项目工具、多 Agent 群聊共享同一目录绑定）。
+ * 项目与本地工作空间的绑定服务（IDE、单聊项目工具、多 Agent 群聊共享同一目录绑定）。
  */
 @Service
 public class ProjectWorkspaceService {

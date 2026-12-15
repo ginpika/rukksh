@@ -29,7 +29,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * 聊天传输客户端，支持 OpenAI Chat Completions 和 Anthropic Messages 的 SSE。
+ * 聊天传输客户端，支持 OpenAI Chat Completions、Anthropic Messages 和 Google AI API 的 SSE。
  *
  * <p>流式消费并聚合 delta，对调用方暴露与非流式一致的 message 节点
  * （content / reasoning_content / tool_calls），rawResponse 为重组后的等价 JSON。
@@ -78,7 +78,7 @@ public class OpenAiChatClient {
     private final ObjectMapper objectMapper;
     private final TokenUsageService tokenUsage;
     private final OkHttpClient client;
-    private final OkHttpClient anthropicClient;
+    private final OkHttpClient noRedirectClient;
 
     public OpenAiChatClient(LlmProps props, SettingsService settings, ObjectMapper objectMapper,
                             TokenUsageService tokenUsage) {
@@ -102,8 +102,8 @@ public class OpenAiChatClient {
                     }
                 })
                 .build();
-        // OkHttp strips Authorization on cross-host redirects, but would forward x-api-key.
-        this.anthropicClient = client.newBuilder().followRedirects(false).build();
+        // OkHttp strips Authorization on cross-host redirects, but would forward x-api-key / x-goog-api-key.
+        this.noRedirectClient = client.newBuilder().followRedirects(false).build();
     }
 
     /** 默认聊天模型是否就绪（设置页模型或 .env 任一） */
@@ -253,23 +253,32 @@ public class OpenAiChatClient {
             throw new IllegalStateException("LLM 未配置：请在设置页添加模型，或在 .env 填写 "
                     + "LLM_BASE_URL / LLM_API_KEY / LLM_CHAT_MODEL");
         }
-        boolean anthropic = target.apiFormat() == ModelApiFormat.ANTHROPIC_MESSAGES;
+        ModelApiFormat format = target.apiFormat() == null ? ModelApiFormat.OPENAI_CHAT_COMPLETIONS : target.apiFormat();
+        boolean customAuthHeader = format != ModelApiFormat.OPENAI_CHAT_COMPLETIONS;
         StreamRateLogger rate = new StreamRateLogger(target.model());
         StreamMeter meter = new StreamMeter();
         boolean attempted = false;
         boolean succeeded = false;
         ObjectNode wire = null;
         try {
-            wire = anthropic ? AnthropicMessagesRequest.body(body, target) : openAiBody(body, target);
-            Request.Builder request = anthropic ? AnthropicMessagesRequest.request(target) : new Request.Builder()
-                    .url(join(target.baseUrl(), "chat/completions"))
-                    .header("Authorization", "Bearer " + target.apiKey());
+            wire = switch (format) {
+                case ANTHROPIC_MESSAGES -> AnthropicMessagesRequest.body(body, target);
+                case GOOGLE_AI -> GoogleGenerateContentRequest.body(body, target);
+                case OPENAI_CHAT_COMPLETIONS -> openAiBody(body, target);
+            };
+            Request.Builder request = switch (format) {
+                case ANTHROPIC_MESSAGES -> AnthropicMessagesRequest.request(target);
+                case GOOGLE_AI -> GoogleGenerateContentRequest.request(target);
+                case OPENAI_CHAT_COMPLETIONS -> new Request.Builder()
+                        .url(join(target.baseUrl(), "chat/completions"))
+                        .header("Authorization", "Bearer " + target.apiKey());
+            };
             request.post(RequestBody.create(objectMapper.writeValueAsString(wire), JSON));
             if (submissionListener != null) {
                 request.tag(Submission.class, new Submission(submissionListener, wire));
             }
             rate.start();
-            Call call = (anthropic ? anthropicClient : client).newCall(request.build());
+            Call call = (customAuthHeader ? noRedirectClient : client).newCall(request.build());
             if (control != null) { control.attach(call); }
             attempted = true;
             try (Response response = call.execute()) {
@@ -278,8 +287,11 @@ public class OpenAiChatClient {
                     Long retryAfter = parseRetryAfterMillis(response.header("Retry-After"));
                     throw new ChatFailure(response.code(), "HTTP " + response.code() + " " + abbreviate(respBody), null, retryAfter);
                 }
-                StreamOutcome outcome = anthropic ? readAnthropicStream(response, target.model(), rate, listener, meter)
-                        : readStream(response, rate, listener, meter);
+                StreamOutcome outcome = switch (format) {
+                    case ANTHROPIC_MESSAGES -> readAnthropicStream(response, target.model(), rate, listener, meter);
+                    case GOOGLE_AI -> readGoogleStream(response, target.model(), rate, listener, meter);
+                    case OPENAI_CHAT_COMPLETIONS -> readStream(response, rate, listener, meter);
+                };
                 meter.usage = outcome.usage();
                 succeeded = true;
                 return outcome.raw();
@@ -322,7 +334,9 @@ public class OpenAiChatClient {
         var names = message.fieldNames();
         while (names.hasNext()) {
             String name = names.next();
-            if (AnthropicMessagesRequest.NATIVE_CONTENT.equals(name) || name.startsWith("_rukksh_")) {
+            if (AnthropicMessagesRequest.NATIVE_CONTENT.equals(name)
+                    || GoogleGenerateContentRequest.NATIVE_CONTENT.equals(name)
+                    || name.startsWith("_rukksh_")) {
                 return true;
             }
         }
@@ -334,7 +348,9 @@ public class OpenAiChatClient {
         var names = object.fieldNames();
         while (names.hasNext()) {
             String name = names.next();
-            if (AnthropicMessagesRequest.NATIVE_CONTENT.equals(name) || name.startsWith("_rukksh_")) {
+            if (AnthropicMessagesRequest.NATIVE_CONTENT.equals(name)
+                    || GoogleGenerateContentRequest.NATIVE_CONTENT.equals(name)
+                    || name.startsWith("_rukksh_")) {
                 remove.add(name);
             }
         }
@@ -346,7 +362,11 @@ public class OpenAiChatClient {
                              StreamMeter meter, boolean succeeded, boolean cancelled) {
         TokenUsageService.Usage usage = meter.usage;
         if (usage == null) {
-            long prompt = succeeded || meter.received ? estimateText(requestBody.path("messages"))
+            long prompt = succeeded || meter.received
+                    ? estimateText(requestBody.path("system"))
+                    + estimateText(requestBody.path("systemInstruction"))
+                    + estimateText(requestBody.path("messages"))
+                    + estimateText(requestBody.path("contents"))
                     + estimateText(requestBody.path("tools")) : 0;
             usage = TokenUsageService.Usage.estimated(prompt,
                     TokenUsageService.estimateTokens(meter.text.toString()));
@@ -354,8 +374,8 @@ public class OpenAiChatClient {
                 && !cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.containsImage(requestBody)) {
             // 在线校准 Token 估算器：基于真实线格式 wire payload + (协议/是否有工具)分桶平滑修正，避免图片与无工具摘要互相污染
             boolean hasTools = requestBody.path("tools").isArray() && !requestBody.path("tools").isEmpty();
-            String bucket = (target.apiFormat() == ModelApiFormat.ANTHROPIC_MESSAGES ? "anthropic" : "openai")
-                    + (hasTools ? ":tools" : "");
+            ModelApiFormat fmt = target.apiFormat() == null ? ModelApiFormat.OPENAI_CHAT_COMPLETIONS : target.apiFormat();
+            String bucket = fmt.calibrationPrefix() + (hasTools ? ":tools" : "");
             long rawEst = cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.estimateRaw(requestBody);
             cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator.observe(
                     TokenUsageService.providerOf(target.baseUrl()), target.model(), bucket, rawEst, usage.promptTokens());
@@ -399,6 +419,21 @@ public class OpenAiChatClient {
         ResponseBody body = response.body();
         if (body == null) throw new IOException("空响应体");
         var stream = new AnthropicMessagesStream(objectMapper, listener, rate::addToken);
+        try (BufferedReader reader = new BufferedReader(body.charStream())) {
+            stream.read(reader);
+            return streamOutcome(stream.message(model), stream.finishReason(), stream.usage());
+        } finally {
+            meter.received = stream.received();
+            meter.usage = stream.usage();
+            if (meter.usage == null) stream.appendObservedText(meter.text);
+        }
+    }
+
+    private StreamOutcome readGoogleStream(Response response, String model, StreamRateLogger rate,
+                                            DeltaListener listener, StreamMeter meter) throws IOException {
+        ResponseBody body = response.body();
+        if (body == null) throw new IOException("空响应体");
+        var stream = new GoogleGenerateContentStream(objectMapper, listener, rate::addToken);
         try (BufferedReader reader = new BufferedReader(body.charStream())) {
             stream.read(reader);
             return streamOutcome(stream.message(model), stream.finishReason(), stream.usage());

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ApiError, getSettings, listMaPeers, type MaPeer } from '../api/client'
-import { presenceLabel, useAgentOverview } from '../api/agentPresence'
+import { presenceLabel, useWorkingAgents } from '../api/agentPresence'
 import { sortAgentPeers } from '../api/agentRuntime'
 import { AgentAvatar, AgentRole } from '../components/AgentPresence'
 import { AppIcon } from '../components/AppIcon'
@@ -43,8 +43,11 @@ function MemberCard({ peer, model, working, stale }: {
         </div>
       </div>
       <div className="agent-roster__meta">
-        <span>模型 · {model}</span>
-        <span>{presenceLabel(working, stale)}</span>
+        <span title={model}>模型 · {model}</span>
+        <span className={working && !stale ? 'agent-roster__status is-working' : 'agent-roster__status'}>
+          {working && !stale && <i aria-hidden="true" />}
+          {presenceLabel(working, stale)}
+        </span>
       </div>
     </a>
   )
@@ -55,8 +58,7 @@ export default function MultiAgent() {
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [modelNames, setModelNames] = useState<Map<string, string>>(() => new Map())
   const [toast, setToast] = useState<string | null>(null)
-  const { data: overview, stale } = useAgentOverview(true)
-  const activity = new Map(overview?.agents.map(agent => [agent.id, agent.working]))
+  const { working, stale } = useWorkingAgents()
 
   useEffect(() => {
     let active = true
@@ -90,7 +92,7 @@ export default function MultiAgent() {
                 <MemberCard
                   peer={peer}
                   model={peer.modelId ? modelNames.get(peer.modelId) ?? peer.modelId : '跟随默认设置'}
-                  working={activity.get(peer.id)}
+                  working={working?.has(peer.id)}
                   stale={stale}
                 />
               </li>

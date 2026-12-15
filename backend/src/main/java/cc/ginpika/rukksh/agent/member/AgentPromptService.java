@@ -10,6 +10,7 @@ import cc.ginpika.rukksh.ai.core.prompt.PromptLibrary.PromptContext;
 import cc.ginpika.rukksh.ai.core.prompt.PromptService;
 import cc.ginpika.rukksh.ai.core.prompt.block.IdentityBlock;
 import cc.ginpika.rukksh.ai.core.prompt.dto.PromptDtos;
+import cc.ginpika.rukksh.ai.core.prompt.skill.CodingSkill;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -79,10 +80,10 @@ public class AgentPromptService {
             versions.computeIfAbsent(v.promptKey(), k -> new ArrayList<>())
                     .add(new PromptDtos.VersionView(v.id(), v.name(), v.content(), v.updatedAt()));
         }
-        /* 成员展示对话；默认 Agent 额外管理按状态激活的 Skills。 */
+        /* 所有成员均可覆盖编程规程，未配置时沿用全局绑定。 */
         List<PromptDtos.CategoryView> categories = PromptLibrary.categories().stream()
                 .filter(c -> PromptLibrary.CAT_CHAT.equals(c.key())
-                        || (isBuiltin(peerId) && PromptLibrary.CAT_SKILLS.equals(c.key())))
+                        || PromptLibrary.CAT_SKILLS.equals(c.key()))
                 .map(c -> new PromptDtos.CategoryView(c.key(), c.name(), c.description(),
                         c.contextKeys().stream()
                                 .map(key -> contextViewOf(peerId, key, bindings, versions))
@@ -130,10 +131,15 @@ public class AgentPromptService {
                 store.orders(peerId, PromptLibrary.CTX_CHAT), key -> resolve(peerId, key));
     }
 
-    /** Called only inside the IDE execution runtime; ordinary chat never composes this context. */
-    public String ideSystem() {
-        String skill = composer.system(PromptLibrary.CTX_IDE, composer::resolve);
-        return system(cc.ginpika.rukksh.ai.core.BuiltinAgents.CORE) + "\n\n"
+    /** The coding runtime activates this contract regardless of the originating UI. */
+    public String codingSystem(String peerId) {
+        var member = requirePeer(peerId);
+        java.util.function.Function<String, String> content = key -> CodingSkill.forTask(resolve(peerId, key));
+        String skill = isBuiltin(peerId)
+                ? composer.system(PromptLibrary.CTX_IDE, content)
+                : composer.system(PromptLibrary.CTX_IDE, store.orders(peerId, PromptLibrary.CTX_IDE), content);
+        String name = member.name() == null ? peerId : member.name().replaceAll("\\p{Cntrl}", " ");
+        return system(peerId) + "\n\n本次编程任务由成员「" + name + "」执行。编程规程不改变成员身份和权限。\n"
                 + (skill.isBlank() ? "<coding_skill>\n</coding_skill>" : skill);
     }
 
@@ -276,8 +282,8 @@ public class AgentPromptService {
         List<PromptDtos.SlotView> parts = composer
                 .orderedParts(ctx.key(), store.orders(peerId, ctx.key())).stream()
                 .map(b -> new PromptDtos.SlotView(b.key(), b.name(), b.description(),
-                        composer.builtinOf(b.key()),
-                        IdentityBlock.KEY.equals(b.key()) ? "env" : "code",
+                        PromptLibrary.CTX_IDE.equals(ctx.key()) ? composer.resolve(b.key()) : composer.builtinOf(b.key()),
+                        PromptLibrary.CTX_IDE.equals(ctx.key()) ? "global" : IdentityBlock.KEY.equals(b.key()) ? "env" : "code",
                         blankToNull(bindings.get(b.key())),
                         versions.getOrDefault(b.key(), List.of())))
                 .toList();
@@ -287,10 +293,9 @@ public class AgentPromptService {
         return new PromptDtos.ContextView(ctx.key(), ctx.name(), ctx.description(), parts, runtime);
     }
 
-    private void requirePeer(String peerId) {
-        if (peerId == null || peerId.isBlank() || peers.peer(peerId).isEmpty()) {
-            throw new DomainException(DomainException.ErrorKind.NOT_FOUND, "成员不存在: " + peerId);
-        }
+    private AgentStore.AgentRow requirePeer(String peerId) {
+        return Optional.ofNullable(peerId).filter(id -> !id.isBlank()).flatMap(peers::peer)
+                .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "成员不存在: " + peerId));
     }
 
     private void requireSlot(String slotKey) {

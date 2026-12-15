@@ -133,12 +133,12 @@
 
 .workspace-dialog__preset:hover,
 .workspace-dialog__custom:hover {
-  background: var(--sl-side);
+  background: var(--sl-hover);
 }
 
 .workspace-dialog__preset:has(input:checked) {
-  border-color: var(--ws-link);
-  background: var(--ws-selection);
+  border-color: var(--sl-accent);
+  background: var(--sl-accent-soft);
 }
 
 .workspace-dialog__preset > span {
@@ -267,7 +267,7 @@
 }
 
 .workspace-dialog__disclosure summary:hover {
-  background: var(--sl-side);
+  background: var(--sl-hover);
 }
 
 .workspace-dialog__disclosure summary svg,

@@ -258,13 +258,9 @@
 
 .dash-card:hover {
   border-color: var(--sl-line-strong);
-  background: var(--sl-side);
+  background: color-mix(in srgb, var(--sl-hover) 55%, var(--sl-panel));
   transform: translateY(-1px);
-  box-shadow: 0 8px 22px rgb(15 23 34 / .06);
-}
-
-:root[data-scheme='dark'] .dash-card:hover {
-  box-shadow: 0 8px 24px rgb(0 0 0 / .28);
+  box-shadow: var(--sl-shadow-sm);
 }
 
 .dash-card.is-open {
@@ -486,12 +482,6 @@
   background: var(--sl-active);
 }
 
-@media (max-width: 960px) {
-  .dash-cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @container (max-width: 760px) {
   .dash-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -499,16 +489,6 @@
 }
 
 @container (max-width: 500px) {
-  .dash-home__search {
-    flex-basis: 100%;
-  }
-
-  .dash-cards {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 560px) {
   .dash-home__search {
     flex-basis: 100%;
   }

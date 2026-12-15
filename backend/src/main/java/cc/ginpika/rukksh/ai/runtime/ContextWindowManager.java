@@ -87,13 +87,24 @@ public final class ContextWindowManager {
     public static CompactionOutcome compactInPlace(ObjectMapper om, ObjectNode body, int windowTokens,
                                                    int reserveOutputTokens, int keepTailMessages,
                                                    ContextCompactor compactor, ModelTarget target) {
+        return compactInPlace(om, body, windowTokens, reserveOutputTokens, keepTailMessages, compactor, target, false);
+    }
+
+    /** 手动整理使用本地交接摘要，可在写入前计算收益，不触发额外模型调用。 */
+    public static CompactionOutcome compactLocally(ObjectMapper om, ObjectNode body, int windowTokens, int keepTailMessages) {
+        return compactInPlace(om, body, windowTokens, 0, keepTailMessages, null, null, true);
+    }
+
+    private static CompactionOutcome compactInPlace(ObjectMapper om, ObjectNode body, int windowTokens,
+                                                    int reserveOutputTokens, int keepTailMessages,
+                                                    ContextCompactor compactor, ModelTarget target, boolean force) {
         if (body == null || !(body.get("messages") instanceof ArrayNode messages)) {
             return CompactionOutcome.noop(0, 0);
         }
         int tokenBudget = effectiveBudget(body, windowTokens, reserveOutputTokens, target);
         String model = target != null ? target.model() : body.path("model").asText("");
         String provider = target != null ? TokenUsageService.providerOf(target.baseUrl()) : "";
-        if (CalibratedTokenEstimator.estimateRequest(provider, model, body) <= tokenBudget) {
+        if (!force && CalibratedTokenEstimator.estimateRequest(provider, model, body) <= tokenBudget) {
             return CompactionOutcome.noop(messages.size(), tokenBudget);
         }
         int tail = Math.max(2, keepTailMessages);
@@ -173,11 +184,17 @@ public final class ContextWindowManager {
         return new CompactionOutcome(true, overflow, oldSlice.size(), messages.size(), tokenBudget);
     }
 
-    private static int effectiveBudget(ObjectNode body, int windowTokens, int reserveOutputTokens, ModelTarget target) {
+    public static int effectiveBudget(ObjectNode body, int windowTokens, int reserveOutputTokens, ModelTarget target) {
         int requested = Math.max(body.path("max_tokens").asInt(0), body.path("max_completion_tokens").asInt(0));
-        // 只有启发式预留可以按窗口折半。供应商实际会收到的 max_tokens 不能折半或被最小输入预算抵消。
+        // 只有启发式预留可以按窗口折半。供应商实际会收到的 max_tokens / maxOutputTokens 不能折半或被最小输入预算抵消。
         if (target != null && target.apiFormat() == cc.ginpika.rukksh.config.ModelApiFormat.ANTHROPIC_MESSAGES) {
             requested = cc.ginpika.rukksh.ai.llm.AnthropicMessagesRequest.maxTokens(body, target.maxOutputTokens());
+        } else if (target != null && target.apiFormat() == cc.ginpika.rukksh.config.ModelApiFormat.GOOGLE_AI) {
+            Integer googleMax = cc.ginpika.rukksh.ai.llm.GoogleGenerateContentRequest.maxOutputTokens(
+                    body, target.maxOutputTokens());
+            if (googleMax != null) {
+                requested = googleMax;
+            }
         }
         int softReserve = Math.min(windowTokens / 2, Math.max(256, reserveOutputTokens));
         return (int) Math.max(0L, (long) windowTokens - Math.max(softReserve, requested) - SAFETY_TOKENS);

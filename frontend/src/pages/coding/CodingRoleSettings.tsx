@@ -10,7 +10,7 @@ function RoleForm({ role, models, onSaved }: { role: CodingRole; models: ModelVi
     <label className="text-xs">角色模型<Select menuClassName="coding-select-menu" size="compact" searchable label={`${role.id} 模型`} value={model} onChange={value => { setModel(value); setSaved(false) }} options={[{ value: '', label: '继承当前编程会话模型' }, ...models.map(item => ({ value: item.id, label: item.name }))]} /></label>
     <label className="text-xs">角色提示词<textarea aria-label={`${role.id} 提示词`} className="ui-input scrollbar-slim mt-1 min-h-32 w-full text-base" value={prompt} maxLength={20000} onChange={e => { setPrompt(e.target.value); setSaved(false) }} /></label>
     <p className="text-xs text-muted">此角色可浏览目录、读取代码、搜索和查看变更，不能修改文件、运行命令或再派生 Agent。新建子任务保存此配置，继续已有子任务使用原配置。</p>
-    {error && <p role="alert" className="text-xs text-red-500">{error}</p>}{saved && <p role="status" className="text-xs text-muted">角色配置已保存。</p>}
+    {error && <p role="alert" className="text-xs text-danger">{error}</p>}{saved && <p role="status" className="text-xs text-muted">角色配置已保存。</p>}
     <button type="button" className="ad-btn self-start" disabled={busy || !prompt.trim()} onClick={() => void save()}>{busy ? '保存中…' : `保存 ${role.id}`}</button>
   </div></details>
 }
@@ -24,7 +24,7 @@ export default function CodingRoleSettings() {
       {loading ? <p className="ad-empty" role="status">正在读取角色…</p> : roles.map(role => (
         <RoleForm key={role.id} role={role} models={models} onSaved={next => setRoles(previous => previous.map(item => item.id === next.id ? next : item))} />
       ))}
-      {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </section>
   )
 }

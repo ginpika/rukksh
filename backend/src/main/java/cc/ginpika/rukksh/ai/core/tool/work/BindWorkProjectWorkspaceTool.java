@@ -13,7 +13,7 @@ public class BindWorkProjectWorkspaceTool extends WorkProjectTool {
     @Override public ToolRisk risk() { return ToolRisk.WRITE; }
 
     @Override public String description() {
-        return "按当前用户明确给出的项目和目录，绑定或更换 AI IDE 与协作共用的项目工作目录。"
+        return "按当前用户明确给出的项目和目录，绑定或更换 IDE 与协作共用的项目工作目录。"
                 + "先用 read_work_project 的 detail 和 workspaces 确认现有绑定与工作空间；目录须已存在。"
                 + "用户没有明确指定目录时先询问。项目仍在讨论或执行时，沿用协作工作目录的调整规则。";
     }

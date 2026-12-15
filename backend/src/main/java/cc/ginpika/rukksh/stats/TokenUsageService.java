@@ -84,6 +84,7 @@ public class TokenUsageService {
     private static final Logger log = LoggerFactory.getLogger(TokenUsageService.class);
     private static final BigDecimal MILLION = new BigDecimal("1000000");
     private static final ThreadLocal<String> BEAT = new ThreadLocal<>();
+    public static String currentBeat() { return BEAT.get(); }
     public static void startBeat(String id) { BEAT.set(id); }
     public static void endBeat() { BEAT.remove(); }
 
@@ -141,6 +142,20 @@ public class TokenUsageService {
     }
 
     public StatsDtos.StatsView view(int days) { return view(days,null,null,null,null,null); }
+
+    public record CodingUsage(StatsDtos.Totals totals, List<StatsDtos.Bucket> models) {}
+
+    @Transactional(readOnly=true)
+    public CodingUsage codingUsage(String owner, String session) {
+        var total = new Accumulator();
+        var models = new TreeMap<String,Accumulator>();
+        for (var row : store.codingUsage(owner, session)) {
+            total.add(row);
+            models.computeIfAbsent(row.model(), key -> new Accumulator()).add(row);
+        }
+        return new CodingUsage(total.totals(), models.entrySet().stream()
+                .map(e -> e.getValue().bucket(e.getKey(), "", e.getKey())).sorted(BY_TOKENS).toList());
+    }
 
     @Transactional(readOnly=true)
     public StatsDtos.StatsView view(int days, LocalDate from, LocalDate to, String source, String provider, String model) {

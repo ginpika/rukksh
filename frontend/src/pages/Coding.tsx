@@ -1,74 +1,37 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { getSettings, type ModelView } from '../api/client'
-import { codingCapabilities, codingError, codingProjects, codingRuns, codingSessions, codingWorkspaces, removeRecentCodingProject, type CodingCapabilities, type CodingMode, type CodingProject, type CodingRun, type CodingSession, type CodingWorkspace } from '../api/coding'
-import { BRAND } from '../branding'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { getSettings, listMaPeers, type ModelView } from '../api/client'
+import { sortAgentPeers, CORE_AGENT_ID } from '../api/agentRuntime'
+import { listProjectWorkspaceBindings } from '../api/groups'
+import { Select } from '../components/Select'
 import { AppIcon } from '../components/AppIcon'
+import { codingRequestKey, codingCapabilities, memberCodingRuns, type CodingAgent, codingError, codingProjects, codingRuns, codingSessions, codingWorkspaces, removeRecentCodingProject, type CodingCapabilities, type CodingProject, type CodingRun, type CodingSession, type CodingWorkspace } from '../api/coding'
 import { PortalAppearanceContext } from '../components/portalAppearance'
-import { routeFromHash } from '../shell/routes'
-import CodingAgentProfileLink from './coding/CodingAgentProfileLink'
+import { useDashboardRoute } from './dashboard/dashboardContext'
 import CodingProjectPicker from './coding/CodingProjectPicker'
-import CodingProjectTab, { CodingProjectTabPanel, type ProjectPickerContent } from './coding/CodingProjectTab'
+import { CodingProjectTabPanel, type ProjectPickerContent } from './coding/CodingProjectTab'
 import CodingStudio from './coding/CodingStudio'
-import CodingToolbar from './coding/CodingToolbar'
 import { codingHref } from './coding/navigation'
 import { readCodingProject, rememberCodingProject, resolveCodingProject } from './coding/projectSession'
 import './coding.css'
 import './coding/studio.css'
 
-function routeParams() { return new URLSearchParams(window.location.hash.split('?')[1] || '') }
-
-function EmptyCodingStudio({ renderProjectPicker, agent, showAgent }: {
-  renderProjectPicker: ProjectPickerContent
-  agent?: CodingCapabilities['agent']
-  showAgent: boolean
-}) {
-  const [pickerOpen, setPickerOpen] = useState(true)
-  const openButton = useRef<HTMLButtonElement>(null)
-  const moveFocus = useRef(false)
-  const id = useId()
-  useLayoutEffect(() => {
-    if (!moveFocus.current) return
-    moveFocus.current = false
-    const target = pickerOpen ? document.getElementById(id) : openButton.current
-    target?.focus({ preventScroll: true })
-  }, [id, pickerOpen])
-  return (
-    <div className={`coding-studio coding-empty-studio${pickerOpen ? ' is-choosing-project' : ''}`}>
-      <CodingToolbar actions={<>
-        {showAgent && <CodingAgentProfileLink agent={agent} />}
-        <a className="coding-toolbar-icon" href="#/workspace" aria-label="管理工作空间" title="管理工作空间">
-          <AppIcon name="workspace" />
-        </a>
-      </>} />
-      <div className="coding-studio-body">
-        <aside className="coding-explorer" aria-labelledby={`${id}-explorer`}>
-          <div className="coding-empty-explorer-heading">
-            <AppIcon name="folder" size={16} />
-            <h2 id={`${id}-explorer`}>资源管理器</h2>
-          </div>
-          <div className="coding-empty-explorer-actions">
-            <button ref={openButton} type="button" className="coding-picker-button" aria-controls={pickerOpen ? `${id}-panel` : undefined} onClick={() => {
-              if (pickerOpen) document.getElementById(id)?.focus({ preventScroll: true })
-              else { moveFocus.current = true; setPickerOpen(true) }
-            }}>
-              <AppIcon name="folder-open" size={16} />打开文件夹
-            </button>
-          </div>
-        </aside>
-        <main className="coding-editor" aria-label="编辑器">
-          <div className="coding-editor-tabs" role="group" aria-label="编辑器标签">
-            {pickerOpen && <CodingProjectTab id={id} onClose={() => { moveFocus.current = true; setPickerOpen(false) }} />}
-          </div>
-          {pickerOpen && <CodingProjectTabPanel id={id}>{renderProjectPicker}</CodingProjectTabPanel>}
-        </main>
-      </div>
-    </div>
-  )
+export default function Coding() {
+  const route = useDashboardRoute()
+  return <CodingSurface {...route} />
 }
 
-export default function Coding() {
-  const [params, setParams] = useState(routeParams)
-  const [rememberedProject, setRememberedProject] = useState(readCodingProject)
+type Home = { paused: boolean; agentId: string; chatSessionId?: string; projectId?: string; close: () => void }
+type SurfaceProps = { params: URLSearchParams; navigate: (href: string) => void; isCurrent?: () => boolean; home?: Home }
+
+export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProps) {
+  const [members, setMembers] = useState<CodingAgent[]>([])
+  const [bound, setBound] = useState('')
+  const boundProject = home?.projectId
+  const homeAgent = home?.agentId
+  const [localKey] = useState(codingRequestKey)
+  const handoff = home ? localKey : params.get('handoff') || localKey
+  const chatSessionId = home?.chatSessionId || params.get('chat') || undefined
+  const requestedAgent = homeAgent || params.get('agent') || CORE_AGENT_ID
   const [pickerOpen, setPickerOpen] = useState(false)
   const closeProjectPicker = useCallback(() => setPickerOpen(false), [])
   const [projects, setProjects] = useState<CodingProject[]>([])
@@ -80,10 +43,17 @@ export default function Coding() {
   const [caps, setCaps] = useState<CodingCapabilities | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState<{ projectId: string; input: string; mode: CodingMode } | null>(null)
+  const [draft, setDraft] = useState<{ projectId: string; input: string } | null>(null)
   const load = useCallback(async () => {
     setError('')
-    const result = await Promise.allSettled([codingProjects(), codingWorkspaces(), codingRuns(), getSettings(), codingCapabilities(), codingSessions()] as const)
+    const result = await Promise.allSettled([codingProjects(), codingWorkspaces(),
+      homeAgent ? memberCodingRuns(homeAgent) : codingRuns(), getSettings(), codingCapabilities(),
+      homeAgent ? Promise.resolve([]) : codingSessions(), listMaPeers(), boundProject ? listProjectWorkspaceBindings() : Promise.resolve([])] as const)
+    const [, , , , , , roster, bindings] = result
+    if (roster.status === 'fulfilled' && Array.isArray(roster.value)) setMembers(sortAgentPeers(roster.value))
+    if (bindings.status === 'fulfilled') {
+      setBound(bindings.value.find(item => item.projectId === boundProject && item.enabled)?.repositoryId || '')
+    }
     const [p, w, r, settings, capabilities, conversations] = result
     setProjectsLoaded(p.status === 'fulfilled')
     if (p.status === 'fulfilled') setProjects(p.value)
@@ -92,48 +62,36 @@ export default function Coding() {
     if (conversations.status === 'fulfilled') setSessions([...conversations.value].sort((a, b) => b.updatedAt - a.updatedAt))
     if (settings.status === 'fulfilled') setModels(settings.value.models)
     if (capabilities.status === 'fulfilled') setCaps(capabilities.value)
-    const names = ['项目', '工作空间', '任务', '模型设置', '模块状态', '会话']
+    const names = ['项目', '工作空间', '任务', '模型设置', '模块状态', '会话', '成员', '项目绑定']
     setError(result.flatMap((item, i) => item.status === 'rejected' ? [`${names[i]}加载失败：${codingError(item.reason)}`] : []).join('；'))
     setLoading(false)
-  }, [])
+  }, [homeAgent, boundProject])
   useEffect(() => { void load() }, [load])
-  useEffect(() => {
-    const previousTitle = document.title
-    document.title = `AI IDE · ${BRAND.name}`
-    return () => { document.title = previousTitle }
-  }, [])
-  useEffect(() => {
-    const change = () => { setParams(routeParams()); setRememberedProject(readCodingProject()) }
-    window.addEventListener('hashchange', change)
-    return () => window.removeEventListener('hashchange', change)
-  }, [])
   const runId = params.get('run') || ''
   const requestedGlobalProject = params.get('globalProject') || ''
   const selectingProject = params.has('start')
   const workspaceId = params.get('workspace') || ''
   const directory = params.get('directory') || '.'
   const explicitProject = params.has('project') || params.has('run')
-  const projectId = resolveCodingProject(params, runs, rememberedProject)
+  const projectId = useMemo(() => boundProject ? bound : resolveCodingProject(params, runs, homeAgent ? '' : readCodingProject()),
+    [params, runs, bound, boundProject, homeAgent])
   const project = projects.find(item => item.id === projectId && (explicitProject || item.enabled))
-  const isCurrentRoute = () => routeFromHash(window.location.hash) === '/coding' && routeParams().toString() === params.toString()
   useLayoutEffect(() => { setPickerOpen(false) }, [project?.id, selectingProject, workspaceId, directory])
   useEffect(() => {
-    if (!loading && project?.enabled && !project.recentHidden && caps) rememberCodingProject(project.id)
-  }, [loading, project, caps])
+    if (!homeAgent && !loading && project?.enabled && !project.recentHidden && caps) rememberCodingProject(project.id)
+  }, [loading, project, caps, homeAgent])
   useEffect(() => {
     if (loading || !projectsLoaded) return
     const remembered = readCodingProject()
     if (remembered && !projects.some(item => item.id === remembered && item.enabled)) rememberCodingProject('')
   }, [loading, projectsLoaded, projects])
   const open = (item: CodingProject) => {
-    const currentParams = routeParams()
-    if (routeFromHash(window.location.hash) !== '/coding') return
-    if (project ? resolveCodingProject(currentParams, runs, rememberedProject) !== project.id : currentParams.toString() !== params.toString()) return
+    if (isCurrent && !isCurrent()) return
     setPickerOpen(false)
     setProjects(previous => [item, ...previous.filter(p => p.id !== item.id)])
     if (item.id === project?.id) return
     setDraft(null)
-    window.location.hash = codingHref({ projectId: item.id })
+    navigate(codingHref({ projectId: item.id, agentId: requestedAgent }))
   }
   const removeRecent = async (item: CodingProject) => {
     await removeRecentCodingProject(item.id)
@@ -156,6 +114,18 @@ export default function Coding() {
       return items.sort((a, b) => b.updatedAt - a.updatedAt)
     })
   }, [])
+  const roster = caps?.agent && !members.some(item => item.id === caps.agent?.id) ? [caps.agent, ...members] : members
+  const heads = useMemo(() => {
+    if (!homeAgent) return []
+    const seen = new Set<string>()
+    return runs.filter(item => {
+      if (boundProject && item.repositoryId !== bound) return false
+      const key = item.sessionId || item.id
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  }, [runs, homeAgent, boundProject, bound])
   const projectError = !loading && !project && explicitProject ? '找不到编程项目，请选择要打开的项目或工作空间目录。' : ''
   const renderProjectPicker: ProjectPickerContent = menuHost => <CodingProjectPicker
     key={JSON.stringify([workspaceId, directory])}
@@ -176,7 +146,27 @@ export default function Coding() {
   return (
     <PortalAppearanceContext.Provider value="coding-popover rukksh-surface">
       <div data-page="coding" className="coding-page rukksh-surface">
+        {home && <header className="home-code-header">
+          <button type="button" className="sl-chat__icon" aria-label="返回普通对话" title="返回普通对话" onClick={home.close}><AppIcon name="arrow-left" /></button>
+          <strong>{roster.find(item => item.id === homeAgent)?.name || 'Agent'} · 编程</strong>
+          {project && <button className="home-code-project" onClick={() => navigate('#/coding?start=1')} disabled={!!boundProject} title={project.rootPath || project.directory}>
+            <AppIcon name="folder" size={15} /> <span>{project.name}</span>
+          </button>}
+          {heads.length > 0 && <Select size="sm" variant="ghost" searchable label="切换编程会话" align="end"
+            value={runId} placeholder="编程历史" menuMinWidth={260}
+            options={heads.map(item => ({ value: item.id, label: item.prompt,
+              description: projects.find(p => p.id === item.repositoryId)?.name }))}
+            onChange={id => navigate(codingHref({ projectId: heads.find(item => item.id === id)?.repositoryId, runId: id, agentId: requestedAgent }))} />}
+          {project && <a className="home-code-ide" href={codingHref({ projectId: project.id, runId, agentId: requestedAgent, handoff: runId ? undefined : handoff, chatSessionId: runId ? undefined : chatSessionId })} title="在 IDE 打开"><AppIcon name="code" size={16} /> IDE</a>}
+        </header>}
         {project && caps ? <CodingStudio
+          home={!!home}
+          draftKey={JSON.stringify(runId ? [project.id, runId] : [project.id, handoff, requestedAgent, chatSessionId])}
+          paused={!!home?.paused}
+          chatSessionId={chatSessionId}
+          members={roster}
+          requestedAgent={requestedAgent}
+          onChooseAgent={agentId => navigate(codingHref({ projectId: project.id, agentId, globalProjectId: requestedGlobalProject }))}
           key={project.id}
           project={project}
           requestedGlobalProject={requestedGlobalProject}
@@ -192,13 +182,20 @@ export default function Coding() {
           onChooseProject={() => setPickerOpen(true)}
           onCloseProjectPicker={closeProjectPicker}
           projectPicker={pickerOpen ? renderProjectPicker : undefined}
-          onSelectRun={(id, seed) => {
-            if (!isCurrentRoute()) return
+          onSelectRun={(id, seed, agentId) => {
+            if (isCurrent && !isCurrent()) return
             setDraft(seed ? { ...seed, projectId: project.id } : null)
-            window.location.hash = codingHref({ projectId: project.id, runId: id, globalProjectId: requestedGlobalProject })
+            navigate(codingHref({ projectId: project.id, runId: id, agentId: agentId || requestedAgent, globalProjectId: requestedGlobalProject }))
           }}
-        /> : <EmptyCodingStudio key={JSON.stringify([selectingProject, workspaceId, directory])}
-          showAgent={!!caps} agent={caps?.agent} renderProjectPicker={renderProjectPicker} />}
+        /> : boundProject ? (
+          <div className="coding-center-note">{loading ? '正在读取项目目录…' : error || '请先在项目详情中绑定可用的工作目录。'}
+            {!loading && <a className="home-code-ide" href={`#/todos/projects?project=${encodeURIComponent(boundProject)}`}>项目详情</a>}
+          </div>
+        ) : (
+          <main className="coding-studio" key={JSON.stringify([selectingProject, workspaceId, directory])}>
+            <CodingProjectTabPanel>{renderProjectPicker}</CodingProjectTabPanel>
+          </main>
+        )}
       </div>
     </PortalAppearanceContext.Provider>
   )

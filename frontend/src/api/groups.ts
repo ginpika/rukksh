@@ -1,4 +1,5 @@
 import { apiFetch } from './desktop'
+import { clientContext } from './clientEnvironment'
 import { ApiError, requestJson, type TraceSegment } from './client'
 
 export type ProjectWorkspaceBinding = {
@@ -59,6 +60,7 @@ export type GroupView = {
   compacted: boolean
   memoryOff?: boolean
   running: boolean
+  lastInteractionAt?: number
   createdAt: number
   updatedAt: number | null
 }
@@ -178,7 +180,7 @@ export async function streamGroupChat(
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify(req),
+    body: JSON.stringify({ ...req, clientContext: await clientContext() }),
     signal,
   })
   if (!res.ok) {

@@ -46,7 +46,7 @@ public class TodoService {
 
     @Transactional(readOnly=true)
     public Detail detail(String owner, String id) {
-        return new Detail(item(owner,id),store.focusFor(owner,id),store.events(owner,id));
+        return new Detail(item(owner,id),store.focusFor(owner,id),store.events(owner,id),store.linkedSessions(owner,id));
     }
 
     @Transactional(readOnly = true)
@@ -54,6 +54,17 @@ public class TodoService {
         if (state != null && !STATES.contains(state)) throw bad("无效的待办状态");
         return store.list(owner, project, state, blank(query), clock.millis(), limit, offset);
     }
+
+    public List<Item> sessionItems(String owner, String session) {
+        return store.sessionItems(owner,session,clock.millis());
+    }
+
+    /** Exclude the current goal's own output from the evidence digest. */
+    public List<Item> projectSources(String owner, String project, String goal) {
+        return store.projectSources(owner,project,goal,clock.millis());
+    }
+
+    public Item get(String owner, String id) { return item(owner,id); }
 
     @Transactional(readOnly = true)
     public Focus focusDetail(String owner, String id) {
@@ -121,6 +132,8 @@ public class TodoService {
     private Item replaceLocked(String owner, Item t, ItemRequest input) {
         String id = t.id();
         ItemRequest req=validate(input); version(req.version(),t.version());
+        if(t.activeGoalId()!=null && (!req.title().equals(t.title()) || !Objects.equals(req.projectId(),t.projectId())))
+            throw conflict("已委托的待办请先结束项目推进，再修改标题或所属项目");
         String name=project(owner,req.projectId(),t);
         String state=t.state();
         if("idea".equals(state)&&req.plannedOn()!=null) state="ready";
@@ -138,6 +151,7 @@ public class TodoService {
     public Item transition(String owner, String id, TransitionRequest req) {
         store.lock(owner); Item t=item(owner,id);
         if(req==null) throw bad("请指定事项操作"); version(req.version(),t.version());
+        if(t.activeGoalId()!=null) throw conflict("此待办由项目推进管理，请在项目中验收或结束委托");
         String state; String kind; String text;
         switch(req.action()==null?"":req.action()) {
             case "complete" -> { state="done"; kind="completed"; text="完成"; }
@@ -150,10 +164,26 @@ public class TodoService {
             default -> throw bad("未知事项操作");
         }
         if(state.equals(t.state())) return t;
-        long now=clock.millis();
-        store.active(owner).filter(f->f.todoId().equals(id)).ifPresent(f->stopActive(owner,f,now));
-        store.state(owner,t,state,now); store.event(owner,id,kind,text,now);
+        applyState(owner,t,state,kind,text);
         return item(owner,id);
+    }
+
+    /** Change the shared state in the same transaction as a validated project step. Never start a timer. */
+    @Transactional
+    public void projectProgress(String owner,String id,String goal,String state,String message) {
+        store.lock(owner);
+        Item t=item(owner,id);
+        if (!goal.equals(t.activeGoalId())) throw conflict("项目委托已变化");
+        String kind=switch(state) { case "done" -> "completed"; case "dropped" -> "dropped"; default -> "project"; };
+        applyState(owner,t,state,kind,message);
+    }
+
+    private void applyState(String owner,Item task,String state,String kind,String message) {
+        long now=clock.millis();
+        if ("done".equals(state) || "dropped".equals(state))
+            store.active(owner).filter(f->f.todoId().equals(task.id())).ifPresent(f->stopActive(owner,f,now));
+        store.state(owner,task,state,now);
+        store.event(owner,task.id(),kind,message,now);
     }
 
     @Transactional

@@ -90,8 +90,8 @@
 .workspace-files__action:not(:disabled):hover { background: var(--ws-hover); color: var(--ws-text); }
 .workspace-files__action svg { flex: none; }
 
-.workspace-files :is(button, a, pre, [tabindex='-1']):focus-visible {
-  outline: 2px solid var(--ws-focus);
+.workspace-files :is(button:not([role='combobox']), a, pre, [tabindex='-1']):focus-visible {
+  outline: 2px solid var(--sl-focus-line);
   outline-offset: 1px;
 }
 
@@ -114,7 +114,7 @@
 }
 
 .workspace-files__table tr + tr { border-top: 1px solid var(--ws-border); }
-.workspace-files__table tbody tr:is(:hover, :focus-within) { background: var(--ws-subtle); }
+.workspace-files__table tbody tr:is(:hover, :focus-within) { background: var(--ws-hover); }
 
 .workspace-files__table .workspace-files__modified {
   width: 9.5rem;

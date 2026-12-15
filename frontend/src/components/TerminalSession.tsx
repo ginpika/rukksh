@@ -27,7 +27,7 @@ export default function TerminalSession({ scope, terminal, active, onExit, conne
     if (!host.current) return
     let stopped = false, exited = false, fatal = false, after = 0, attempts = 0, reconnectTimer = 0, resizeTimer = 0
     let socket: WebSocket | null = null, delivery = Promise.resolve(), output: { offset: number; reset: boolean } | null = null
-    const term = new Terminal({ cursorBlink: true, disableStdin: true, fontSize: 14, lineHeight: 1.3, fontFamily: 'Consolas, "Noto Sans Mono", monospace', scrollback: 5000, minimumContrastRatio: 4.5, theme: readTerminalTheme(host.current) })
+    const term = new Terminal({ cursorBlink: true, disableStdin: true, fontSize: 14, lineHeight: 1.3, fontFamily: 'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Noto Sans Mono", monospace', scrollback: 5000, minimumContrastRatio: 4.5, theme: readTerminalTheme(host.current) })
     const fit = new FitAddon(); term.loadAddon(fit); term.open(host.current); instance.current = term
     term.textarea?.setAttribute('aria-label', `${terminal.title}命令输入`)
     setError('')

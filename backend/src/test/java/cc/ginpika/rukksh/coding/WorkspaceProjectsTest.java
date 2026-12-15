@@ -50,6 +50,39 @@ class WorkspaceProjectsTest {
         assertEquals(1,projects.projects("alice").size());assertTrue(projects.projects("bob").isEmpty());assertThrows(Exception.class,()->projects.project("bob",first.id()));
         assertEquals("workspace://w1/app",store.repository(first.id(),"alice").path());
     }
+    @Test void projectGitChecksOwnerAndBindingBeforeExecution() {
+        var project = projects.open("alice", new OpenProject("w1", "app", null, false, null));
+        assertEquals("/workspace/app", project.rootPath());
+        clearInvocations(exec);
+        assertThrows(DomainException.class, () -> projects.git("bob", project.id()));
+        when(terminals.targetById("w1")).thenReturn(Optional.of(target(false)));
+        assertThrows(DomainException.class, () -> projects.git("alice", project.id()));
+        verifyNoInteractions(exec);
+    }
+
+    @Test void projectGitUsesWorkspaceRefsAndStopsAtWorkspaceRoot(@TempDir Path temp) throws Exception {
+        var git = new CodingWorkspace(new CodingProps(), json);
+        git.git(temp, "init", "-q");
+        Path workspace = Files.createDirectory(temp.resolve("workspace"));
+        Path app = Files.createDirectory(workspace.resolve("app's folder"));
+        when(exec.run(any(), anyString(), any())).thenAnswer(call -> {
+            var result = cc.ginpika.rukksh.coding.runner.HostCommands.run(List.of("sh", "-c", call.getArgument(1)), workspace, 8, 4096);
+            return new ExecTarget.ExecOutcome(result.exitCode(), result.stdout(), result.stderr(), 1, false, false);
+        });
+        var project = projects.open("alice", new OpenProject("w1", "app's folder", null, false, null));
+        assertEquals(app.toRealPath().toString(), project.rootPath());
+        assertEquals("NONE", projects.git("alice", project.id()).state());
+        git.git(workspace, "init", "-q", "-b", "main");
+        assertEquals(new ProjectGit("OK", "main", "", ""), projects.git("alice", project.id()));
+        git.git(workspace, "-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "commit.gpgSign=false",
+                "commit", "--allow-empty", "-q", "-m", "fixture");
+        String head = git.git(workspace, "rev-parse", "--short=8", "HEAD").strip();
+        git.git(workspace, "checkout", "-q", "-b", "feature/ui", "--track", "main");
+        assertEquals(new ProjectGit("OK", "feature/ui", head, "main"), projects.git("alice", project.id()));
+        git.git(workspace, "checkout", "-q", "--detach");
+        assertEquals(new ProjectGit("OK", "", head, ""), projects.git("alice", project.id()));
+    }
+
     @Test void removingRecentPreservesProjectAndRestoresOnOpen(){
         var request=new OpenProject("w1","app",null,false,null);
         var first=projects.open("alice",request);

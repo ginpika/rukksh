@@ -88,7 +88,19 @@ async function noOverflow(label) {
 try {
   await page.goto('http://balance.test/#/settings')
   await row().getByText('110.0012', { exact: true }).waitFor()
+  const settingsNav = page.getByRole('navigation', { name: '设置分类' })
+  const settingsTabNames = { 'settings-models': '大模型', 'settings-deepseek-web': 'DeepSeek Search' }
+  async function selectSettings(id) {
+    const select = settingsNav.getByRole('combobox')
+    if (await select.isVisible()) {
+      await select.click()
+      await page.getByRole('listbox', { name: '设置分类', exact: true }).getByRole('option', { name: settingsTabNames[id], exact: true }).click()
+    }
+    else await settingsNav.locator('#' + id + '-tab').click()
+  }
+  await selectSettings('settings-deepseek-web')
   await page.locator('#settings-deepseek-web').getByText('22.50', { exact: true }).waitFor()
+  await selectSettings('settings-models')
   await page.getByText('请先保存 API Key', { exact: true }).waitFor()
   assert.equal(queried().some(r => r.path.includes('gateway')), false)
   assert.equal(queried().every(r => r.method === 'GET' && r.body === null && !r.query.includes('key')), true)
@@ -186,7 +198,7 @@ try {
   assert.equal(queried().length, beforeClosed)
   await accountTrigger.click()
   await accountPanel.getByRole('link', { name: '设置' }).click()
-  await page.waitForURL('**/#/settings')
+  assert.equal(new URL(page.url()).hash, '#/')
   await page.locator('[data-page="settings"]').waitFor()
   checks.push('homepage balance uses the official default model; exact multi-currency totals; keyboard dismissal; no polling while closed; settings navigation')
 
@@ -212,7 +224,7 @@ try {
   await accountPanel.screenshot({ path: path.join(output, 'home-account-menu.png') })
 
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.getByRole('button', { name: '展开 Agent 列表' }).click()
+  await page.getByRole('button', { name: '展开会话列表' }).click()
   await accountTrigger.click()
   await summary.getByText('CNY 22.50', { exact: true }).waitFor()
   const bounds = await accountPanel.boundingBox()

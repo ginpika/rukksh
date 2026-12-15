@@ -3,6 +3,19 @@ import type { CodingEvent } from '../../api/coding'
 export function eventData(event: CodingEvent): Record<string, unknown> {
   try { const value: unknown = JSON.parse(event.payload); return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} } catch { return {} }
 }
+/** Commands are requested serially. A resolved request never becomes actionable again on replay. */
+export function pendingCommand(events: CodingEvent[], attempt: number) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event.type !== 'command.requested' && event.type !== 'command.resolved' && event.type !== 'run.finished') continue
+    const row = eventData(event)
+    if (row.attempt !== attempt || row.executionId) continue
+    if (event.type !== 'command.requested' || typeof row.requestId !== 'string' || typeof row.command !== 'string') return null
+    return { requestId: row.requestId, command: row.command }
+  }
+  return null
+}
+
 function argumentsOf(value: unknown): Record<string, unknown> {
   if (typeof value === 'string') { try { return argumentsOf(JSON.parse(value)) } catch { return {} } }
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -39,7 +52,7 @@ export function codingTimeline(events: CodingEvent[]): TimelineItem[] {
       if (!tool) { tool = { kind: 'tool', id: event.id, attempt, tool: String(row.tool || ''), args: {}, status: 'RUNNING', result: '' }; tools.set(key, tool); items.push(tool) }
       if (row.args != null) tool.args = argumentsOf(row.args)
       if (event.type !== 'tool.started') { tool.status = String(row.status || 'DONE'); tool.result = String(row.result || row.error || '') }
-    } else if (['input.received', 'context.compacted', 'validation.finished', 'response.truncated', 'plan.approved'].includes(event.type)) {
+    } else if (['input.received', 'context.compacted', 'validation.finished', 'response.truncated'].includes(event.type)) {
       items.push({ kind: 'event', id: event.id, event })
     }
   }

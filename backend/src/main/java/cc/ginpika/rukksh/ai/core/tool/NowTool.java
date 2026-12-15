@@ -24,7 +24,7 @@ public class NowTool implements AiTool {
 
     @Override
     public String description() {
-        return "获取当前本地日期时间（格式 yyyy-MM-dd HH:mm:ss）。当需要知道「此刻是何时」时调用，"
+        return "获取服务器当前日期时间（格式 yyyy-MM-dd HH:mm:ss）。当需要知道「此刻是何时」时调用，"
                 + "例如判断某项按节拍该不该做、或给事件标注时间。无需参数。";
     }
 

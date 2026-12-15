@@ -9,13 +9,17 @@ import BrowserWorkspace from '../components/BrowserWorkspace'
 import SnapshotReader from '../components/SnapshotReader'
 import SnapshotImageExport from '../components/SnapshotImageExport'
 import SnapshotRename from '../components/SnapshotRename'
-import { useDashboardTabTitle } from './dashboard/dashboardContext'
+import { useConfirmDialog } from '../components/useConfirmDialog'
+import { useDashboardRoute, useDashboardTabTitle, useDashboardWindow } from './dashboard/dashboardContext'
 import './knowledge.css'
 
 const stamp = (time: number) => new Date(time).toLocaleString()
 const TAB_STORAGE_KEY = 'rukksh.snapshots.tab'
 
 export default function Snapshots({ id }: { id?: string }) {
+  const { navigate } = useDashboardRoute()
+  const inWindow = Boolean(useDashboardWindow()?.inWindow)
+  const { confirm: confirmDelete, dialog: deleteConfirmDialog } = useConfirmDialog()
   const [tab, setTab] = useState<'capture' | 'library'>(() => {
     // A detail may also be opened directly from chat or search; returning should show its library.
     if (id) return 'library'
@@ -65,8 +69,12 @@ export default function Snapshots({ id }: { id?: string }) {
   }
 
   return <div className="kn-page kn-page--wide">
+    {deleteConfirmDialog}
     <div className="kn-head">
-      <p className="kn-head__desc">将有价值的网页保存为可阅读、可核查的本地知识。</p>
+      <div>
+        <h2 className="kn-head__title">网页快照</h2>
+        <p className="kn-head__desc">将有价值的网页保存为可阅读、可核查的本地知识。</p>
+      </div>
       {!id && <div className="kn-tabs" role="tablist" aria-label="快照入口">
         <button type="button" role="tab" aria-selected={tab === 'capture'} onClick={() => setTab('capture')} className="kn-tab">从网页获取</button>
         <button type="button" role="tab" aria-selected={tab === 'library'} onClick={() => setTab('library')} className="kn-tab">快照库</button>
@@ -82,14 +90,14 @@ export default function Snapshots({ id }: { id?: string }) {
         <p className="kn-snap__desc">{item.summary || item.rationale}</p>
         <div className="kn-snap__meta"><span>{stamp(item.capturedAt)}</span><span>{INDEX_LABEL[item.indexStatus] || item.indexStatus}</span><span>{item.claims.length} 条蒸馏论点</span></div>
       </article>)}</div> : <div className="kn-empty"><strong>这里还没有快照</strong>输入一个网页地址，或让会话中的 Agent 在研究时保存有价值的网页。</div>}
-      <div className="kn-pager">
+      {(page > 1 || items.length >= 20) && <div className="kn-pager">
         <button type="button" className="kn-btn kn-btn--sm" disabled={page === 1 || loading} onClick={() => setPage(p => p - 1)}>上一页</button>
         <span className="kn-hint">第 {page} 页</span>
         <button type="button" className="kn-btn kn-btn--sm" disabled={items.length < 20 || loading} onClick={() => setPage(p => p + 1)}>下一页</button>
-      </div>
+      </div>}
     </>}
     {id && !loading && selected && <>
-      <a href="#/snapshots" className="kn-article__back">← 返回快照库</a>
+      {!inWindow && <a href="#/snapshots" className="kn-article__back">← 返回快照库</a>}
       <section className="kn-card" style={{ marginTop: '.75rem' }}>
         <div className="kn-card__body kn-stack">
           {selected.indexStatus === 'reset' && <p className="kn-hint">知识索引已清空，网页原件仍保留。重新入库后可生成向量。</p>}
@@ -111,9 +119,15 @@ export default function Snapshots({ id }: { id?: string }) {
             <button type="button" className="kn-btn kn-btn--sm" disabled={busy} onClick={() => void action(async () => setSelected(await toggleSnapshot(selected.id, !selected.enabled)))}>{selected.enabled ? '停用检索' : '启用检索'}</button>
             {selected.enabled && <button type="button" className="kn-btn kn-btn--sm" disabled={busy || selected.indexStatus === 'indexing' || selected.indexStatus === 'reset'} onClick={() => void action(async () => setSelected(await indexSnapshot(selected.id)))}>重新生成向量</button>}
             {selected.docId && <a href={`#/analyze?doc=${selected.docId}`} className="kn-btn kn-btn--sm">审核图谱提取</a>}
-            <button type="button" className="kn-btn kn-btn--sm kn-btn--danger" style={{ marginLeft: 'auto' }} disabled={busy} onClick={() => {
-              if (!window.confirm('删除此快照及其检索分块、向量和来源关系？')) return
-              void action(async () => { await deleteSnapshot(selected.id); window.location.hash = '#/snapshots' })
+            <button type="button" className="kn-btn kn-btn--sm kn-btn--danger" style={{ marginLeft: 'auto' }} disabled={busy} onClick={async () => {
+              const ok = await confirmDelete({
+                title: '删除网页快照？',
+                description: `将删除「${selected.title}」及其检索分块、向量和来源关系，无法恢复。`,
+                confirmLabel: '删除快照',
+                danger: true,
+              })
+              if (!ok) return
+              void action(async () => { await deleteSnapshot(selected.id); navigate('#/snapshots') })
             }}>删除快照</button>
           </div>
           <p className="kn-detail__hash">SHA-256 · {selected.contentHash}</p>

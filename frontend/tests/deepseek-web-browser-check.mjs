@@ -68,6 +68,16 @@ await context.route('**/*', async route => {
   await route.fulfill({ json: [] })
 })
 const panel = page.locator('#settings-deepseek-web')
+async function openWebSettings() {
+  const nav = page.getByRole('navigation', { name: '设置分类' })
+  await nav.waitFor()
+  const select = nav.getByRole('combobox')
+  if (await select.isVisible()) {
+    await select.click()
+    await page.getByRole('listbox', { name: '设置分类', exact: true }).getByRole('option', { name: 'DeepSeek Search', exact: true }).click()
+  }
+  else await nav.getByRole('tab', { name: 'DeepSeek Search' }).click()
+}
 const keyInput = panel.locator('input[type="password"]')
 const lastSave = () => requests.filter(r => r.path === '/api/settings/deepseek-web' && r.method === 'PUT').at(-1)
 async function noOverflow(label) {
@@ -76,9 +86,10 @@ async function noOverflow(label) {
 }
 try {
   await page.goto('http://deepseek.test/#/settings')
+  await openWebSettings()
   await panel.getByRole('button', { name: '保存联网检索配置' }).waitFor()
   await keyInput.fill('fixture-secret')
-  await panel.getByRole('checkbox', { name: '在首页 FAST 搜索中使用' }).check()
+  await panel.getByRole('checkbox', { name: '开启首页网页搜索' }).check()
   await panel.getByRole('button', { name: '保存联网检索配置' }).click()
   await panel.getByText('DeepSeek Search / Fetch 配置已保存', { exact: true }).waitFor()
   assert.equal(lastSave().data.fastEnabled, true); assert.equal(lastSave().data.ragEnabled, false)
@@ -113,6 +124,7 @@ try {
   assert.equal(await page.getByRole('region', { name: '网页搜索结果' }).locator('b').count(), 0)
   assert.equal(await page.getByText('未找到与「web」相符的结果。').count(), 0)
   await page.evaluate(() => { location.hash = '#/settings' })
+  await openWebSettings()
   await keyInput.waitFor(); assert.equal(await keyInput.inputValue(), 'pending-draft')
   await panel.getByRole('button', { name: '放弃修改' }).click()
   checks.push('credential clearing is an explicit draft; drafts survive navigation; remote-only results and safe text rendering')
@@ -144,6 +156,7 @@ try {
       localStorage.setItem('rukksh.theme.v4', JSON.stringify(state)); location.hash = '#/settings'
     }, theme)
     await page.reload()
+    await openWebSettings()
     await panel.getByRole('button', { name: '保存联网检索配置' }).waitFor()
     await panel.scrollIntoViewIfNeeded()
     await noOverflow(theme + ' desktop')

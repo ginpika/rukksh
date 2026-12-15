@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
+import { AppIcon } from '../../components/AppIcon'
+import { Switch } from '../../components/Switch'
+import { useConfirmDialog } from '../../components/useConfirmDialog'
 import { useDraftState } from '../../components/windowState'
 import { ApiError, requestJson, listProjects, type Project } from '../../api/client'
 
@@ -28,6 +31,7 @@ export default function AutonomyPanel({ agent }: { agent: string }) {
   const [projects, setProjects] = useState<Project[]>([])
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
+  const { confirm: confirmRetire, dialog: retireDialog } = useConfirmDialog()
   const load = useCallback(async (signal?: AbortSignal) => {
     const view = await requestJson<State>(path, { signal })
     if (!signal?.aborted) { setData(view); initialize(view.policy) }
@@ -71,25 +75,36 @@ export default function AutonomyPanel({ agent }: { agent: string }) {
       <label key={key}><span><input type="radio" name="mode" checked={policy.mode === key}
         onChange={() => setPolicy({ ...policy, mode: key })} /> <strong>{label}</strong></span><p>{detail}</p></label>)}</div>
     <p>自动运行还需开启心跳。手动模式不影响普通对话和个人记忆。</p>
-    <div className="ad-autonomy-grid">{budgets.map(([key, title]) =>
-      <label key={key}>{title}<input className="ad-input" required type="number" min="0"
+    <div className="ad-autonomy-grid ad-autonomy-budgets">{budgets.map(([key, title]) =>
+      <label key={key}><span>{title}</span><input className="ad-input" required type="number" min="0"
         max={key === 'dailyLimit' ? 1440 : key === 'dailyTokens' ? 1_000_000_000 : undefined}
         step={key === 'dailyCost' ? 'any' : 1} value={Number.isFinite(policy[key]) ? policy[key] : ''}
         onChange={e => setPolicy({ ...policy, [key]: e.target.valueAsNumber })} /></label>)}</div>
     <p>每次自动唤醒前检查当日累计值，已开始的调用可能超出预算。次数或 Token 填 0 会暂停自动唤醒。金额填 0 关闭费用限制，启用后遇到缺失人民币价格将暂停后续唤醒。</p>
     <div className="ad-autonomy-actions"><button type="submit" className="ad-btn ad-btn--primary">保存策略</button>
       {dirty && <button type="button" className="ad-btn" onClick={discard}>放弃修改</button>}
-      {!data.available && <span>自动唤醒已暂停</span>}
+      {!data.available && <span className="ad-autonomy__paused">自动唤醒已暂停</span>}
       {reload}</div>
     </form>
     <div role="status">{feedback}</div>
-    <details><summary>按项目管理经验</summary>
-      {projectsFailed ? <p>项目列表读取失败，请重新读取。</p> : !projects.length && <p>暂无项目</p>}
-      {projects.map(p => <label key={p.id}><input type="checkbox" checked={!data.excluded.includes(p.id)}
-        onChange={e => void submit(e.target.checked ? 'enable' : 'disable', 0, p.id)} /> {p.name}</label>)}
+    <details className="sl-disclosure"><summary><AppIcon name="chevron-right" size={14} className="sl-disclosure__chevron" /><span>按项目管理经验</span></summary>
+      {projectsFailed ? <p>项目列表读取失败，请重新读取。</p> : !projects.length && <p className="ad-empty">暂无项目</p>}
+      <div className="ad-autonomy-projects">
+        {projects.map(p => (
+          <Switch
+            key={p.id}
+            size="sm"
+            checked={!data.excluded.includes(p.id)}
+            disabled={busy}
+            label={p.name}
+            onChange={checked => void submit(checked ? 'enable' : 'disable', 0, p.id)}
+          />
+        ))}
+      </div>
     </details>
     <h3>经验审阅 · {data.lessons.length}</h3>
     <p>自评仅供参考。确认后按场景匹配，核心原则在所属范围常驻。停用后不再注入。</p>
+    {!data.lessons.length && <p className="ad-empty">暂无待审阅或已沉淀的经验。</p>}
     {data.lessons.map(l => <article key={l.id}>
       <small>#{l.id} · {l.project_id ? projects.find(p => p.id === l.project_id)?.name ?? l.project_id : '通用'} ·
         {l.status === 'hypothesis' ? '待审阅' : l.status === 'validated' ? '已确认' : '核心原则'} · 自评有效 {l.helped} / 有害 {l.harmed}</small>
@@ -101,7 +116,15 @@ export default function AutonomyPanel({ agent }: { agent: string }) {
         {l.status === 'hypothesis' ? '确认经验' : '设为核心原则'}</button>}
         <button className="ad-btn" onClick={() => setEditing({ id: l.id, action: 'correct', text: l.principle })}>纠正</button>
         {l.project_id && <button className="ad-btn" onClick={() => setEditing({ id: l.id, action: 'publish', text: '' })}>另存为通用</button>}
-        <button className="ad-btn ad-btn--danger" onClick={() => void submit('retire', l.id)}>停用</button></div>
+        <button type="button" className="ad-btn ad-btn--danger" onClick={async () => {
+          const ok = await confirmRetire({
+            title: '停用这条经验原则？',
+            description: `停用后「${l.principle.slice(0, 60)}${l.principle.length > 60 ? '…' : ''}」将不再注入对话与后台唤醒上下文。`,
+            confirmLabel: '确认停用',
+            danger: true,
+          })
+          if (ok) void submit('retire', l.id)
+        }}>停用</button></div>
       {editing?.id === l.id && <form onSubmit={event => {
         event.preventDefault()
         void submit(editing.action, l.id, editing.text.trim())
@@ -116,16 +139,18 @@ export default function AutonomyPanel({ agent }: { agent: string }) {
       </form>}
     </article>)}
     <h3>待核对的工具操作 · {data.uncertain.length}</h3>
+    {!data.uncertain.length && <p className="ad-empty">暂无需要人工核对的工具操作。</p>}
     {data.uncertain.map(row => <article key={row.id}><strong>#{row.id} · {row.tool} · {new Date(row.startedAt).toLocaleString()}</strong>
-      <details><summary>核对会话及工具参数</summary><p>{row.sessionId}</p><pre>{row.args}</pre></details>
+      <details className="sl-disclosure"><summary><AppIcon name="chevron-right" size={14} className="sl-disclosure__chevron" /><span>核对会话及工具参数</span></summary><p>{row.sessionId}</p><pre className="scrollbar-slim">{row.args}</pre></details>
       <p>{row.error}。请先核对外部结果，以下操作只更新记录。</p>
       <div><button className="ad-btn" onClick={() => void submit('completed', row.id)}>确认已完成</button>
         <button className="ad-btn" onClick={() => void submit('failed', row.id)}>确认未完成</button></div></article>)}
     <h3>最近自动唤醒</h3>
-    {!data.beats.length && <p>暂无自动唤醒记录。</p>}
+    {!data.beats.length && <p className="ad-empty">暂无自动唤醒记录。</p>}
     {data.beats.map(b => <article key={b.run_id}>
       <strong>{new Date(b.started_at).toLocaleString()} · {b.reason}</strong>
       <p>{b.status} · 派发 {b.agent_count ?? 0} 次 · {b.tokens} Token · {b.unpriced ? '计价不完整' : '约 ¥' + b.cost.toFixed(4)} {b.note}</p>
     </article>)}
+    {retireDialog}
   </fieldset>
 }

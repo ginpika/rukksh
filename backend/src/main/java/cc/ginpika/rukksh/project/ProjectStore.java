@@ -121,6 +121,10 @@ public class ProjectStore {
         return jdbc.update("DELETE FROM project WHERE id = ?", id);
     }
 
+    public int deleteVisible(String id, String userId) {
+        return jdbc.update("DELETE FROM project WHERE id=? AND (user_id IS NULL OR user_id=?)", id, userId);
+    }
+
     /** 读取项目关联的 Agent 成员 ID 清单（按顺序） */
     public List<String> members(String projectId) {
         if (projectId == null || projectId.isBlank()) {

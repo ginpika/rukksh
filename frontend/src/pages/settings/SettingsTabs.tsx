@@ -1,4 +1,5 @@
-import type { KeyboardEvent, ReactNode } from 'react'
+import { useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { Select } from '../../components/Select'
 
 type Tab = { id: string; text: string }
 
@@ -7,8 +8,13 @@ export default function SettingsTabs({ items, active, onChange }: {
   active: string
   onChange: (id: string) => void
 }) {
-  function select(id: string, control: HTMLElement) {
-    if (id !== active) control.closest('main')?.scrollTo({ top: 0 })
+  const navRef = useRef<HTMLElement>(null)
+
+  function select(id: string, control?: HTMLElement | null) {
+    if (id !== active) {
+      const host = control ?? navRef.current
+      host?.closest('.sl-page__main, main')?.scrollTo({ top: 0 })
+    }
     onChange(id)
   }
 
@@ -28,11 +34,15 @@ export default function SettingsTabs({ items, active, onChange }: {
   }
 
   return (
-    <nav className="sl-settings__navigation" aria-label="设置分类">
-      <select aria-label="设置分类" aria-controls={active} value={active}
-        onChange={event => select(event.currentTarget.value, event.currentTarget)}>
-        {items.map(item => <option key={item.id} value={item.id}>{item.text}</option>)}
-      </select>
+    <nav ref={navRef} className="sl-settings__navigation" aria-label="设置分类">
+      <Select
+        label="设置分类"
+        size="sm"
+        className="sl-settings__mobile-select"
+        value={active}
+        onChange={value => select(value)}
+        options={items.map(item => ({ value: item.id, label: item.text }))}
+      />
       <div className="sl-settings__tabs" role="tablist" aria-label="设置分类" aria-orientation="vertical">
         {items.map((item, index) => (
           <button

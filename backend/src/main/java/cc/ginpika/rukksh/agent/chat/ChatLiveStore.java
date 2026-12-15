@@ -47,6 +47,7 @@ public class ChatLiveStore {
         private int round;
         private int reasoningBeforeRound;
         private volatile boolean running = true;
+        private boolean stopped;
         private String error;
 
         private Run(String sessionId, long userMessageId, String userText) {
@@ -161,6 +162,10 @@ public class ChatLiveStore {
     /** 生成收尾（正常完成、或用户停止后部分回答已落库）：落定最终正文并广播整份快照，随后移除在途状态。
      *  finalContent 为 null 表示以此刻已产出的部分为准（停止时正文可能没有、也可能只有半截） */
     public ChatDtos.LiveRun finish(Run run, String finalContent) {
+        return finish(run, finalContent, false);
+    }
+
+    public ChatDtos.LiveRun finish(Run run, String finalContent, boolean stopped) {
         ChatDtos.LiveRun snapshot;
         synchronized (run) {
             if (finalContent != null) {
@@ -168,6 +173,7 @@ public class ChatLiveStore {
                 run.content.append(finalContent);
             }
             run.running = false;
+            run.stopped = stopped;
             run.activeTools.clear();
             snapshot = snapshotOf(run);
             broadcast(run, "done", snapshot);
@@ -252,12 +258,12 @@ public class ChatLiveStore {
     private static ChatDtos.LiveRun snapshotOf(Run run) {
         return new ChatDtos.LiveRun(run.sessionId, run.running, run.userText, run.userMessageId,
                 run.content.toString(), run.reasoning.toString(), List.copyOf(run.trace), run.error,
-                List.copyOf(run.steers), List.copyOf(run.interims), run.round, List.copyOf(run.activeTools.values()));
+                List.copyOf(run.steers), List.copyOf(run.interims), run.round, List.copyOf(run.activeTools.values()), run.stopped);
     }
 
     private static ChatDtos.LiveRun notRunning(String sessionId) {
         return new ChatDtos.LiveRun(sessionId, false, null, null, "", "", List.of(), null,
-                List.of(), List.of(), 0, List.of());
+                List.of(), List.of(), 0, List.of(), false);
     }
 
     private static String nullToEmpty(String s) {

@@ -27,6 +27,16 @@ class CodingStoreTest {
         var repo=store.register("alice","Repo","/fixture/repo",null,null);
         run=store.create("alice",new StartRun(repo.id(),"Fix a bug",null,Mode.EDIT,Runner.DOCKER,10),10);
     }
+    @Test void sharedPresenceExcludesCodingAndFinishedTasks() {
+        var tasks = new cc.ginpika.rukksh.agent.runtime.TaskStore(jdbc);
+        assertTrue(tasks.workingAgentIds().isEmpty());
+        jdbc.update("INSERT INTO task(kind,status,agent_id) VALUES ('session','running','a'),"
+                + "('plan','pending','a'),('subagent','done','b'),('session','failed','c')");
+        assertEquals(java.util.List.of("a"), tasks.workingAgentIds());
+        jdbc.update("UPDATE task SET status='done' WHERE agent_id='a'");
+        assertTrue(tasks.workingAgentIds().isEmpty());
+    }
+
     @Test void repositoryAndRunOwnershipAreEnforcedAtQueryBoundary(){
         assertNull(store.run(run.id(),"bob"));assertTrue(store.runs("bob").isEmpty());assertTrue(store.repositories("bob").isEmpty());
         assertNull(store.repository(run.repositoryId(),"bob"));assertEquals(run.id(),store.run(run.id(),"alice").id());
@@ -48,6 +58,15 @@ class CodingStoreTest {
         store.phase(run.id(),"COMPLETED",null);assertEquals(1,store.activities("alice",null).getFirst().done());
         store.nextAttempt(run.id());store.phase(run.id(),"QUEUED",null);
         assertTrue(store.activities("alice",null).getFirst().working());
+    }
+    @Test void anotherViewCannotResumeAnOldPlanAfterANewTurnHasStarted() {
+        var first=store.create("alice",new StartRun(run.repositoryId(),"分析",null,Mode.PLAN,Runner.DOCKER,0),0);
+        store.phase(first.id(),"REVIEWABLE",null);
+        var plan=store.runInternal(first.id());
+        store.create("alice",new StartRun(run.repositoryId(),"新目标",null,Mode.PLAN,Runner.DOCKER,0,plan.sessionId()),0);
+        assertThrows(DomainException.class,()->store.queueResume(plan,"旧指令","USER",null,Mode.EDIT,null,false));
+        assertEquals(1,store.runInternal(plan.id()).attempt());
+        assertTrue(store.pendingInputs(plan.id()).isEmpty());
     }
     @Test void taskAndCodingPhaseChangeTogether(){
         store.phase(run.id(),"REVIEWABLE",null);assertEquals("suspended",jdbc.queryForObject("SELECT status FROM task WHERE id=?",String.class,run.taskId()));

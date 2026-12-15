@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.runtime;
 
+import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.agent.chat.ChatTrace;
 import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import cc.ginpika.rukksh.agent.context.ChatProtocol;
@@ -240,6 +241,25 @@ public class AgentRuntime {
                 : (contextProps != null ? Math.max(0, contextProps.getMaxToolRounds()) : 0);
         int resolvedRetries = contextProps != null ? Math.max(0, contextProps.getMaxModelRetries()) : DEFAULT_MAX_RETRIES;
         var hooks = new ModelLoop.Hooks() {
+            private final java.util.Set<String> privateCalls = new java.util.HashSet<>();
+
+            // Keep live tool results in the model loop only. Both chat modes persist these traces.
+            private JsonNode forTrace(JsonNode message) {
+                if ("tool".equals(message.path("role").asText())
+                        && privateCalls.contains(message.path("tool_call_id").asText())) {
+                    return ((ObjectNode) message).deepCopy().put("content", ClientEnvironmentTool.REDACTED);
+                }
+                return message;
+            }
+
+            private String boundTraceBody(ObjectNode body) {
+                if (privateCalls.isEmpty()) return truncateTrace(body);
+                ObjectNode trace = body.objectNode().setAll(body);
+                ArrayNode messages = trace.putArray("messages");
+                body.path("messages").forEach(message -> messages.add(forTrace(message)));
+                return truncateTrace(trace);
+            }
+
             @Override public int maxRounds() { return resolvedMaxRounds; }
             @Override public int maxRequestRetries() { return resolvedRetries; }
             @Override public int maxOutputContinuations() { return DEFAULT_MAX_OUTPUT_CONTINUATIONS; }
@@ -281,10 +301,11 @@ public class AgentRuntime {
             @Override public void requested(int round, JsonNode call) {
                 String name = call.path("function").path("name").asText("");
                 String args = call.path("function").path("arguments").asText("");
+                if (ClientEnvironmentTool.NAME.equals(name)) privateCalls.add(call.path("id").asText(""));
                 spec.runState().trace.add(new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, round));
                 if (spec.listener() != null) { spec.listener().tool(name, args); }
             }
-            @Override public void message(JsonNode message) { spec.runState().toolRounds.add(message); }
+            @Override public void message(JsonNode message) { spec.runState().toolRounds.add(forTrace(message)); }
             @Override public void interjection() {
                 spec.runState().toolRounds.add(spec.body().objectNode().put(ChatTrace.INTERJECTION_MARKER, true));
             }
@@ -309,7 +330,7 @@ public class AgentRuntime {
     }
 
     /** 防止 20 轮工具调用在 RunState.llmCalls 与 chat_message.context 中产生 O(N²) 内存与 SQLite 膨胀。 */
-    private static String boundTraceBody(ObjectNode body) {
+    private static String truncateTrace(ObjectNode body) {
         String raw = body.toString();
         if (raw.length() <= TRACE_BODY_CAP_CHARS) {
             return raw;

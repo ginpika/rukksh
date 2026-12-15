@@ -18,11 +18,12 @@ export function TodoList({ title, items, empty, overdue, activeTodo, today, busy
         return (
           <li className={`todo-item${done ? ' todo-item--done' : ''}`} data-running={running || undefined} key={item.id}>
             <button className="todo-check" type="button" aria-label={`${done ? '重新打开' : '完成'}：${item.title}`} aria-pressed={done}
-              disabled={busy} onClick={() => onComplete(item)}><span>{done && <AppIcon name="check" size={12} />}</span></button>
+              disabled={busy || !!item.activeGoalId} title={item.activeGoalId ? "请在项目中验收" : undefined} onClick={() => onComplete(item)}><span>{done && <AppIcon name="check" size={12} />}</span></button>
             <div className="todo-item-body">
               <button type="button" className="todo-item-title" onClick={() => onDetail(item.id)}>{item.title}</button>
               <div className="todo-item-meta">
                 {item.projectId && <span className="todo-tag"><AppIcon name="folder" size={12} />{item.projectName ?? '关联项目'}{item.projectStatus !== 'active' ? ' · 已停用' : ''}</span>}
+                {item.activeGoalId && <span className="todo-tag">项目推进中</span>}
                 {running && <span className="todo-active-label"><i />计时中</span>}
                 {item.plannedOn && !done && (overdue || later) && <time dateTime={item.plannedOn}>计划 {item.plannedOn}</time>}
                 {item.spentMillis > 0 && <span><AppIcon name="clock" size={12} />{duration(item.spentMillis)}</span>}

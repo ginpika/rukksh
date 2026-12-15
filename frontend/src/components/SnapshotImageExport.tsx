@@ -69,7 +69,7 @@ export default function SnapshotImageExport({ snapshot, onError }: { snapshot: W
       </button>
     </div>
     <div className="space-y-5 p-5 sm:p-6">
-      {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-400/30 bg-red-400/5 p-3 text-sm text-fg"><p>{error}</p>{!catalog && <button type="button" className={WEB_BUTTON} disabled={loading} onClick={() => { setLoading(true); setError(null); setRetry(value => value + 1) }}>重新读取</button>}</div>}
+      {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/35 bg-danger-soft p-3 text-sm text-fg"><p>{error}</p>{!catalog && <button type="button" className={WEB_BUTTON} disabled={loading} onClick={() => { setLoading(true); setError(null); setRetry(value => value + 1) }}>重新读取</button>}</div>}
       {loading ? <p role="status" className="py-8 text-center text-sm text-muted">正在整理快照中的图片…</p> : catalog && <>
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[['图片位置', catalog.totalOccurrences.toLocaleString()], ['独立图片', catalog.imageCount.toLocaleString()], ['GIF 动画', gifs.toLocaleString()], ['导出图片大小', fileSize(catalog.totalBytes)]].map(([label, value]) => <div key={label} className="rounded-lg bg-fg/5 px-4 py-3"><dt className="text-xs text-faint">{label}</dt><dd className="mt-1 text-xl font-semibold tabular-nums text-fg">{value}</dd></div>)}

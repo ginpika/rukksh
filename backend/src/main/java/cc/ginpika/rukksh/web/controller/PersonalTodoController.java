@@ -58,7 +58,7 @@ public class PersonalTodoController {
                             @RequestBody NoteRequest body) { return todos.saveNote(owner(request),day,zone,body); }
 
     /** New private data is always scoped to the authenticated person, never supplied by a client. */
-    private static String owner(HttpServletRequest request) {
+    static String owner(HttpServletRequest request) {
         if(request.getAttribute(SsoInterceptor.ATTR) instanceof SsoUser user && user.getId()!=null&&!user.getId().isBlank()) return user.getId();
         throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"需要登录");
     }

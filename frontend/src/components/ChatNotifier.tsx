@@ -97,7 +97,7 @@ function NoticeCard({
         type="button"
         onClick={() => onOpen(notice)}
         title="点击前往会话"
-        className={`flex w-72 cursor-pointer gap-2.5 rounded-xl border border-line border-l-4 border-l-accent bg-bg/95 py-3 pl-3.5 pr-8 text-left shadow-lg backdrop-blur-md transition hover:border-line-strong ${answered ? 'items-center' : 'items-start'}`}
+        className={`flex w-72 max-w-[calc(100vw-2rem)] cursor-pointer gap-2.5 rounded-xl border border-line border-l-4 border-l-accent bg-bg/95 py-3 pl-3.5 pr-9 text-left shadow-lg backdrop-blur-md transition hover:border-line-strong focus-visible:outline-2 focus-visible:outline-accent ${answered ? 'items-center' : 'items-start'}`}
       >
         {answered ? (
           <>
@@ -122,7 +122,7 @@ function NoticeCard({
         type="button"
         onClick={() => onClose(notice.id)}
         aria-label="关闭通知"
-        className={`absolute right-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-hint transition hover:bg-fg/[0.06] hover:text-fg ${answered ? 'top-1/2 -translate-y-1/2' : 'top-1.5'}`}
+        className={`absolute right-1.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-hint transition hover:bg-fg/[0.08] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent ${answered ? 'top-1/2 -translate-y-1/2' : 'top-1.5'}`}
       >
         <AppIcon name="close" className="h-3 w-3" />
       </button>
@@ -133,7 +133,7 @@ function NoticeCard({
 /**
  * 全站通知器：挂在 App 根节点下（每个路由都渲染），大模型答完或会话被投递新消息时弹气泡。
  */
-export default function ChatNotifier() {
+export default function ChatNotifier({ onOpenHome }: { onOpenHome?: () => void }) {
   const [notices, setNotices] = useState<Notice[]>([])
 
   /** 弹一条气泡；同一会话已有气泡挂在屏上就不重复弹 */
@@ -189,17 +189,18 @@ export default function ChatNotifier() {
   const open = useCallback(
     (n: Notice) => {
       requestOpenSession(n.id)
-      window.location.hash = '#/'
+      if (onOpenHome) onOpenHome()
+      else window.location.hash = '#/'
       dismiss(n.id)
     },
-    [dismiss],
+    [dismiss, onOpenHome],
   )
 
   if (notices.length === 0) return null
 
   return (
     /* 左上角、顶栏之下：避开导航，不挡操作；容器不接事件，只有气泡本身可点 */
-    <div className="pointer-events-none fixed left-4 top-[72px] z-[65] flex flex-col gap-2">
+    <div className="rukksh-surface pointer-events-none fixed left-4 top-[72px] z-[65] flex max-w-[calc(100vw-2rem)] flex-col gap-2 !bg-transparent">
       {notices.map((n) => (
         <NoticeCard key={n.id} notice={n} onOpen={open} onClose={dismiss} />
       ))}

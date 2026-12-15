@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.shared.error.DomainException;
 
 import cc.ginpika.rukksh.agent.member.AgentDirectory;
@@ -238,7 +239,7 @@ public class ChatContextSources {
     }
 
     public static boolean preservesToolResult(String toolName) {
-        return !TOOL_NAME.equals(toolName) && !ReadSubagentRunTool.NAME.equals(toolName)
+        return !ClientEnvironmentTool.NAME.equals(toolName) && !TOOL_NAME.equals(toolName) && !ReadSubagentRunTool.NAME.equals(toolName)
                 && !DelegateSubagentTool.NAME.equals(toolName);
     }
 

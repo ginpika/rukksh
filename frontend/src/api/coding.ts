@@ -1,16 +1,17 @@
-import { requestJson, ApiError, type WorkspaceDirView, type WorkspaceFileView } from './client'
+import { requestJson, ApiError, type WorkspaceDirView, type WorkspaceFileView, type StatsBucket, type StatsTotals } from './client'
 import { apiFetch } from './desktop'
 
-export type CodingMode = 'PLAN' | 'EDIT' | 'EXECUTE'
+export type CodingMode = 'PLAN' | 'EDIT' | 'EXECUTE' | 'INTERACTIVE'
 export type CodingRunner = 'DOCKER' | 'LOCAL' | 'WORKSPACE'
 export type CodingWorkspace = { id: string; name: string; kind: string; enabled: boolean; workdir: string | null }
-export type CodingProject = { id: string; name: string; workspaceId: string; workspaceName: string; kind: string; directory: string; validationCommand: string | null; enabled: boolean; createdAt: number; recentHidden?: boolean }
+export type CodingProject = { id: string; name: string; workspaceId: string; workspaceName: string; kind: string; directory: string; validationCommand: string | null; enabled: boolean; createdAt: number; recentHidden?: boolean; rootPath?: string }
+export type ProjectGit = { state: 'OK' | 'NONE' | 'MISSING'; branch: string | null; commit: string | null; upstream: string | null }
 export type CodingRepository = { id: string; name: string; path: string; projectId: string | null; validationCommand: string | null }
 export type CodingRun = {
   id: string; taskId: number; repositoryId: string; prompt: string; modelId: string | null
   mode: CodingMode; runner: CodingRunner; status: string; attempt: number; round: number
   answer: string | null; error: string | null; validationStatus: string; artifactHash: string | null
-  createdAt: number; updatedAt: number; sessionId?: string | null
+  createdAt: number; updatedAt: number; sessionId?: string | null; agentId?: string; chatSessionId?: string | null
 }
 export type CodingSession = { id: string; repositoryId: string; title: string; lastRunId: string | null; createdAt: number; updatedAt: number }
 export type CodingRole = { id: string; name: string; description: string; modelId: string | null; instructions: string; version: number; tools: string[] }
@@ -31,9 +32,14 @@ export const codingWorkspaces = () => requestJson<CodingWorkspace[]>(`${base}/wo
 export const codingProjects = () => requestJson<CodingProject[]>(`${base}/projects`)
 export const removeRecentCodingProject = (id: string) => requestJson<{ ok: boolean }>(`${base}/projects/${encodeURIComponent(id)}/recent`, { method: 'DELETE' })
 export const openCodingProject = (body: { workspaceId: string; directory: string; name?: string; create: boolean; validationCommand?: string }) => post<CodingProject>(`${base}/projects`, body)
+export const codingProjectGit = (id: string) => requestJson<ProjectGit>(`${base}/projects/${encodeURIComponent(id)}/git`, { cache: 'no-store' }, 12000)
 export const codingProjectFiles = (id: string, directory = '.', runId?: string) => requestJson<WorkspaceDirView>(`${base}/projects/${encodeURIComponent(id)}/files?path=${encodeURIComponent(directory)}${runId ? `&runId=${encodeURIComponent(runId)}` : ''}`)
 export const codingProjectFile = (id: string, file: string, runId?: string) => requestJson<WorkspaceFileView>(`${base}/projects/${encodeURIComponent(id)}/file?path=${encodeURIComponent(file)}${runId ? `&runId=${encodeURIComponent(runId)}` : ''}`)
 export const codingRuns = () => requestJson<CodingRun[]>(`${base}/runs`)
+export const memberCodingRuns = (agentId: string) => requestJson<CodingRun[]>(`${base}/agents/${encodeURIComponent(agentId)}/runs`)
+export type CodingProgress = Pick<CodingRun, 'id' | 'repositoryId' | 'sessionId' | 'status' | 'mode' | 'validationStatus' | 'updatedAt'>
+export const codingProgress = (agentId: string, chat: string, signal: AbortSignal) =>
+  requestJson<CodingProgress[]>(`${base}/agents/${encodeURIComponent(agentId)}/chats/${encodeURIComponent(chat)}/progress`, { signal, cache: 'no-store' })
 export const codingSessions = () => requestJson<CodingSession[]>(`${base}/sessions`)
 export const codingSession = (id: string) => requestJson<CodingSession>(`${path(id)}/session`)
 export const codingSessionRuns = (id: string) => requestJson<CodingRun[]>(`${base}/sessions/${encodeURIComponent(id)}/runs`)
@@ -43,12 +49,23 @@ export const codingChildren = (id: string) => requestJson<CodingChild[]>(`${path
 export const stopCodingChild = (run: string, id: string) => post(`${path(run)}/executions/${encodeURIComponent(id)}/stop`)
 export const resumeCodingChild = (run: string, id: string, input: string) => post<CodingChild>(`${path(run)}/executions/${encodeURIComponent(id)}/resume`, { input })
 export const codingRun = (id: string) => requestJson<CodingRun>(path(id))
-export const codingPermissions = (id: string) => requestJson<{ autoReview: boolean }>(`${path(id)}/permissions`)
+export type CodingContext = {
+  runId: string; revision: number; model: string; windowTokens: number; inputBudget: number
+  usedTokens: number; systemTokens: number; dialogueTokens: number; resultTokens: number
+  toolTokens: number; toolsKnown: boolean; messages: number; reclaimableTokens: number
+  readOnlyReason: string | null; usage: { totals: StatsTotals; models: StatsBucket[] }
+}
+export const codingContext = (id: string, signal: AbortSignal) =>
+  requestJson<CodingContext>(`${path(id)}/context`, { cache: 'no-store', signal })
+export const compactCodingContext = (id: string, revision: number) =>
+  post<CodingContext>(`${path(id)}/context/compact`, { revision })
+export const codingPermissions = (id: string) => requestJson<{ autoReview: boolean; projectManaged?: boolean }>(`${path(id)}/permissions`)
 export const registerCodingRepository = (body: { name: string; path: string; validationCommand: string }) => post<CodingRepository>(`${base}/repositories`, body)
 export const codingRequestKey = () => globalThis.crypto?.randomUUID?.() || `coding_${Date.now()}_${Math.random().toString(36).slice(2)}`
-export const startCodingRun = (body: { repositoryId: string; prompt: string; modelId: string | null; mode: CodingMode; runner: CodingRunner; sessionId?: string; autoReview?: boolean }, requestKey: string = codingRequestKey()) => requestJson<CodingRun>(`${base}/runs`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestKey }, body: JSON.stringify(body) })
+export const startCodingRun = (body: { repositoryId: string; prompt: string; modelId: string | null; runner: CodingRunner; agentId?: string; chatSessionId?: string; sessionId?: string; autoReview?: boolean }, requestKey: string = codingRequestKey()) => requestJson<CodingRun>(`${base}/runs`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestKey }, body: JSON.stringify({ ...body, mode: 'INTERACTIVE' }) })
+export const decideCodingCommand = (id: string, requestId: string, allow: boolean) => post(`${path(id)}/command-decision`, { requestId, allow })
 export const cancelCodingRun = (id: string) => post<CodingRun>(`${path(id)}/cancel`)
-export const resumeCodingRun = (id: string, input: string, acknowledgeUnknownOperations: boolean, mode?: CodingMode, autoReview?: boolean) => post<CodingRun>(`${path(id)}/resume`, { input, acknowledgeUnknownOperations, mode, autoReview })
+export const resumeCodingRun = (id: string, input: string, acknowledgeUnknownOperations: boolean, autoReview?: boolean) => post<CodingRun>(`${path(id)}/resume`, { input, acknowledgeUnknownOperations, mode: 'INTERACTIVE', autoReview })
 export const steerCodingRun = (id: string, input: string) => post<CodingRun>(`${path(id)}/messages`, { input })
 export const codingDiff = (id: string) => requestJson<CodingDiff>(`${path(id)}/diff`)
 export const acceptCodingChanges = (id: string, artifactHash: string) => post<CodingRun>(`${path(id)}/accept`, { artifactHash })

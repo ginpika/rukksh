@@ -5,7 +5,7 @@ export type TodoItem = {
   id: string; title: string; note: string; projectId: string | null; projectName: string | null
   projectStatus: string | null; state: TodoState; plannedOn: string | null; dueAt: number | null
   createdAt: number; updatedAt: number; firstStartedAt: number | null; completedAt: number | null
-  closedAt: number | null; version: number; spentMillis: number
+  closedAt: number | null; version: number; spentMillis: number; activeGoalId?: string | null
 }
 export type PersonalFocus = {
   id: string; todoId: string; title: string; projectId: string | null; projectName: string | null
@@ -23,7 +23,7 @@ export type TodoOverview = {
   today: string; zone: string; now: number; dayStart: number; dayEnd: number
   items: TodoItem[]; todayFocus: PersonalFocus[]; active: PersonalFocus | null; projects: TodoProject[]; dayNote: DayNote
 }
-export type TodoDetail = { item: TodoItem; focus: PersonalFocus[]; events: TodoEvent[] }
+export type TodoDetail = { item: TodoItem; focus: PersonalFocus[]; events: TodoEvent[]; sessions?: { id: string; title: string | null }[] }
 export type TodoAllocation = { todoId: string; title: string; projectId: string | null; projectName: string | null; millis: number }
 export type TodoReview = {
   month: string; now: number; rangeStart: number; rangeEnd: number; completedCount: number; droppedCount: number
@@ -43,6 +43,13 @@ export const getTodoReview = (projectId: string, month: string, signal?: AbortSi
 export const getTodoProjects = (signal?: AbortSignal) => requestJson<TodoProjectSummary[]>('/api/todos/projects', { signal })
 export const getTodoDay = (projectId: string, day: string, signal?: AbortSignal) => requestJson<TodoDayWork>(`/api/todos/day?${query(projectId)}${day ? `&day=${encodeURIComponent(day)}` : ''}`, { signal })
 export const getTodoDetail = (todoId: string, signal?: AbortSignal) => requestJson<TodoDetail>(`/api/todos/${id(todoId)}`, { signal })
+const sessionPath = (session: string) => `/api/sessions/${id(session)}`
+export const sessionTodos = (session: string, signal?: AbortSignal) => requestJson<TodoItem[]>(sessionPath(session) + '/todos', { signal })
+export const createSessionTodo = (session: string, title: string, projectId: string | null) =>
+  write<TodoItem>(sessionPath(session) + '/todos', 'POST', { title, projectId })
+export const linkSessionTodo = (session: string, task: string) => write<TodoItem>(sessionPath(session) + '/todos/' + id(task), 'PUT')
+export const unlinkSessionTodo = (session: string, task: string) => write<void>(sessionPath(session) + '/todos/' + id(task), 'DELETE')
+export const promoteStep = (session: string, step: number) => write<TodoItem>(sessionPath(session) + '/steps/' + step + '/todo', 'POST')
 export const createTodo = (body: TodoInput) => write<TodoItem>('/api/todos', 'POST', body)
 export const saveTodo = (todoId: string, body: TodoInput) => write<TodoItem>(`/api/todos/${id(todoId)}`, 'PUT', body)
 export const transitionTodo = (todo: TodoItem, action: TodoAction) => write<TodoItem>(`/api/todos/${id(todo.id)}/state`, 'POST', { action, version: todo.version })

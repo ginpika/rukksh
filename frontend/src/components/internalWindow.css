@@ -125,18 +125,6 @@
   background: var(--sl-line);
 }
 
-.iw-chrome__controls .sl-appearance {
-  width: 32px;
-  height: 32px;
-  min-height: 32px;
-  padding: 0;
-  border-radius: 8px;
-}
-
-.iw-chrome__controls .sl-appearance > span {
-  display: none;
-}
-
 .iw-ctrl {
   display: inline-flex;
   flex: none;
@@ -207,12 +195,12 @@
     padding-inline: 6px;
   }
 
-  .iw-ctrl--maximize {
+  .iw-ctrl--maximize,
+  .iw-chrome__controls::before {
     display: none;
   }
 
-  .iw-ctrl,
-  .iw-chrome__controls .sl-appearance {
+  .iw-ctrl {
     width: 36px;
     height: 36px;
     min-height: 36px;

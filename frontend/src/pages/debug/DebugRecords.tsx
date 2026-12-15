@@ -2,6 +2,7 @@ import { useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { ContextManifest, SceneState } from '../../api/client'
 import { AppIcon } from '../../components/AppIcon'
 import { JsonViewer } from '../../components/JsonViewer'
+import { Select } from '../../components/Select'
 import './debugRecords.css'
 
 const countFormat = new Intl.NumberFormat('zh-CN')
@@ -134,16 +135,19 @@ export function DebugManifests({ manifests }: { manifests: ContextManifest[] }) 
 
   return (
     <div className="debug-manifest">
-      <label className="debug-manifest-picker">
+      <div className="debug-manifest-picker">
         <span>最近出站</span>
-        <select value={keys[active]} onChange={event => selectRecord(event.target.value)}>
-          {manifests.map((manifest, index) => (
-            <option key={keys[index]} value={keys[index]}>
-              Turn {manifest.turnId} · 第 {manifest.round + 1} 轮 · 重试 {manifest.retry} · 发送 {manifest.submission}
-            </option>
-          ))}
-        </select>
-      </label>
+        <Select
+          label="最近出站"
+          size="sm"
+          value={keys[active]}
+          onChange={selectRecord}
+          options={manifests.map((manifest, index) => ({
+            value: keys[index],
+            label: `Turn ${manifest.turnId} · 第 ${manifest.round + 1} 轮 · 重试 ${manifest.retry} · 发送 ${manifest.submission}`,
+          }))}
+        />
+      </div>
       <section ref={indexRef} className="debug-manifest-index" aria-labelledby={`${groupId}-index`}>
         <header className="debug-record-header">
           <h3 id={`${groupId}-index`}>最近出站</h3>

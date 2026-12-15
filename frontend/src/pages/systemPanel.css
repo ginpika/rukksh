@@ -3,7 +3,7 @@
   min-width: 0;
   max-width: 60rem;
   margin-inline: auto;
-  padding: 0 clamp(1rem, 4vw, 2rem) 2rem;
+  padding: .625rem clamp(1rem, 4vw, 2rem) 2rem;
   font-size: .875rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -13,22 +13,24 @@
   display: flex;
   flex-wrap: wrap;
   gap: .25rem;
-  margin-bottom: 1.75rem;
+  margin-bottom: 1.5rem;
   border-bottom: 1px solid var(--sl-line);
 }
 
 .sys-tabs button {
-  min-height: 2.75rem;
+  min-height: 2.5rem;
   margin-bottom: -1px;
   padding: .5rem .75rem;
+  border-radius: 6px 6px 0 0;
   border-bottom: 2px solid transparent;
   color: var(--sl-muted);
   font-weight: 500;
   cursor: pointer;
+  transition: color 130ms ease, background 130ms ease, border-color 130ms ease;
 }
 
-.sys-tabs button:hover { background: var(--sl-side); color: var(--sl-fg); }
-.sys-tabs button[aria-pressed='true'] { border-bottom-color: var(--sl-accent); color: var(--sl-fg); }
+.sys-tabs button:hover { background: var(--sl-hover); color: var(--sl-fg); }
+.sys-tabs button[aria-pressed='true'] { border-bottom-color: var(--sl-accent); color: var(--sl-fg); font-weight: 600; }
 
 .sys-sections { display: grid; gap: 1.75rem; }
 .sys-section-head, .sys-entry-head {
@@ -45,8 +47,10 @@
 
 .sys-list {
   border: 1px solid var(--sl-line);
-  border-radius: 6px;
+  border-radius: 10px;
+  background: var(--sl-panel);
   list-style: none;
+  overflow: hidden;
 }
 
 .sys-entry {
@@ -74,9 +78,29 @@
   width: fit-content;
   max-width: 100%;
   padding: .0625rem .5rem;
-  border-radius: 1rem;
+  border-radius: 999px;
   background: var(--sl-side);
 }
+.sys-label--warn { background: var(--sl-warn-soft); color: var(--sl-warn); }
+.sys-label--accent { background: var(--sl-accent-soft); color: var(--sl-accent); }
+.sys-label--danger { background: var(--sl-danger-soft); color: var(--sl-danger); }
+
+.sys-tools-search {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  width: min(18rem, 100%);
+  min-height: 2.125rem;
+  padding: 0 .625rem;
+  border: 1px solid var(--sl-line);
+  border-radius: 8px;
+  background: var(--sl-panel);
+  color: var(--sl-muted);
+}
+.sys-tools-search:focus-within { border-color: var(--sl-focus-line); }
+.sys-tools-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--sl-fg); font-size: .8125rem; }
+.sys-tools-search button { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: transparent; color: var(--sl-muted); cursor: pointer; }
+.sys-tools-search button:hover { background: var(--sl-hover); color: var(--sl-fg); }
 
 .sys-dot {
   width: .5rem;
@@ -120,7 +144,7 @@
   cursor: pointer;
 }
 
-.sys-exec:hover { border-color: var(--sl-line-strong); background: var(--sl-side); }
+.sys-exec:hover { border-color: var(--sl-line-strong); background: var(--sl-hover); }
 
 .sys-parameters {
   display: grid;
@@ -149,7 +173,7 @@
 .sys-dev .prompt-slot__view { min-height: 2rem; font-size: .875rem; }
 .sys-dev .prompt-more__menu { width: min(16.75rem, calc(100vw - 3rem)); }
 
-@media (max-width: 42rem) {
+@container (max-width: 42rem) {
   .sys-panel { font-size: 1rem; }
   .sys-entry { padding-inline: .75rem; }
   .sys-dev .prompt-slot__meta { flex-basis: 70%; }

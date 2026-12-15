@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.web.controller;
 
+import cc.ginpika.rukksh.web.support.ClientEnvironmentReader;
 import cc.ginpika.rukksh.agent.chat.ChatTurnRunner;
 import cc.ginpika.rukksh.agent.chat.ChatAttachments;
 import cc.ginpika.rukksh.agent.chat.ChatCompactionService;
@@ -9,7 +10,8 @@ import cc.ginpika.rukksh.agent.chat.ChatScenes;
 import cc.ginpika.rukksh.agent.chat.ChatSessionService;
 import cc.ginpika.rukksh.agent.chat.ChatLiveStore;
 import cc.ginpika.rukksh.agent.chat.ChatStream;
-import cc.ginpika.rukksh.agent.chat.SessionTodoService;
+import cc.ginpika.rukksh.agent.chat.SessionTasks;
+import cc.ginpika.rukksh.todo.TodoDtos;
 import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import cc.ginpika.rukksh.web.support.ChatAttachmentParser;
 import cc.ginpika.rukksh.web.sso.SsoInterceptor;
@@ -59,12 +61,13 @@ public class ChatController {
     /** 包含 ComfyUI 等长工具等待；覆盖最长 3600s 工作流并为模型收尾留余量。 */
     private static final long STREAM_TIMEOUT_MS = 3_900_000L;
 
+    private final ClientEnvironmentReader environments;
     private final ChatTurnRunner turns;
     private final ChatContextService context;
     private final ChatContextManifests manifests;
     private final ChatSessionService sessions;
     private final ChatLiveStore live;
-    private final SessionTodoService todo;
+    private final SessionTasks todo;
     private final ChatScenes sceneService;
     private final ChatCompactionService compaction;
     private final ObjectMapper om;
@@ -72,9 +75,10 @@ public class ChatController {
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public ChatController(ChatTurnRunner turns, ChatContextService context, ChatSessionService sessions,
-                          ChatLiveStore live, SessionTodoService todo, ChatScenes sceneService,
+                          ChatLiveStore live, SessionTasks todo, ChatScenes sceneService,
                           ChatCompactionService compaction, ObjectMapper om,
-                          ChatContextManifests manifests) {
+                          ChatContextManifests manifests, ClientEnvironmentReader environments) {
+        this.environments = environments;
         this.turns = turns;
         this.context = context;
         this.manifests = manifests;
@@ -93,8 +97,8 @@ public class ChatController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "input 为空");
         }
         try (var actor = cc.ginpika.rukksh.ai.core.UserScope.bind(codingOwner(http))) {
-            return turns.chat(blank(req.sessionId()) ? null : req.sessionId(), input,
-                    req.modelId(), req.promptId(), req.reasoningEffort(), actorId(http));
+            return turns.chatFromClient(req, input, actorId(http), null, List.of(),
+                    environments.capture(http, req.clientContext()));
         } catch (IllegalStateException e) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, e.getMessage(), e);
         }
@@ -146,13 +150,11 @@ public class ChatController {
             List<ChatAttachments.Content> attachments, HttpServletRequest http) {
         String owner = codingOwner(http);
         SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
+        var environment = environments.capture(http, req.clientContext());
         LiveChatStream stream = new LiveChatStream(emitter, input, actorId(http));
         streamExecutor.execute(() -> {
             try (var actor = cc.ginpika.rukksh.ai.core.UserScope.bind(owner)) {
-                String sessionId = blank(req.sessionId()) ? null : req.sessionId();
-                ChatDtos.ChatReply reply = attachments.isEmpty()
-                        ? turns.chatStream(sessionId, input, req.modelId(), req.promptId(), req.reasoningEffort(), stream)
-                        : turns.chatStream(sessionId, input, req.modelId(), req.promptId(), req.reasoningEffort(), stream, attachments);
+                ChatDtos.ChatReply reply = turns.chatFromClient(req, input, stream.actorId(), stream, attachments, environment);
                 stream.finish(reply);
             } catch (ChatStream.ChatCancelledException e) {
                 /* 用户主动停止且无任何正文产出：在途状态落定（有正文的部分回答已由 service 落库），静默收尾不推 error */
@@ -250,9 +252,10 @@ public class ChatController {
 
         private synchronized void finish(ChatDtos.ChatReply reply) {
             if (run != null) {
-                ChatDtos.LiveRun snapshot = live.finish(run, reply == null ? "" : reply.message());
+                ChatDtos.LiveRun snapshot = live.finish(run, reply == null ? "" : reply.message(),
+                        reply == null || reply.stopped());
                 if (reply == null) {
-                    reply = new ChatDtos.ChatReply(snapshot.sessionId(), snapshot.userMessageId(), "", null, true, null);
+                    reply = new ChatDtos.ChatReply(snapshot.sessionId(), snapshot.userMessageId(), "", null, true, null, true);
                 }
             }
             if (reply != null) {
@@ -354,6 +357,12 @@ public class ChatController {
         return sessions.setProject(id, req == null ? null : req.projectId());
     }
 
+    /** 清空指定 Agent（缺省/builtin 为主 Agent）的全部单聊历史会话（跳过正在生成的会话） */
+    @DeleteMapping("/api/sessions")
+    public ChatDtos.SessionsCleared clearSessions(@RequestParam(required = false) String agentId) {
+        return sessions.clearByAgent(agentId);
+    }
+
     /** 删除会话（含其消息正本）：最近会话列表的删除按钮调用 */
     @DeleteMapping("/api/sessions/{id}")
     public ChatDtos.SessionDeleted deleteSession(@PathVariable String id) {
@@ -397,11 +406,35 @@ public class ChatController {
         }
     }
 
-    /** 会话的个人待办清单（plan-of-record，由 write_todos 覆盖式写入）：会话页 TODO 卡片读当前进度。
-     *  实时性由会话事件（kind=todo）驱动——清单一变，后端推一条，前端据此重拉本端点 */
     @GetMapping("/api/sessions/{id}/todos")
-    public List<ChatDtos.TodoItem> todos(@PathVariable String id) {
-        return todo.list(id, sessions.owner(id));
+    public List<TodoDtos.Item> todos(@PathVariable String id,HttpServletRequest http) {
+        return todo.list(PersonalTodoController.owner(http),id);
+    }
+
+    @PostMapping("/api/sessions/{id}/todos")
+    public TodoDtos.Item createTodo(@PathVariable String id,@RequestBody TodoDtos.ItemRequest body,HttpServletRequest http) {
+        return todo.create(PersonalTodoController.owner(http),id,body);
+    }
+
+    @PutMapping("/api/sessions/{id}/todos/{todoId}")
+    public TodoDtos.Item linkTodo(@PathVariable String id,@PathVariable String todoId,HttpServletRequest http) {
+        return todo.attach(PersonalTodoController.owner(http),id,todoId);
+    }
+
+    @DeleteMapping("/api/sessions/{id}/todos/{todoId}")
+    public TodoDtos.Deleted unlinkTodo(@PathVariable String id,@PathVariable String todoId,HttpServletRequest http) {
+        todo.detach(PersonalTodoController.owner(http),id,todoId);
+        return new TodoDtos.Deleted(true);
+    }
+
+    @GetMapping("/api/sessions/{id}/steps")
+    public List<SessionTasks.Step> steps(@PathVariable String id,HttpServletRequest http) {
+        return todo.steps(PersonalTodoController.owner(http),id);
+    }
+
+    @PostMapping("/api/sessions/{id}/steps/{stepId}/todo")
+    public TodoDtos.Item keepStep(@PathVariable String id,@PathVariable long stepId,HttpServletRequest http) {
+        return todo.promote(PersonalTodoController.owner(http),id,stepId);
     }
 
     /** 以会话当前配置重组上下文预览，并附各 Turn 在 messages 中的切片。 */
