@@ -32,6 +32,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -183,6 +184,37 @@ public class ChatContextService {
         this.scenes = scenes;
     }
 
+    private ContextPlan.Fitted preview(HubRow row, SettingsService.ResolvedModel model) {
+        var plan = plannedRequestBody(row, model.target(), row.promptId(), model.contextWindow(), 0, 0, true);
+        return plan.fit(plan.body());
+    }
+
+    public ChatDtos.ContextUsage contextUsage(String hubId, String modelId) {
+        HubRow row = sessions.findById(hubId).filter(session -> "ai".equals(session.mode()))
+                .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "单聊会话不存在"));
+        var model = SettingsService.ResolvedModel.resolve(settings, modelIdFor(row.agentId(), modelId));
+        var fitted = preview(row, model);
+        var selection = fitted.selection();
+        // Several fragments can share one rendered message. Count each wire message only once.
+        var history = new BitSet();
+        for (var entry : selection.selected()) {
+            if (entry.source().startsWith("history/")) history.set(entry.from(), entry.to());
+        }
+        long system = 0, dialogue = 0, reminders = 0;
+        int index = 0;
+        for (var message : fitted.body().path("messages")) {
+            long cost = 1 + ContextPlan.estimateRequest(message);
+            if (history.get(index)) dialogue += cost;
+            else if ("system".equals(message.path("role").asText())) system += cost;
+            else reminders += cost;
+            index++;
+        }
+        long tools = fitted.body().has("tools") ? ContextPlan.estimateRequest(fitted.body().get("tools")) : 0;
+        long overhead = selection.estimatedInputTokens() - system - dialogue - reminders - tools;
+        return new ChatDtos.ContextUsage(selection.contextWindow(), system, dialogue, reminders, tools,
+                overhead, selection.reservedOutputTokens(), selection.safetyTokens());
+    }
+
     public ChatDtos.RawContext rawContext(String hubId) {
         HubRow row = sessions.findById(hubId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
@@ -191,8 +223,7 @@ public class ChatContextService {
         ModelTarget target = resolved.target();
         int window = resolved.contextWindow();
         if ("ai".equals(row.mode())) {
-            ContextPlan plan = plannedRequestBody(row, target, row.promptId(), window, 0, 0, true);
-            ContextPlan.Fitted preview = plan.fit(plan.body());
+            ContextPlan.Fitted preview = preview(row, resolved);
             List<ChatDtos.TurnSpan> spans = preview.selection().selected().stream()
                     .filter(entry -> entry.source().startsWith("history/"))
                     .map(entry -> new ChatDtos.TurnSpan(entry.from(), entry.to(),

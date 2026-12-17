@@ -51,10 +51,10 @@ export type DashboardTabState = {
 export const DASHBOARD_HOME_ID = '/dashboard'
 export const DASHBOARD_HOME_HREF = '#/dashboard'
 
-export const DASHBOARD_GROUPS: readonly { id: DashboardGroupId; title: string; subtitle: string }[] = [
-  { id: 'intelligence', title: '智能与知识', subtitle: '智能体配置、记忆管理与知识资产' },
-  { id: 'work', title: '开发与协作', subtitle: '项目推进、待办追踪与代码环境' },
-  { id: 'system', title: '系统与运维', subtitle: '运行观测、用量统计、设置与调试' },
+export const DASHBOARD_GROUPS: readonly { id: DashboardGroupId; title: string }[] = [
+  { id: 'intelligence', title: '智能与知识' },
+  { id: 'work', title: '开发与协作' },
+  { id: 'system', title: '系统与运维' },
 ]
 
 export const DASHBOARD_TOOLS: readonly DashboardToolDef[] = [

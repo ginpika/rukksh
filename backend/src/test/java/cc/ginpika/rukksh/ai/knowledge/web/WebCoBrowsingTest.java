@@ -10,12 +10,14 @@ import cc.ginpika.rukksh.web.controller.WebSnapshotController;
 import cc.ginpika.rukksh.web.sso.SsoInterceptor;
 import cc.ginpika.rukksh.web.sso.SsoUser;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.gson.JsonObject;
 import com.microsoft.playwright.*;
 import com.microsoft.playwright.options.BoundingBox;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,6 +77,80 @@ class WebCoBrowsingTest {
     }
 
     @AfterEach void tearDown() { service.close(); }
+
+    @Test void navigationRetriesObservationOnlyAndStillReportsActualInputErrors() {
+        var tab = service.openForUser("human:dev",
+                new WebDtos.OpenBrowserRequest(null, "https://fixture.test/docs", null, true));
+        Page page = pages.getFirst();
+        BrowserContext context = contexts.getFirst();
+        when(page.context()).thenReturn(context);
+        when(context.newCDPSession(page)).thenReturn(mock(CDPSession.class));
+        doAnswer(call -> { Thread.sleep(5); return null; }).when(page).waitForTimeout(anyDouble());
+        var click = new WebDtos.Command(null, "click", null, null, null, null, 50, 60);
+        var events = new CopyOnWriteArrayList<WebDtos.BrowserEvent>();
+        var unsubscribe = service.subscribe("human:dev", events::add);
+        try (var reader = service.watch("human:dev", tab.browserId())) {
+            var navigating = new PlaywrightException("Execution context was destroyed, most likely because of a navigation");
+            when(page.title()).thenThrow(navigating).thenReturn("Next page");
+            when(page.evaluate(anyString())).thenReturn("Next content");
+            var result = service.interactAsUser("human:dev", tab.browserId(), click, true);
+            assertEquals("Next page", result.title());
+            verify(page.mouse()).click(eq(50d), eq(60d), any());
+            assertEquals(1, events.size());
+            assertEquals("Next page", events.getFirst().title());
+
+            // The very same exception during dispatch must not be treated as a completed action.
+            Mouse mouse = page.mouse();
+            doThrow(navigating).when(mouse).click(eq(50d), eq(60d), any());
+            assertThrows(IllegalStateException.class,
+                    () -> service.interactAsUser("human:dev", tab.browserId(), click, true));
+            verify(mouse, times(2)).click(eq(50d), eq(60d), any());
+            assertEquals(1, events.size());
+        } finally { unsubscribe.run(); }
+    }
+
+    @Test void sharedCastKeepsOnlyNewestFrameAndStopsAfterLastReader() throws Exception {
+        var tab = service.openForUser("human:dev",
+                new WebDtos.OpenBrowserRequest(null, "https://fixture.test/docs", null, true));
+        Page page = pages.getFirst();
+        BrowserContext context = contexts.getFirst();
+        CDPSession cdp = mock(CDPSession.class);
+        when(page.context()).thenReturn(context);
+        when(context.newCDPSession(page)).thenReturn(cdp);
+        var listener = new AtomicReference<Consumer<JsonObject>>();
+        doAnswer(call -> { listener.set(call.getArgument(1)); return null; })
+                .when(cdp).on(eq("Page.screencastFrame"), any());
+        doAnswer(call -> { Thread.sleep(5); return null; }).when(page).waitForTimeout(anyDouble());
+        assertThrows(IllegalArgumentException.class, () -> service.watch("human:other", tab.browserId()));
+        try (var first = service.watch("human:dev", tab.browserId());
+             var second = service.watch("human:dev", tab.browserId())) {
+            verify(cdp).send(eq("Page.startScreencast"), any());
+            Mouse mouse = page.mouse();
+            // Deliver the events on the same thread as the real Playwright callback.
+            doAnswer(call -> {
+                for (String data : List.of("AA==", "AQID")) {
+                    var event = new JsonObject();
+                    event.addProperty("data", data);
+                    event.addProperty("sessionId", 12);
+                    listener.get().accept(event);
+                }
+                return null;
+            }).when(mouse).move(100, 120);
+            service.interactAsUser("human:dev", tab.browserId(),
+                    new WebDtos.Command(null, "move", null, null, null, null, 100, 120), true);
+            verify(cdp, times(2)).send(eq("Page.screencastFrameAck"), any());
+            assertArrayEquals(new byte[]{1,2,3}, first.next(100));
+            assertArrayEquals(new byte[]{1,2,3}, second.next(100));
+            assertNull(second.next(1));
+            var wheel = new WebDtos.Command(null, "scroll", null, null, null, null, 20, 50, 0d, 200d);
+            assertNull(service.interactAsUser("human:dev", tab.browserId(), wheel, true).screenshot());
+            verify(cdp).send(eq("Input.dispatchMouseEvent"), any());
+            verify(page, times(1)).screenshot(any());
+            verify(page, times(1)).evaluate(anyString(), any());
+        }
+        verify(cdp, timeout(1000)).detach();
+        verify(cdp).send("Page.stopScreencast");
+    }
 
     @Test void userOpenedSharedTabIsVisibleToAgentAndToggleRevokesAccess() {
         List<WebDtos.BrowserEvent> events = new CopyOnWriteArrayList<>();

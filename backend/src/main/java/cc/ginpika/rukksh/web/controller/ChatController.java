@@ -208,19 +208,25 @@ public class ChatController {
 
         @Override
         public synchronized void delta(String reasoning, String content) {
-            live.delta(run, reasoning, content);
+            Long progressMs = live.delta(run, reasoning, content);
             if (reasoning != null) {
                 send("reasoning", Map.of("delta", reasoning));
             }
             if (content != null) {
-                send("content", Map.of("delta", content));
+                send("content", progressMs == null ? Map.of("delta", content) : Map.of("delta", content, "progressMs", progressMs));
             }
         }
 
         @Override
-        public synchronized void tool(String name, String args) {
-            live.tool(run, name, args);
-            send("tool", Map.of("name", name, "args", args));
+        public synchronized void tool(String callId, String name, String args) {
+            send("tool", live.tool(run, callId, name, args));
+        }
+
+        @Override
+        public synchronized void toolResult(String callId, String result) {
+            var event = new ChatDtos.ToolResult(callId, result);
+            live.toolResult(run, event);
+            send("tool_result", event);
         }
 
         @Override
@@ -343,7 +349,7 @@ public class ChatController {
 
     /**
      * 新建会话。可带 {@code projectId} 绑定项目（memory-v6 §15.2）——项目决定记忆归属：
-     * 有项目 → 提炼落 {@code PROJECT×L1} 且跨项目隔离；无项目 → 落 {@code AGENT×L2}。
+     * 真实项目的共享事实按项目隔离，会话提炼的 L2 私有记忆按来源会话隔离。
      */
     @PostMapping("/api/sessions")
     public ChatDtos.NewSession createSession(@RequestBody(required = false) ChatDtos.ProjectBind req) {
@@ -376,6 +382,13 @@ public class ChatController {
         } catch (IllegalStateException e) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, e.getMessage(), e);
         }
+    }
+
+    @GetMapping("/api/sessions/{id}/messages/{messageId}/tools/{index}")
+    public ResponseEntity<ChatDtos.ToolResult> toolResult(@PathVariable String id, @PathVariable long messageId,
+                                                         @PathVariable int index) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new ChatDtos.ToolResult(null, sessions.toolResult(id, messageId, index)));
     }
 
     @GetMapping("/api/sessions/{id}/messages/{messageId}/attachments/{index}")
@@ -442,6 +455,13 @@ public class ChatController {
     public ChatDtos.RawContext rawContext(@PathVariable String id, HttpServletResponse response) {
         response.setHeader("X-Rukksh-Context-Kind", "preview");
         return context.rawContext(id);
+    }
+
+    @GetMapping("/api/sessions/{id}/context-usage")
+    public ChatDtos.ContextUsage contextUsage(@PathVariable String id, @RequestParam(required = false) String modelId,
+                                             HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return context.contextUsage(id, modelId);
     }
 
     /** 单聊试点实际出站请求的元数据，按模型请求尝试与 HTTP 正文发送区分。 */

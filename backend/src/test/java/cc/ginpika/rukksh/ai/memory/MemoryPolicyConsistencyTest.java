@@ -55,6 +55,8 @@ class MemoryPolicyConsistencyTest {
         List<Sample> samples = List.of(
                 insert(store, "USER", "USER_PROFILE", "L1", null, null, null, null),
                 insert(store, "AGENT", "AGENT", "L2", null, null, null, "a1"),
+                insert(store, "AGENT", "AGENT", "L2", null, "s1", null, "a1"),
+                insert(store, "PROJECT", "PROJECT", "L2", "p1", "s1", null, "a1"),
                 insert(store, "AGENT", "AGENT", "L3", null, "s1", null, "a1"),
                 insert(store, "AGENT", "AGENT", "L3", null, "s2", null, "a1"),
                 insert(store, "AGENT", "AGENT", "L2", null, null, null, "a2"),
@@ -63,6 +65,7 @@ class MemoryPolicyConsistencyTest {
                 insert(store, "TASK", "TASK_EPISODIC", "L3", null, "s1", 5L, "a1"));
         List<MemoryExec> execs = List.of(
                 exec("a1", "p1", "s1", null),
+                exec("a1", "p1", "s2", null),
                 exec("a1", null, "s2", null),
                 exec("a2", "p2", "s1", 5L),
                 MemoryExec.none(),

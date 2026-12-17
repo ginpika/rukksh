@@ -1,10 +1,9 @@
 export const codingPickerHref = '#/coding?start=1'
 
-export function codingHref({ projectId, runId, globalProjectId, agentId, chatSessionId, handoff }: {
+export function codingHref({ projectId, runId, globalProjectId, agentId, chatSessionId }: {
   projectId?: string
   runId?: string
   chatSessionId?: string
-  handoff?: string
   agentId?: string
   globalProjectId?: string
 }) {
@@ -14,6 +13,5 @@ export function codingHref({ projectId, runId, globalProjectId, agentId, chatSes
   if (globalProjectId) params.set('globalProject', globalProjectId)
   if (agentId) params.set('agent', agentId)
   if (chatSessionId) params.set('chat', chatSessionId)
-  if (handoff) params.set('handoff', handoff)
   return `#/coding${params.size ? `?${params}` : ''}`
 }

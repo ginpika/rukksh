@@ -21,6 +21,8 @@ class ClientEnvironmentReaderTest {
                  "chip":"Apple M5","proxySignal":"system","ip":"1.2.3.4"}
                 """);
         var result = json.readTree(reader.capture(http, client).json());
+        assertEquals("Asia/Kathmandu", reader.capture(http, client).zone().getId());
+        assertNull(reader.capture(http, json.readTree("{\"timeZone\":\"Asia/Kathmandu\"}")).zone());
         assertEquals("Chrome", result.path("browser").asText());
         assertEquals("26.4", result.path("osVersion").asText());
         assertTrue(result.path("localTimeAtSend").asText().endsWith("+05:45"));
@@ -61,6 +63,7 @@ class ClientEnvironmentReaderTest {
                  "timeZone":"bad","offsetMinutes":480,"osVersion":"fake","browser":"fake","serial":"private"}
                 """);
         var result = json.readTree(reader.capture(http, client).json());
+        assertEquals("+08:00", reader.capture(http, client).zone().getId());
         assertTrue(result.path("localTimeAtSend").asText().endsWith("+08:00"));
         assertEquals("Apple M5", result.path("hardware").path("chip").asText());
         assertTrue(result.path("proxySignal").asText().contains("未知"));

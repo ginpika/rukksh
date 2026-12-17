@@ -2,6 +2,7 @@ package cc.ginpika.rukksh.ai.core.tool;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.ZoneId;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
@@ -11,7 +12,8 @@ public final class ClientEnvironmentTool implements AiTool {
     public static final String NAME = "read_client_environment";
     public static final String REDACTED = "〔本轮设备信息已省略，请重新调用工具〕";
 
-    public record Snapshot(String json) {
+    public record Snapshot(String json, ZoneId zone) {
+        public Snapshot(String json) { this(json, null); }
         public static final Snapshot EMPTY = new Snapshot("{\"shared\":false,\"hint\":\"本轮未共享设备信息\"}");
         @Override public String toString() { return REDACTED; }
     }

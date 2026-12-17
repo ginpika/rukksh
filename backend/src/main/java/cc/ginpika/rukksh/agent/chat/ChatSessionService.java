@@ -110,7 +110,7 @@ public class ChatSessionService {
 
     /**
      * 新建会话并绑定项目（memory-v6 §7.1 / D1 修复）：项目是记忆归属与跨项目隔离的依据——
-     * 有项目的会话，提炼出的记忆落 {@code PROJECT×L1}；无项目则落 {@code AGENT×L2}。
+     * 个人模式下真实项目共享事实落 {@code PROJECT×L1}，会话私有 L2 同时校验来源会话。
      */
     public ChatDtos.NewSession create(String projectId) {
         return create(projectId, false);
@@ -267,6 +267,10 @@ public class ChatSessionService {
                         iso(m.createdAt()), ChatAttachments.info(ChatAttachments.read(om, m.attachments())),
                         stopped.contains(m.id())))
                 .toList();
+    }
+
+    public String toolResult(String hubId, long messageId, int index) {
+        return ChatTraceCodec.readToolResult(om, messages.assistantToolRounds(hubId, messageId), index);
     }
 
     public ChatAttachments.Content attachment(String hubId, long messageId, int index) {

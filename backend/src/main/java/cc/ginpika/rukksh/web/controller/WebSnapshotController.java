@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletRequest;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -17,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 @RestController
@@ -51,8 +53,38 @@ public class WebSnapshotController {
     @PostMapping("/browser/open") public WebDtos.LiveBrowserView openLive(HttpServletRequest request,@RequestBody WebDtos.OpenBrowserRequest body){
         return browser.openForUser(owner(request),body);
     }
-    @PostMapping("/browser/{id}/interact") public JsonNode interactLive(HttpServletRequest request,@PathVariable String id,@RequestBody WebDtos.Command command){
-        return om.valueToTree(browser.interactAsUser(owner(request),id,command));
+    @PostMapping("/browser/{id}/interact") public JsonNode interactLive(HttpServletRequest request,@PathVariable String id,
+            @RequestBody WebDtos.Command command, @RequestParam(defaultValue="false") boolean streaming){
+        return om.valueToTree(streaming ? browser.interactAsUser(owner(request),id,command,true)
+                : browser.interactAsUser(owner(request),id,command));
+    }
+
+    /** Big-endian uint32 length + JPEG. Empty packets detect disconnects on static pages. */
+    @GetMapping("/browser/{id}/frames")
+    public ResponseEntity<ResponseBodyEmitter> frames(HttpServletRequest request, @PathVariable String id) {
+        var reader = browser.watch(owner(request), id);
+        var emitter = new ResponseBodyEmitter(STREAM_TIMEOUT_MS);
+        emitter.onCompletion(reader::close);
+        emitter.onTimeout(reader::close);
+        emitter.onError(error -> reader.close());
+        Thread.startVirtualThread(() -> {
+            try (reader) {
+                while (!reader.isClosed()) {
+                    byte[] jpeg = reader.next(2000);
+                    if (reader.isClosed()) break;
+                    byte[] packet = jpeg == null ? new byte[4]
+                            : ByteBuffer.allocate(4 + jpeg.length).putInt(jpeg.length).put(jpeg).array();
+                    emitter.send(packet, MediaType.APPLICATION_OCTET_STREAM);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (java.io.IOException | IllegalStateException disconnected) {
+                return;
+            }
+            emitter.complete();
+        });
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering", "no")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM).body(emitter);
     }
     @PatchMapping("/browser/{id}/sharing") public WebDtos.LiveBrowserView updateSharing(HttpServletRequest request,@PathVariable String id,@RequestBody WebDtos.SharingRequest body){
         if(body==null||body.shared()==null)throw new IllegalArgumentException("缺少共享状态 shared");

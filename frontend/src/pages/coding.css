@@ -143,6 +143,7 @@
 .coding-project-tab-body[hidden] { display: none; }
 
 .coding-project-tab-panel {
+  display: flex;
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -154,7 +155,7 @@
 
 .coding-project-tab-content {
   width: min(100%, 42rem);
-  margin-inline: auto;
+  margin: auto;
   padding: clamp(1.25rem, 5vh, 3.25rem) clamp(1rem, 3vw, 2rem);
 }
 

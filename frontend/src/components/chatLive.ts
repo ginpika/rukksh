@@ -10,6 +10,8 @@ import {
   type ChatStreamReset,
   type ChatToolActivity,
   type ChatToolActivityEvent,
+  type ChatToolCall,
+  type ChatToolResult,
   type InterimReply,
   type LiveRun,
   type SteerMessage,
@@ -31,6 +33,9 @@ import { chatAttachmentInfo } from './chatAttachments'
 
 /** 一条会话消息（与页面渲染态一致）：reasoning 为思维链、trace 为结构化分段 */
 export type ChatMsg = {
+  replyTo?: number
+  progressMs?: number
+  estimatedMs?: number
   stopped?: boolean
   id?: number
   role: 'user' | 'assistant'
@@ -47,6 +52,7 @@ export type ChatMsg = {
 
 /** 一个会话当前（或刚结束）的生成快照 */
 export type LiveChat = {
+  progressMs?: number
   sessionId: string
   /** 本次提问的原文与落库行 id（id 供「回退到这条提问之前」定位删除区间） */
   userText: string
@@ -176,6 +182,8 @@ function appendReasoning(trace: TraceSegment[], delta: string, round: number): T
 
 /** 原始流和续传流共用同一套增量、轮次和撤回规则。 */
 function createStreamBuffer(sessionId: string) {
+  const started = performance.now()
+  let progressMs: number | undefined
   let content = ''
   let reasoning = ''
   let round = 0
@@ -186,6 +194,7 @@ function createStreamBuffer(sessionId: string) {
     frame = 0
     content = ''
     reasoning = ''
+    progressMs = undefined
   }
   const flush = (resetContent = false) => {
     frame = 0
@@ -193,6 +202,7 @@ function createStreamBuffer(sessionId: string) {
     patch(sessionId, cur => ({
       ...cur,
       content: resetContent ? '' : cur.content + content,
+      progressMs: resetContent ? undefined : cur.progressMs ?? progressMs,
       reasoning: cur.reasoning + reasoning,
       trace: reasoning ? appendReasoning(cur.trace, reasoning, round) : cur.trace,
     }))
@@ -209,22 +219,33 @@ function createStreamBuffer(sessionId: string) {
   return {
     discard,
     flushNow,
+    elapsedMs: () => performance.now() - started,
     restoreRound: (current: number) => { round = current },
     handlers: {
       onRound(next: number) {
         flushNow(next > 0)
         round = next
       },
-      onDelta(delta: { reasoning?: string; content?: string }) {
+      onDelta(delta: { reasoning?: string; content?: string; progressMs?: number }) {
+        if (delta.content?.trim() && progressMs == null && getLive(sessionId)?.progressMs == null) {
+          progressMs = delta.progressMs ?? performance.now() - started
+        }
         reasoning += delta.reasoning ?? ''
         content += delta.content ?? ''
         schedule()
       },
-      onTool(tool: { name: string; args: string; round?: number }) {
+      onTool(tool: ChatToolCall) {
         flushNow()
         patch(sessionId, cur => ({
           ...cur,
-          trace: [...cur.trace, { type: 'tool', text: null, name: tool.name, args: tool.args, round: tool.round ?? round }],
+          progressMs: undefined,
+          trace: [...cur.trace, { type: 'tool', text: null, ...tool, round: tool.round ?? round }],
+        }))
+      },
+      onToolResult({ callId, result }: ChatToolResult) {
+        patch(sessionId, cur => ({
+          ...cur,
+          trace: cur.trace.map(step => step.callId === callId ? { ...step, result } : step),
         }))
       },
       onActivity({ callId, name, target, running }: ChatToolActivityEvent) {
@@ -240,7 +261,7 @@ function createStreamBuffer(sessionId: string) {
       },
       onSteer(message: SteerMessage) {
         flushNow()
-        patch(sessionId, cur => ({ ...appendSteer(cur, message), content: '' }))
+        patch(sessionId, cur => ({ ...appendSteer(cur, message), content: '', progressMs: undefined }))
       },
       onInterim(message: InterimReply) {
         patch(sessionId, cur => cur.interims.some(reply => reply.messageId === message.messageId)
@@ -248,7 +269,7 @@ function createStreamBuffer(sessionId: string) {
       },
       onReset(reset: ChatStreamReset) {
         discard()
-        patch(sessionId, cur => ({ ...cur, reasoning: reset.reasoning, trace: reset.trace, content: '' }))
+        patch(sessionId, cur => ({ ...cur, reasoning: reset.reasoning, trace: reset.trace, content: '', progressMs: undefined }))
       },
     },
   }
@@ -305,7 +326,7 @@ export function startChat(o: StartArgs): void {
             o.onAccepted?.()
           },
           onReasoning: reasoning => buffer.handlers.onDelta({ reasoning }),
-          onContent: content => buffer.handlers.onDelta({ content }),
+          onContent: (content, progressMs) => buffer.handlers.onDelta({ content, progressMs }),
         },
         undefined,
         o.reasoningEffort,
@@ -315,6 +336,8 @@ export function startChat(o: StartArgs): void {
       buffer.flushNow()
       patch(o.sessionId, cur => ({
         ...cur, running: false, activeTools: [], content: reply.message,
+        // Some endpoints deliver the entire answer with "done", without a content delta.
+        progressMs: cur.progressMs ?? buffer.elapsedMs(),
         stopped: reply.stopped ?? cur.stopping, stopping: false,
       }))
       if (!getLive(o.sessionId)?.stopped) emitSettled(o.sessionId)
@@ -366,6 +389,7 @@ function fromSnapshot(snap: LiveRun): LiveChat {
     content: snap.content ?? '',
     reasoning: snap.reasoning ?? '',
     trace: snap.trace ?? [],
+    progressMs: snap.trace?.at(-1)?.progressMs,
     activeTools: snap.running ? (snap.activeTools ?? []) : [],
     running: snap.running,
     stopped: snap.stopped,

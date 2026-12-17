@@ -1,6 +1,6 @@
 # 编程任务与会话
 
-首页单聊与 IDE 都可以在已有 Docker 或 SSH 工作空间中打开项目目录。工作空间项目使用 WORKSPACE Runner，复用现有连接、命令护栏与环境。后端可信快照负责补丁和交付。无需源目录已有 Git。下面的宿主 Git/Docker 配置仍适用于旧本地仓库路线；最新流程、运行环境要求和核查结果见 `docs/ai-coding/AI-Coding工作空间与项目入口-2026-10-14.md`。
+首页单聊与 IDE 共用 Docker 或 SSH 工作空间中的项目目录。工作空间项目使用 WORKSPACE Runner，复用现有连接、命令护栏与环境。后端可信快照负责补丁和交付。无需源目录已有 Git。下面的宿主 Git/Docker 配置仍适用于旧本地仓库路线；最新流程、运行环境要求和核查结果见 `docs/ai-coding/AI-Coding工作空间与项目入口-2026-10-14.md`。
 
 该包管理个人助手的自主编程任务。业务代码、API、上下文、仓库、Runner 与持久化都位于 `cc.ginpika.rukksh.coding`；共享模型协议循环位于 `ai.runtime.ModelLoop`。不依赖 Claude/Codex SDK。首版是可构建、可审阅的基础实现，真实模型与 Docker 链路仍需部署环境验收。
 
@@ -9,9 +9,15 @@
 ## 从任意成员开始
 
 - 首页单聊可以直接描述仓库任务。模型按需调用 `coding_task`，由服务端读取当前成员与对话。已绑定项目只能使用该项目的目录，项目缺少绑定时先补齐配置。临时对话不开放此入口。
-- 点击首页「编程会话」选定目录后直接描述目标，可以跟进进度、补充要求、停止或续跑、查看子任务和差异并确认应用。点击「IDE」打开同一任务的文件与终端视图。IDE 新任务可选成员，已有任务可用「在首页继续编程」切回。
+- 直接在普通对话中与成员讨论和补充需求。任务产出变更后，回复下方显示文件清单、总计和每个文件的增删行数。点击「查看变更」可在原地展开差异并确认应用，无须进入 IDE。IDE 仍可通过 Dashboard 独立打开。
 - 任何成员都能在「提示词 → Skills · 状态化提示词」维护编程规程。未单独配置时继承全局绑定，默认文本位于 `ai/skills/coding.md`。保留持久化上下文键 `ide`，由编程任务激活，日常问答不会自动注入整份规程。创建任务时冻结成员、模型和提示词，续跑沿用快照。v6 迁移生成的旧版默认身份前缀在新任务装配时替换，保留原始版本与用户配置。
 - 主任务可委派 Explore、Planner、Reviewer 三种只读专家。专家独立维护上下文、检查点和操作记录，与主任务共享副本和累计预算。每个用户在各成员的「编程任务」中看到同一组专家配置，任务记录按成员筛选。
+
+## 用 coding_task 查目录和接续会话
+
+- `list` 返回的 `projects` 是 IDE 目录。每项的 `repositoryId` 对应 `repositories.id`，仓库上的 `codingProjectId` 指回目录。工作空间仓库的 `workProjectIds` 只列出当前范围可见的看板绑定，恰有一个绑定时也填入 `projectId`。新打开的目录不会自动创建看板项目。
+- `sessions` 只列出当前用户、成员和对话可见的编程会话，每页 10 条。将 `nextSessionOffset` 作为下一次 `list` 的 `sessionOffset` 即可翻页。`runs` 保留同页各会话的最新轮次。临时对话、其他对话和看板委托不会出现在列表中。
+- 首次调用 `start` 只需指定目录和目标。已有会话在完成交付或只读规划结束后可接续，使用 `canContinue=true` 那一项的 `repositoryId` 和 `sessionId` 开始下一轮。若仍在处理原副本，用 `lastRunId` 作为 `runId` 查询进度或续跑。
 
 ## 首页与 IDE 如何同步
 
@@ -19,13 +25,17 @@
 
 `GET /api/coding/agents/{agentId}/runs` 返回当前用户该成员最近 100 个任务。`GET /api/coding/agents/{agentId}/chats/{chat}/progress` 仅返回该对话最近 5 个编程会话的最新轮次摘要。普通对话动态上下文仅附带标识、模式、状态与验证结果。详细代码和操作过程留在编程会话，需要时用工具读取。独立创建的任务可从成员编程历史打开，不会绑定到后台恰好打开的对话。
 
-两种视图共用 `CodingStudio` 和 `useCodingFeed`，按事件 ID 合并 SSE 与游标补读。同一窗口内的 `useCodingDraft` 共享草稿和提交幂等键。从首页打开 IDE 后，可在 IDE 中接着起草并提交，直接关窗也可回到该任务。草稿仅保留在内存中，关闭所有相关视图或刷新页面后清除。首页被内部窗口遮挡时暂停订阅，返回后跟进同一个任务。工具可发起 PLAN 和 EDIT，不能授权 EXECUTE 或直接应用。两端均按实际审阅的产物哈希提交确认，产物已更新需重审，源目录冲突会拒绝覆盖。
+`GET /api/coding/agents/{agentId}/chats/{chat}/changes` 根据聊天工具请求标识中的会话和轮次匹配 `chat_turn.reply_message_id`。一次续跑沿用同一份副本，最新的对话修改指令决定卡片位置。历史轮次仅展示，已删除的回复不会把卡片转移到其他消息。普通对话只接收文件名与统计，展开时再按任务读取差异。统计在截断预览前由 Git `--numstat -z --no-renames` 生成，改名按删除和新增分别列出。二进制文件不计行，缺少统计的旧产物只列文件。
+
+撤销按钮调用 `POST /api/coding/runs/{id}/undo`，要求同时匹配产物哈希、当前状态及编程会话最新轮次。待应用时仅作废副本的交付资格，保留变更记录。已应用时对比整个项目与写入后的快照，并复用交付流程反向恢复。外部已存在的相同内容、项目委托和发生冲突的项目均不自动回写。撤销成功标记 `REVERTED`，结果不明标记 `UNDO_UNKNOWN` 并停止继续修改，须核查项目与日志。
+
+首页和 IDE 共用任务状态及审阅哈希。工具可发起 PLAN 和 EDIT，命令和应用权限由用户控制。IDE 中已有来源单聊的任务可返回对应对话。独立任务保留原编程会话。
 
 ## 边界与职责
 
 协作主控可通过 `start_work(assignments=[{id,reviewer},...],note=...)` 一批派发 1–8 项独立 TODO；各项执行沿用指定成员并使用独立副本。运行及独立复跑受 `RUKKSH_CODING_RUNS` 控制（默认 2），额外工作有界排队。检查前整合最新项目基准并重新验证；同路径并发修改拒绝覆盖。子代理评估、调度协议与完整边界见 `docs/collaboration/collaboration-parallel-coding.md`。
 
-首页编程会话和 IDE 都直接接收自然语言目标。用户新建或继续工作空间任务时，客户端统一提交 `INTERACTIVE`。只分析、先给方案等意图由模型遵循；计划约束不等于后端禁写，代码补丁只进入副本。
+在 IDE 的编程会话中新建或继续工作空间任务时，客户端提交 `INTERACTIVE`。只分析、先给方案等意图由模型遵循；计划约束不等于后端禁写，代码补丁只进入副本。
 
 命令工具 `start_process` 和 `run_validation` 每次都先通过 `command.requested` 展示实际命令。项目固定验证命令优先。任务所有者通过 `POST /api/coding/runs/{id}/command-decision` 提交请求 ID 和允许或拒绝的决定。授权仅用于当前调用，决定通过 `command.resolved` 记录。等待计入本次运行时限，停止、超时或服务重启后旧请求失效。拒绝会返回给模型，收尾不会自动执行验证命令。旧 API 和项目委托沿用各自的授权策略。
 
@@ -37,7 +47,7 @@
 
 SSH 使用独立 PTY 连接，Docker 使用附带 stdin 的 TTY exec。用户终端进入项目目录的 **bash**，创建前检查 bash 是否可用，缺失时明确报错；保留 shell 状态，与 Agent 的任务副本及执行日志分开。终端背景、文字、光标、选区和 ANSI 色板跟随当前主题，切换主题不重建会话。每个用户最多 8 个终端，输出使用 1 MiB 环形缓存，离开页面 30 分钟后回收；删除终端关闭通道并清理该 shell 的子进程。连接配置失效时停止会话。
 
-在前端目录运行 `npm run test:coding`、`npm run test:coding:browser` 和 `npm run test:coding:home:browser`。用 `RUKKSH_PLAYWRIGHT_DIR` 指定 Playwright 包目录。Chrome 测试模拟接口，覆盖双向切换、命令拒绝与单次授权、草稿、补充要求、超时重试和过期差异确认。后端 `Coding*Test` 及 `ProjectCodingTest` 覆盖成员身份、任务隔离与副本交付，成员交付测试使用临时 Git 仓库和模拟模型。设置 `RUKKSH_TEST_DOCKER=true` 可运行真实 Docker PTY 测试，默认仅使用本地包含 bash 的 `maven:3.9-eclipse-temurin-21` 镜像，支持 `RUKKSH_TEST_DOCKER_IMAGE` 覆盖；测试只操作临时容器并自动删除。
+在前端目录运行 `npm run test:coding`、`npm run test:coding:browser` 和 `npm run test:coding:home:browser`。用 `RUKKSH_PLAYWRIGHT_DIR` 指定 Playwright 包目录。Chrome 测试模拟接口，覆盖普通对话内的异步完成、历史定位、草稿、查看差异、应用、撤销和 IDE 命令授权。后端 `Coding*Test` 及 `ProjectCodingTest` 覆盖成员身份、任务隔离与副本交付，成员交付测试使用临时 Git 仓库和模拟模型。设置 `RUKKSH_TEST_DOCKER=true` 可运行真实 Docker PTY 测试，默认仅使用本地包含 bash 的 `maven:3.9-eclipse-temurin-21` 镜像，支持 `RUKKSH_TEST_DOCKER_IMAGE` 覆盖；测试只操作临时容器并自动删除。
 
 | 组件 | 职责 |
 | --- | --- |

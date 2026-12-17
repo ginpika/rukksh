@@ -12,7 +12,7 @@ type Props = {
   onFile?: (path: string) => void
 }
 
-const Patch = memo(function Patch({ patch }: { patch: string }) {
+export const Patch = memo(function Patch({ patch }: { patch: string }) {
   return <pre className="coding-patch">{patch.split('\n').map((line, index) => {
     const style = line.startsWith('+') ? 'is-added' : line.startsWith('-') ? 'is-deleted'
       : line.startsWith('@@') ? 'is-hunk' : ''

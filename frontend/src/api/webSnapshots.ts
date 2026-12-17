@@ -83,7 +83,8 @@ export const browserCommand = (command: BrowserCommand) => requestJson<BrowserVi
 export const browserViews = (chatSessionId?: string) => requestJson<BrowserView[]>(`/api/web/browser${chatSessionId ? `?chatSessionId=${encodeURIComponent(chatSessionId)}` : ''}`)
 export const liveBrowserViews = () => requestJson<LiveBrowserView[]>('/api/web/browser/live')
 export const openLiveBrowser = (request: OpenBrowserRequest) => requestJson<LiveBrowserView>('/api/web/browser/open', { method: 'POST', body: JSON.stringify(request) })
-export const interactLiveBrowser = (id: string, command: BrowserCommand) => requestJson<LiveBrowserView | null>(`/api/web/browser/${encodeURIComponent(id)}/interact`, { method: 'POST', body: JSON.stringify(command) })
+export type BrowserInput = BrowserCommand | { action: 'move'; x: number; y: number }
+export const interactLiveBrowser = (id: string, command: BrowserInput, streaming = false) => requestJson<LiveBrowserView | null>(`/api/web/browser/${encodeURIComponent(id)}/interact${streaming ? '?streaming=true' : ''}`, { method: 'POST', body: JSON.stringify(command) })
 export const updateBrowserSharing = (id: string, shared: boolean, chatSessionId?: string | null) => requestJson<LiveBrowserView>(`/api/web/browser/${encodeURIComponent(id)}/sharing`, { method: 'PATCH', body: JSON.stringify({ shared, chatSessionId: chatSessionId ?? null }) })
 
 /** Subscribe to real-time Playwright co-browsing SSE stream using apiFetch (works in web & Tauri shell). */

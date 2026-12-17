@@ -44,7 +44,7 @@ public class SchemaMigrations {
 
     private static final Logger log = LoggerFactory.getLogger(SchemaMigrations.class);
 
-    private static final int TARGET = 9;
+    private static final int TARGET = 10;
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
@@ -139,6 +139,7 @@ public class SchemaMigrations {
                     """, System.currentTimeMillis());
             log.info("迁移 v9：恢复人工规则 {} 条，修复无活动指针的场景 {} 个", restored, closed);
         });
+        m.put(10, () -> new PrivateMemorySessions(jdbc).apply());
         return m;
     }
 

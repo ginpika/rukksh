@@ -25,11 +25,14 @@ export function currentAttemptText(events: CodingEvent[], attempt: number, execu
   return [...textByRound.values()].join('')
 }
 
-export const ACTIVE = new Set(['QUEUED', 'PREPARING', 'RUNNING', 'WAITING_AGENTS', 'VERIFYING', 'CANCELLING', 'ACCEPTING'])
+export const ACTIVE = new Set(['QUEUED', 'PREPARING', 'RUNNING', 'WAITING_AGENTS', 'VERIFYING', 'CANCELLING', 'ACCEPTING', 'REVERTING'])
 
 export const STATUS: Record<string, string> = { QUEUED: '等待开始', PREPARING: '准备项目', RUNNING: 'Agent 工作中', VERIFYING: '验证中', REVIEWABLE: '等待审阅', CANCELLING: '正在停止', CANCELLED: '已停止', PAUSED: '已暂停', FAILED: '执行失败', INTERRUPTED: '已中断', ACCEPTING: '应用变更中', COMPLETED: '变更已应用' }
 
 STATUS.WAITING_AGENTS = '等待子 Agent'
+STATUS.REVERTING = '正在撤销'
+STATUS.REVERTED = '变更已撤销'
+STATUS.UNDO_UNKNOWN = '撤销结果待核对'
 
 export function codingStatus(run: Pick<CodingRun, 'mode' | 'status'> & { artifactHash?: string | null }) {
   if (run.mode === 'PLAN' && run.status === 'REVIEWABLE') return '分析已完成'

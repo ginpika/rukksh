@@ -77,8 +77,10 @@ class ChatUserInputTest {
     @Test void questionStopsModelLoopAndPersistsReplayableOptions() {
         responses(questionCall(args));
         List<String> streamedTools = new ArrayList<>();
+        List<String> outputs = new ArrayList<>();
         var reply = runner().chatStream("s", "帮我做一个功能", null, null, new ChatStream() {
             @Override public void tool(String name, String arguments) { streamedTools.add(name); }
+            @Override public void toolResult(String callId, String result) { outputs.add(result); }
         });
         assertEquals(RequestUserInputTool.content(RequestUserInputTool.read(om, args)), reply.message());
         assertEquals(1, requests.size());
@@ -89,6 +91,10 @@ class ChatUserInputTest {
         assertTrue(trace.getValue().contains("request_user_input"));
         assertTrue(rounds.getValue().contains("waiting_for_user"));
         assertTrue(rounds.getValue().contains("question-1"));
+        assertEquals(1, outputs.size());
+        assertTrue(outputs.getFirst().contains("waiting_for_user"));
+        assertEquals(outputs.getFirst(), ChatTraceCodec.readToolResult(om, rounds.getValue(), 0));
+        assertFalse(trace.getValue().contains("waiting_for_user"));
     }
     @Test void narrationBeforeQuestionIsKeptInThePersistedReply() {
         var narrated = questionCall(args);
@@ -108,7 +114,7 @@ class ChatUserInputTest {
     @Test void mixedBatchRunsNoToolsBeforeRetryingQuestionAlone() {
         var mixed = questionCall(args);
         ((com.fasterxml.jackson.databind.node.ArrayNode) mixed.path("tool_calls")).addObject()
-                .put("id", "write-1").putObject("function").put("name", "write_todos").put("arguments", "{}");
+                .put("id", "write-1").putObject("function").put("name", "set_turn_steps").put("arguments", "{}");
         responses(mixed, questionCall(args));
         runner().chat("s", "帮我做一个功能", null, null);
         verify(dispatcher, times(1)).runTool(any(), any(), eq("s"));

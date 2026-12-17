@@ -29,6 +29,7 @@ public final class ClientEnvironmentReader {
     public Snapshot capture(HttpServletRequest http, JsonNode client) {
         if (client == null || !client.isObject()) return Snapshot.EMPTY;
         ObjectNode out = JsonNodeFactory.instance.objectNode();
+        ZoneId clientZone = null;
         boolean desktop = "desktop".equals(client.path("client").asText());
         if (enabled(client, "basic")) {
             out.put("client", desktop ? "desktop" : "web");
@@ -39,12 +40,14 @@ public final class ClientEnvironmentReader {
             copy(client, out, "versionSource", "native|clientHints|userAgent");
             String zone = client.path("timeZone").asText("");
             if (ZoneId.getAvailableZoneIds().contains(zone)) {
+                clientZone = ZoneId.of(zone);
                 out.put("timeZone", zone);
-                out.put("localTimeAtSend", OffsetDateTime.now(ZoneId.of(zone)).withNano(0).toString());
+                out.put("localTimeAtSend", OffsetDateTime.now(clientZone).withNano(0).toString());
             } else if (client.path("offsetMinutes").isInt()) {
                 int minutes = client.path("offsetMinutes").intValue();
                 if (minutes >= -720 && minutes <= 840) {
-                    out.put("localTimeAtSend", OffsetDateTime.now(ZoneOffset.ofTotalSeconds(minutes * 60)).withNano(0).toString());
+                    clientZone = ZoneOffset.ofTotalSeconds(minutes * 60);
+                    out.put("localTimeAtSend", OffsetDateTime.now(clientZone).withNano(0).toString());
                 }
             }
         }
@@ -81,7 +84,7 @@ public final class ClientEnvironmentReader {
                 network.put("note", "仅为服务端或受信网关所见的连接地址，可能是中间节点，未验证公网出口");
             }
         }
-        return out.isEmpty() ? Snapshot.EMPTY : new Snapshot(out.toString());
+        return out.isEmpty() ? Snapshot.EMPTY : new Snapshot(out.toString(), clientZone);
     }
 
     private static boolean enabled(JsonNode data, String key) {

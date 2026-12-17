@@ -218,19 +218,28 @@ public class WorkspaceProjects {
         return files.integrateImported(run.id(),current.files(),current.executable());
     }
     public synchronized Diff accept(Run run,String hash) throws Exception {
-        Binding b=binding(run.repositoryId());Diff diff=files.diff(run.id());
-        if(!diff.artifactHash().equals(hash)){throw bad("产物已变化，请重新审阅");}
-        String stage=stage(run)+"/accept-"+hash;
-        // A durable remote receipt makes a lost response safe to retry without applying twice.
-        String legacyReceipt = ".minis-coding/" + run.id() + "/" + run.attempt() + "/accept-" + hash + "/DONE";
-        String receipt=execute(run,"for receipt in "+q(stage+"/DONE")+" "+q(legacyReceipt)
-                +"; do if [ -f \"$receipt\" ]; then cat \"$receipt\"; break; fi; done",8000,15000,true).strip();
-        if(receipt.equals(hash)){if(Files.exists(files.task(run.id()).resolve("accept-journal.json"))){Files.move(files.task(run.id()).resolve("accept-journal.json"),files.task(run.id()).resolve("accepted.json"),StandardCopyOption.REPLACE_EXISTING);}return diff;}
-        if(Files.exists(files.task(run.id()).resolve("accept-journal.json"))){throw bad("上次接受结果未确认，请核查工作空间接受日志");}
-        var current=snapshot(b,null);var baseline=files.baseline(run.id());
+        return deliver(run,hash,false);
+    }
+    public synchronized Diff deliver(Run run,String hash,boolean undo) throws Exception {
+        Binding b=binding(run.repositoryId());
+        var delivery=files.delivery(run.id(),hash,undo);
+        Diff diff=delivery.diff();
+        String stage=stage(run)+(undo ? "/undo-"+hash+"-"+UUID.randomUUID() : "/accept-"+hash);
+        // Only an application can be retried against a remote receipt. Undo always checks the live tree.
+        if (!undo) {
+            String legacyReceipt = ".minis-coding/" + run.id() + "/" + run.attempt() + "/accept-" + hash + "/DONE";
+            String receipt=execute(run,"for receipt in "+q(stage+"/DONE")+" "+q(legacyReceipt)
+                    +"; do if [ -f \"$receipt\" ]; then cat \"$receipt\"; break; fi; done",8000,15000,true).strip();
+            if (receipt.equals(hash)) {
+                if (Files.exists(delivery.journal())) Files.move(delivery.journal(),delivery.receipt(),StandardCopyOption.REPLACE_EXISTING);
+                return diff;
+            }
+        }
+        if(Files.exists(delivery.journal())){throw bad("上次接受结果未确认，请核查工作空间接受日志");}
+        var current=snapshot(b,null);var baseline=delivery.before();
         var stamps=new TreeMap<String,CodingWorkspace.FileStamp>();
         current.files().forEach((name,bytes)->stamps.put(name,new CodingWorkspace.FileStamp(CodingWorkspace.hash(bytes),bytes.length,current.executable().contains(name))));
-        if(files.matchesApplied(run.id(),diff,stamps)){
+        if(!undo && files.matchesApplied(run.id(),diff,stamps)){
             // Snapshot evidence alone is insufficient: recheck live paths before confirming the receipt.
             var expected=files.appliedManifest(run.id(),diff);
             var confirm=new StringBuilder("set -eu\ncd -- ").append(q(b.root())).append('\n');
@@ -260,8 +269,8 @@ public class WorkspaceProjects {
         for(Change change:diff.changes()){
             String name=change.path();script.append(safeParents(".",name));
             if(change.beforeHash().equals("MISSING")){script.append("test ! -e ").append(q("./"+name)).append("\n");}
-            if(!change.afterHash().equals("MISSING")){payload.put("new/"+name,Files.readAllBytes(files.resolve(files.checkout(run.id()),name,false)));if(change.executable()){modes.add("new/"+name);}}
-            if(!change.beforeHash().equals("MISSING")){payload.put("old/"+name,Files.readAllBytes(files.resolve(files.task(run.id()).resolve("baseline"),name,false)));if(current.executable().contains(name)){modes.add("old/"+name);}}
+            if(!change.afterHash().equals("MISSING")){payload.put("new/"+name,files.deliveryBytes(delivery,change,true));if(change.executable()){modes.add("new/"+name);}}
+            if(!change.beforeHash().equals("MISSING")){payload.put("old/"+name,files.deliveryBytes(delivery,change,false));if(current.executable().contains(name)){modes.add("old/"+name);}}
             String mark=absoluteStage+"/applied-"+index++;
             rollback.append("if [ -f ").append(q(mark)).append(" ]; then ");
             if(change.beforeHash().equals("MISSING")){rollback.append("rm -f -- ").append(q("./"+name));}
@@ -285,15 +294,15 @@ public class WorkspaceProjects {
         payload.put("apply.sh",script.toString().getBytes(StandardCharsets.UTF_8));
         String transfer=stage+"/transfer";upload(run,transfer,WorkspaceArchive.pack(payload,modes));
         execute(run,"tar -xzf "+q(transfer+"/payload.tar.gz")+" -C "+q(stage),8000,30000,true);
-        json.writeValue(files.task(run.id()).resolve("accept-journal.json").toFile(),diff);
+        json.writeValue(delivery.journal().toFile(),diff);
         execute(run,"sh "+q(stage+"/apply.sh"),8000,60000,true);
-        Files.move(files.task(run.id()).resolve("accept-journal.json"),files.task(run.id()).resolve("accepted.json"),StandardCopyOption.REPLACE_EXISTING);
+        Files.move(delivery.journal(),delivery.receipt(),StandardCopyOption.REPLACE_EXISTING);
         return diff;
     }
     private WorkspaceArchive.Snapshot snapshot(Binding b,String executionPath) throws Exception {
         var target=boundTarget(b,true);String directory=executionPath==null?b.directory():executionPath;
         StringBuilder command=new StringBuilder(guard(directory,executionPath==null?b.root():null));
-        command.append("tmp=$(mktemp); trap 'rm -f -- \"$tmp\"' EXIT; tar ");
+        command.append("tmp=$(mktemp); trap 'rm -f -- \"$tmp\"' EXIT; COPYFILE_DISABLE=1 tar ");
         for(String pattern:List.of(".git",".rukksh-coding",".minis-coding","node_modules","target","dist","build",".aws",".ssh",".codex",".idea",".gradle",".env",".env.*","*.pem","*.key","*.p12","*.db","*.db-*","*.vscdb","data/logs","data/backups","data/coding")){
             command.append("--exclude=").append(q(pattern)).append(' ');
         }
@@ -345,7 +354,8 @@ public class WorkspaceProjects {
         for(String part:name.split("/")){
             if(part.isBlank() || part.equals(".")){continue;}if(part.equals("..")){throw bad("路径越界");}
             path+="/"+part;out.append("test ! -L ").append(q(path)).append("\n");
-            out.append("if [ -f ").append(q(path)).append(" ]; then test \"$(stat -c %h ").append(q(path)).append(")\" = 1; fi\n");
+            out.append("if [ -f ").append(q(path)).append(" ]; then test \"$(stat -c %h ").append(q(path))
+                    .append(" 2>/dev/null || stat -f %l ").append(q(path)).append(")\" = 1; fi\n");
         }
         return out.toString();
     }

@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.agent.group;
 
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
+import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.agent.chat.ChatToolDispatcher;
 import cc.ginpika.rukksh.agent.chat.ChatTraceCodec;
 import cc.ginpika.rukksh.agent.chat.SessionEventBus;
@@ -44,6 +45,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -241,7 +243,7 @@ public class GroupChatService implements AgentActivitySource {
             }));
     }
 
-    private <T> T exclusively(String sessionId, java.util.function.Supplier<T> operation) {
+    private <T> T exclusively(String sessionId, Supplier<T> operation) {
         var reservation = new ActiveRun();
         claim(sessionId, reservation);
         try {
@@ -576,10 +578,11 @@ public class GroupChatService implements AgentActivitySource {
             @Override
             public String run(JsonNode call) {
                 String name = call.path("function").path("name").asText("");
-                if (toolExecs != null && ChatToolDispatcher.handlesWorkTool(name)) {
-                    return toolExecs.recordResult(group.id(), null, null, call,
-                            () -> toolDispatcher.workResult(call, actorId,
-                                    basis -> userInput != null && userInput.contains(basis)));
+                if (ChatToolDispatcher.handlesWorkTool(name) && !group.memoryOff()) {
+                    Supplier<ToolResult> work = () -> toolDispatcher.workResult(call, actorId, environment.zone(),
+                            basis -> userInput != null && userInput.contains(basis));
+                    return toolExecs == null ? work.get().content()
+                            : toolExecs.recordResult(group.id(), null, null, call, work);
                 }
                 if (toolExecs != null && !group.memoryOff()
                         && cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME.equals(name)) {
@@ -592,9 +595,9 @@ public class GroupChatService implements AgentActivitySource {
                                     ? workspaceService.projectResult(call, group.projectId(), allowedTerminals, terminal)
                                     : terminal.run(call, TerminalService.SOURCE_CHAT, allowedTerminals));
                 }
-                java.util.function.Supplier<String> exec = ClientEnvironmentTool.NAME.equals(name)
+                Supplier<String> exec = ClientEnvironmentTool.NAME.equals(name)
                         ? environment::json : () -> executeGroupTool(
-                        name, call, group, assembled, allowedTerminals, actorId, userInput);
+                        name, call, group, assembled, allowedTerminals);
                 if (toolExecs != null) {
                     return toolExecs.record(group.id(), null, null, call, exec);
                 }
@@ -609,19 +612,13 @@ public class GroupChatService implements AgentActivitySource {
     }
 
     private String executeGroupTool(String name, JsonNode call, GroupRow group, AssembledTurn assembled,
-                                    Set<String> allowedTerminals, String actorId, String userInput) {
+                                    Set<String> allowedTerminals) {
         if (LoadToolsTool.NAME.equals(name)) {
             return handleLoadTools(call, assembled);
         }
         if (group.memoryOff() && (cc.ginpika.rukksh.agent.chat.ChatToolPolicy.requiresMemory(name)
                         || toolRegistry.find(name).filter(cc.ginpika.rukksh.agent.chat.ChatToolPolicy::requiresMemory).isPresent())) {
             return "当前群聊已开启「本次不记入记忆」，已阻止记忆或跨任务操作。";
-        }
-        if (ChatToolDispatcher.handlesWorkTool(name)) {
-            if (actorId == null || !actorId.equals(UserScope.get())) {
-                return "项目与个人待办工具需要本轮发起人的认证身份。";
-            }
-            return toolDispatcher.runWorkTool(call, basis -> userInput != null && userInput.contains(basis));
         }
         if (TerminalService.handles(name)) {
             if (workspaceService != null && group.projectId() != null && !group.projectId().isBlank()) {

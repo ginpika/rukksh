@@ -152,6 +152,10 @@ public final class MemoryVocabulary {
 
     public static String fingerprint(String owner, String projectId, String agentId, String domain,
                                      String scope, String body, String layer, String sessionId, Long taskId) {
+        if ("L2".equals(layer) && sessionId != null && !sessionId.isBlank()) {
+            // 每轮 taskId 不同。同会话保持幂等，跨会话相同正文可独立更新和撤销。
+            return fingerprint(owner, projectId, agentId, domain, scope + "|L2:" + sessionId, body);
+        }
         String value = "L3".equals(layer) ? body + "|L3|" + nz(sessionId) + "|" + taskId : body;
         return fingerprint(owner, projectId, agentId, domain, scope, value);
     }
@@ -159,6 +163,7 @@ public final class MemoryVocabulary {
     public static String retentionKey(cc.ginpika.rukksh.ai.memory.store.MemoryItemStore.ItemRow it) {
         return nz(it.owner()) + "|" + nz(it.projectId()) + "|" + nz(it.agentId()) + "|"
                 + nz(it.domain()) + "|" + nz(it.layer())
+                + ("L2".equals(it.layer()) ? "|" + nz(it.sessionId()) : "")
                 + ("L3".equals(it.layer()) ? "|" + nz(it.sessionId()) + "|" + it.taskId() : "");
     }
 

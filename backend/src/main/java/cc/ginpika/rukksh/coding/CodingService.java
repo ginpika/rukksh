@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.coding;
 
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
+import cc.ginpika.rukksh.project.ProjectWorkspaceStore;
 import cc.ginpika.rukksh.shared.error.DomainException;
 
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
@@ -9,7 +10,9 @@ import cc.ginpika.rukksh.ai.core.AgentScope;
 import cc.ginpika.rukksh.ai.core.BuiltinAgents;
 import cc.ginpika.rukksh.ai.core.UserScope;
 import cc.ginpika.rukksh.coding.integration.CodingAgent;
+import cc.ginpika.rukksh.coding.integration.CodingTaskCommand;
 import cc.ginpika.rukksh.coding.dto.CodingDtos.*;
+import static cc.ginpika.rukksh.coding.dto.CodingDtos.canStartNextTurn;
 import cc.ginpika.rukksh.coding.config.CodingProps;
 import cc.ginpika.rukksh.coding.context.CodingContext;
 import cc.ginpika.rukksh.coding.context.CodingOutput;
@@ -59,7 +62,7 @@ public class CodingService {
     private final CodingAgent agent;
     @org.springframework.beans.factory.annotation.Autowired
     private cc.ginpika.rukksh.coding.integration.CodingMemory codingMemory;
-    private final cc.ginpika.rukksh.project.ProjectWorkspaceStore projectWorkspaces;
+    private final ProjectWorkspaceStore projectWorkspaces;
     private cc.ginpika.rukksh.coding.engine.CodingSubagents subagents;
     private cc.ginpika.rukksh.coding.engine.CodingRoles roles;
     @org.springframework.beans.factory.annotation.Autowired
@@ -96,7 +99,7 @@ public class CodingService {
     }
     public CodingService(CodingProps props,CodingStore store,CodingWorkspace files,CodingProcesses processes,
                         CodingTools tools,CodingContext context,ModelLoop loop,SettingsService settings,ObjectMapper json,cc.ginpika.rukksh.coding.workspace.WorkspaceProjects projects,CodingAgent agent,
-                        cc.ginpika.rukksh.project.ProjectWorkspaceStore projectWorkspaces){
+                        ProjectWorkspaceStore projectWorkspaces){
         this.props=props;this.store=store;this.files=files;this.processes=processes;this.tools=tools;this.context=context;this.loop=loop;this.settings=settings;this.json=json;
         for(int i=0;i<lockStripes.length;i++){lockStripes[i]=new Object();}
         capacity=new Semaphore(props.getMaxConcurrentRuns(),true);
@@ -106,7 +109,13 @@ public class CodingService {
         this.projectWorkspaces=projectWorkspaces;
     }
     private Object lockFor(String key){return lockStripes[Math.floorMod(key.hashCode(),lockStripes.length)];}
-    @PostConstruct public void recover(){store.recover();}
+    @PostConstruct public void recover(){
+        store.recover();
+        for (String id : store.pendingUndos()) {
+            if (Files.isRegularFile(files.task(id).resolve("undone.json"))) store.phase(id,"REVERTED",null);
+            else store.phase(id,"UNDO_UNKNOWN","撤销时服务中断，请核对项目内容和撤销日志");
+        }
+    }
     public Capabilities capabilities(){return new Capabilities(props.isEnabled(),props.isAllowLocalExecution(),props.getDockerImage(),0,props.getMaxRunMinutes(),"DOCKER: 无网络、只挂任务副本、资源受限。LOCAL: 仅管理员显式启用，具有宿主权限。",agent.profile());}
     public boolean ownsTask(String owner,long taskId){return store.ownsTask(owner,taskId);}
     private void enabled(){if(!props.isEnabled()){throw new DomainException(DomainException.ErrorKind.SERVICE_UNAVAILABLE,"编程模块未启用");}}
@@ -126,6 +135,28 @@ public class CodingService {
         enabled();
         return store.progress(owner,agentId,chat);
     }
+    public List<ChatChanges> chatChanges(String owner,String member,String chat) {
+        enabled();
+        var results = new ArrayList<ChatChanges>();
+        for (var row : store.chatArtifacts(owner,member,chat)) {
+            try {
+                boolean applied = "COMPLETED".equals(row.status());
+                Diff report = files.report(row.id(),row.hash(),applied);
+                if (report == null || report.changes().isEmpty()) continue;
+                var changes = report.changes().stream().map(c -> new FileChange(c.path(),c.kind(),c.binary(),
+                        c.additions(),c.deletions())).toList();
+                boolean canUndo = row.latest() && !"REVERTED".equals(row.status())
+                        && !Files.exists(files.task(row.id()).resolve("accept-journal.json"))
+                        && (!applied || !files.confirmedExisting(row.id(),row.hash()));
+                results.add(new ChatChanges(row.id(),row.messageId(),row.status(),row.hash(),row.validation(),canUndo,changes));
+            } catch (java.io.IOException error) {
+                // One expired report must not hide all other turns.
+                org.slf4j.LoggerFactory.getLogger(CodingService.class).warn("无法读取编程产物 {}",row.id(),error);
+            }
+        }
+        return results;
+    }
+
     public Session sessionOf(String owner,String id){return store.sessionOf(require(owner,id));}
     public List<Session> sessions(String owner){enabled();return store.sessions(owner);}
     public List<Run> sessionRuns(String owner,String id){enabled();if(store.session(owner,id)==null){throw new DomainException(DomainException.ErrorKind.NOT_FOUND,"编程会话不存在");}return store.sessionRuns(owner,id);}
@@ -144,7 +175,7 @@ public class CodingService {
     public ToolResult assistantResult(String owner,JsonNode args,String requestKey,String sessionId) {
         String name = cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME;
         try {
-            var command=cc.ginpika.rukksh.coding.integration.CodingTaskCommand.parse(args);
+            var command=CodingTaskCommand.parse(args);
             String result = executeAssistantTool(owner,command.args(),requestKey==null || requestKey.isBlank()?UUID.randomUUID().toString():requestKey,sessionId,command.aliased());
             return new ToolResult(name,args.toString(),result,false,ToolResult.Status.DONE);
         } catch(IllegalArgumentException | DomainException error) {
@@ -181,11 +212,7 @@ public class CodingService {
                 }
             }
             return switch(args.path("action").asText()){
-                case "list" -> {enabled();yield json.writeValueAsString(Map.of("agent",agent.toolProfile(member),
-                        "runs",store.progress(owner,member,sessionId),
-                        "projects",projects.projects(owner).stream().filter(p -> repository==null || repository.equals(p.id())).toList(),
-                        "repositories",repositories(owner).stream().filter(p -> repository==null || repository.equals(p.id())).toList(),
-                        "modes",List.of("PLAN","EDIT")));}
+                case "list" -> assistantCatalog(owner, member, sessionId, scope, args.path("sessionOffset").asInt()).toString();
                 case "read" -> {
                     Run run=awaitResult(owner,args.path("runId").asText());
                     ObjectNode result=json.valueToTree(run);result.set("instruction",json.valueToTree(store.latestReceipt(run.id())));
@@ -195,7 +222,7 @@ public class CodingService {
                 case "operations" -> json.writeValueAsString(operations(owner,args.path("runId").asText()));
                 case "start" -> {
                     String mode=args.path("mode").asText("PLAN");
-                    if("EXECUTE".equals(mode))throw new IllegalArgumentException("对话工具仅支持 PLAN/EDIT；如需命令执行（EXECUTE）请用户在首页编程会话或 IDE 中授权。");
+                    if("EXECUTE".equals(mode))throw new IllegalArgumentException("对话工具仅支持 PLAN/EDIT；如需命令执行（EXECUTE）请用户在 IDE 中授权。");
                     var request=new StartRun(args.path("repositoryId").asText(),args.path("prompt").asText(),null,Mode.valueOf(mode),Runner.DOCKER,
                             null,args.path("sessionId").asText(null),true,member,sessionId);
                     Agent actor=agent.toolProfile(member);
@@ -207,7 +234,7 @@ public class CodingService {
                 case "message", "resume" -> {
                     synchronized(lockFor(args.path("runId").asText())) {
                     Run run=require(owner,args.path("runId").asText());
-                    if(run.mode()==Mode.EXECUTE || run.mode()==Mode.INTERACTIVE){throw new IllegalArgumentException("命令执行任务的补充与继续请由用户在首页编程会话或工作台操作。");}
+                    if(run.mode()==Mode.EXECUTE || run.mode()==Mode.INTERACTIVE){throw new IllegalArgumentException("命令执行任务的补充与继续请由用户在工作台操作。");}
                     Mode nextMode=args.hasNonNull("mode")?Mode.valueOf(args.path("mode").asText()):null;
                     if(nextMode==Mode.EXECUTE)throw new IllegalArgumentException("EXECUTE 模式请用户在首页编程会话或工作台操作。");
                     String input=args.path("input").asText();
@@ -235,6 +262,58 @@ public class CodingService {
                     .put("runId",run.id()).put("artifactHash",run.artifactHash()==null?"":run.artifactHash()).toString());
         }
     }
+    private ObjectNode assistantCatalog(String owner, String member, String chat, ProjectWorkspaceStore.Scope scope, int offset) {
+        enabled();
+        String project = scope != null && scope.constrained() ? scope.projectId() : null;
+        String repository = scope != null && scope.constrained() ? scope.repositoryId() : null;
+        ObjectNode out = json.createObjectNode();
+        out.set("agent", json.valueToTree(agent.toolProfile(member)));
+        out.putArray("modes").add("PLAN").add("EDIT");
+
+        // IDE projects share the repository key. Board bindings are independent and may be many-to-one.
+        Map<String, List<String>> bindings = new HashMap<>();
+        for (var link : projectWorkspaces.visibleBindings(owner, project)) {
+            bindings.computeIfAbsent(link.repositoryId(), key -> new ArrayList<>()).add(link.projectId());
+        }
+        Map<String, Boolean> directories = new HashMap<>();
+        ArrayNode ide = out.putArray("projects");
+        for (var directory : projects.projects(owner)) {
+            if (repository != null && !repository.equals(directory.id())) continue;
+            directories.put(directory.id(), directory.enabled());
+            ObjectNode entry = json.valueToTree(directory);
+            ide.add(entry.put("repositoryId", directory.id()));
+        }
+        ArrayNode repos = out.putArray("repositories");
+        for (var repo : repositories(owner)) {
+            if (repository != null && !repository.equals(repo.id())) continue;
+            ObjectNode entry = json.valueToTree(repo);
+            List<String> links = bindings.getOrDefault(repo.id(), List.of());
+            entry.set("workProjectIds", json.valueToTree(links));
+            if (directories.containsKey(repo.id())) {
+                entry.put("codingProjectId", repo.id());
+                entry.put("projectId", links.size() == 1 ? links.getFirst() : null);
+            }
+            repos.add(entry);
+        }
+
+        int pageSize = CodingTaskCommand.SESSION_PAGE_SIZE;
+        var heads = store.chatSessions(owner, member, chat, pageSize + 1, offset);
+        ArrayNode sessions = out.putArray("sessions");
+        ArrayNode runs = out.putArray("runs");
+        for (var head : heads.subList(0, Math.min(pageSize, heads.size()))) {
+            var run = head.run();
+            boolean ready = directories.getOrDefault(run.repositoryId(), true)
+                    && canStartNextTurn(run.status(), Mode.valueOf(run.mode()));
+            sessions.addObject().put("sessionId", run.sessionId()).put("repositoryId", run.repositoryId())
+                    .put("title", head.title()).put("lastRunId", run.id()).put("status", run.status())
+                    .put("mode", run.mode()).put("canContinue", ready);
+            runs.add(json.<ObjectNode>valueToTree(run));
+        }
+        if (heads.size() > pageSize) out.put("nextSessionOffset", offset + pageSize);
+        else if (heads.isEmpty() && offset == 0) out.put("sessionHint", "本对话暂无可见编程会话。新任务用 start，省略 sessionId。");
+        return out;
+    }
+
     /** Model-facing reads wait on the existing execution, rather than spending model turns polling it. */
     private Run awaitResult(String owner,String id) {
         Run current=require(owner,id);
@@ -247,6 +326,7 @@ public class CodingService {
         return require(owner,id);
     }
     public Run submitFromUser(String owner,StartRun req,String key){
+        if (key!=null && key.startsWith("chat:")) throw bad("对话工具请求标识由服务端生成");
         if (req!=null && req.chatSessionId()!=null &&
                 !projectWorkspaces.matchesChat(req.chatSessionId(),req.member(),req.repositoryId())) {
             throw bad("关联对话已失效、为临时对话或与成员、工作目录不匹配");
@@ -299,7 +379,7 @@ public class CodingService {
                 }
                 chat=previous.chatSessionId();
             }
-            if(previous!=null && !("COMPLETED".equals(previous.status()) || (previous.mode()==Mode.PLAN && "REVIEWABLE".equals(previous.status())))){throw bad("请先继续当前会话或审阅其修改");}
+            if(previous!=null && !canStartNextTurn(previous.status(), previous.mode())){throw bad("请先继续当前会话或审阅其修改");}
         }
         Mode mode=req.mode()==null?Mode.PLAN:req.mode();Runner runner=req.runner()==null?Runner.DOCKER:req.runner();
         if(projects.binding(req.repositoryId())!=null){
@@ -366,10 +446,20 @@ public class CodingService {
         }
     }
     public Run cancel(String owner,String id){
-        Run run=require(owner,id);Execution exec=active.get(id);
-        if(exec!=null){store.phase(id,"CANCELLING",null);exec.stopped.set(true);exec.control.cancel();if(subagents!=null){subagents.stopRoot(id);}}
-        else if(!run.status().equals("COMPLETED")){try{processes.stopAll(run);store.phase(id,"CANCELLED",null);}catch(Exception error){store.phase(id,"INTERRUPTED",error.getMessage());}}
-        return require(owner,id);
+        synchronized (lockFor(id)) {
+            Run run=require(owner,id);
+            Execution exec=active.get(id);
+            if (exec!=null) {
+                store.phase(id,"CANCELLING",null);
+                exec.stopped.set(true);
+                exec.control.cancel();
+                if (subagents!=null) subagents.stopRoot(id);
+            } else if (!Set.of("COMPLETED","REVERTED","REVERTING","UNDO_UNKNOWN","ACCEPTING").contains(run.status())) {
+                try { processes.stopAll(run); store.phase(id,"CANCELLED",null); }
+                catch (Exception error) { store.phase(id,"INTERRUPTED",error.getMessage()); }
+            }
+            return require(owner,id);
+        }
     }
     public Diff diff(String owner,String id){require(owner,id);try{return files.diff(id);}catch(Exception e){throw bad(e.getMessage());}}
     public List<Event> events(String owner,String id,long after){require(owner,id);return store.events(id,Math.max(0,after),500);}
@@ -385,6 +475,40 @@ public class CodingService {
         }
         return contextView(owner, id);
     }
+    public Run undo(String owner, String id, UndoChanges request) {
+        synchronized (lockFor(id)) {
+            Run run=require(owner,id);
+            if (request==null || request.artifactHash()==null || !request.artifactHash().equals(run.artifactHash())
+                    || run.mode()==Mode.PLAN || store.projectManaged(id) || run.chatSessionId()==null
+                    || !projectWorkspaces.matchesChat(run.chatSessionId(),run.agentId(),run.repositoryId()))
+                throw bad("任务来源或产物版本不匹配，请重新查看变更");
+            if ("REVERTED".equals(run.status())) return run;
+            if (active.containsKey(id) || !Set.of("COMPLETED","REVIEWABLE").contains(run.status())
+                    || !run.status().equals(request.status()) || Files.exists(files.task(id).resolve("accept-journal.json")))
+                throw new DomainException(DomainException.ErrorKind.CONFLICT,"任务状态已变化，请重新确认撤销范围");
+            boolean applied="COMPLETED".equals(run.status());
+            store.reserveUndo(run);
+            try {
+                if (applied) {
+                    if (projects.bound(run)) projects.deliver(run,run.artifactHash(),true);
+                    else files.deliver(id,repository(owner,run.repositoryId()),run.artifactHash(),true);
+                } else {
+                    Diff current=files.diff(id);
+                    if (!run.artifactHash().equals(current.artifactHash()) || current.changes().isEmpty())
+                        throw bad("副本已变化，请重新审阅");
+                }
+            } catch (Exception error) {
+                boolean uncertain=Files.exists(files.task(id).resolve("undo-journal.json"));
+                store.phase(id,uncertain ? "UNDO_UNKNOWN" : run.status(),error.getMessage());
+                throw new DomainException(DomainException.ErrorKind.CONFLICT,uncertain
+                        ? "撤销结果未确认，请核对原文件和日志" : error.getMessage());
+            }
+            store.event(id,"artifact.reverted",Map.of("hash",run.artifactHash(),"applied",applied));
+            store.phase(id,"REVERTED",null);
+            return require(owner,id);
+        }
+    }
+
     public Run accept(String owner,String id,String artifactHash){
         require(owner,id);
         if(store.projectManaged(id)) throw bad("请从项目看板批准应用");

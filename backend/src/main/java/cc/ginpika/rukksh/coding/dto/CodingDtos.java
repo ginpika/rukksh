@@ -30,6 +30,10 @@ public final class CodingDtos {
         public ResumeRun(String input,boolean acknowledgeUnknownOperations,Mode mode){this(input,acknowledgeUnknownOperations,mode,null);}
         public ResumeRun(String input,boolean acknowledgeUnknownOperations){this(input,acknowledgeUnknownOperations,null);}
     }
+    public static boolean canStartNextTurn(String status, Mode mode) {
+        return "COMPLETED".equals(status) || "REVERTED".equals(status) || (mode == Mode.PLAN && "REVIEWABLE".equals(status));
+    }
+
     public record Progress(String id, String repositoryId, String sessionId, String status, String mode,
                            String validationStatus, long updatedAt) {}
     public record Session(String id,String repositoryId,String title,String lastRunId,long createdAt,long updatedAt) {}
@@ -38,6 +42,10 @@ public final class CodingDtos {
     public record Child(String id,String runId,String role,String title,String prompt,String modelId,String status,int attempt,int round,
                         String answer,String error,String baseHash,String finalHash,int configVersion,long createdAt,long updatedAt) {}
     public record AcceptChanges(String artifactHash) {}
+    public record UndoChanges(String artifactHash, String status) {}
+    public record FileChange(String path, String kind, boolean binary, Integer additions, Integer deletions) {}
+    public record ChatChanges(String id, long messageId, String status, String artifactHash,
+                              String validationStatus, boolean canUndo, List<FileChange> files) {}
     public record CompactContext(long revision) {}
     public record ContextView(String runId, long revision, String model, int windowTokens, int inputBudget,
                               long usedTokens, long systemTokens, long dialogueTokens, long resultTokens,
@@ -57,7 +65,12 @@ public final class CodingDtos {
                    String answer,String error,String validationStatus,String artifactHash,long createdAt,long updatedAt){this(id,taskId,ownerId,repositoryId,prompt,modelId,mode,runner,status,attempt,round,answer,error,validationStatus,artifactHash,createdAt,updatedAt,null);}
     }
     public record Event(long id, String runId, String type, String payload, long createdAt) {}
-    public record Change(String path, String kind, String beforeHash, String afterHash, long size, boolean binary, boolean executable) {}
+    public record Change(String path, String kind, String beforeHash, String afterHash, long size, boolean binary, boolean executable,
+                         Integer additions, Integer deletions) {
+        public Change(String path, String kind, String beforeHash, String afterHash, long size, boolean binary, boolean executable) {
+            this(path, kind, beforeHash, afterHash, size, binary, executable, null, null);
+        }
+    }
     public record Diff(String artifactHash, List<Change> changes, String patch, boolean truncated) {}
     public record Agent(String id, String name, String modelId, String avatar) {
         public Agent(String id, String name, String modelId) { this(id, name, modelId, null); }

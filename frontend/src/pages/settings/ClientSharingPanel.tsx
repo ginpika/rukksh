@@ -53,7 +53,7 @@ export default function ClientSharingPanel() {
   }
 
   const items: [keyof ClientSharing, string, string][] = [
-    ['basic', '基本信息', '共享时区、网页或桌面端、浏览器与操作系统。版本信息以设备能提供的为准。'],
+    ['basic', '基本信息', '共享时区、客户端、浏览器与操作系统。智能体默认按设备时区查询待办，关闭后按服务器时区查询。'],
     ['hardware', '详细硬件', desktop
       ? '共享处理器架构和逻辑核心数。macOS 还可提供电脑型号和芯片名称。'
       : '共享浏览器提供的处理器架构、逻辑核心数和设备型号。网页通常无法识别 Mac 的具体机型和芯片。'],

@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.ai.core.tool;
 
+import cc.ginpika.rukksh.ai.core.tool.plan.WriteTodosTool;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -36,7 +37,7 @@ public class ToolRegistry {
             "read_document",
             "search_web",
             "fetch_web",
-            "write_todos",
+            WriteTodosTool.NAME,
             "request_user_input",
             "manage_scene",
             "delegate_subagent",
@@ -100,7 +101,8 @@ public class ToolRegistry {
 
     /** 按名字查找工具定义。 */
     public Optional<AiTool> find(String name) {
-        return tools.stream().filter(t -> t.name().equals(name)).findFirst();
+        String canonical = WriteTodosTool.LEGACY_NAME.equals(name) ? WriteTodosTool.NAME : name;
+        return tools.stream().filter(t -> t.name().equals(canonical)).findFirst();
     }
 
     /**

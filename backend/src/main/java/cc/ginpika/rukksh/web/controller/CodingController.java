@@ -47,6 +47,14 @@ public class CodingController {
     public List<Run> memberRuns(HttpServletRequest req,@PathVariable String agentId) {
         return coding.memberRuns(CodingAccess.owner(req),agentId);
     }
+    @GetMapping("/agents/{agentId}/chats/{chat}/changes")
+    public List<ChatChanges> changes(HttpServletRequest req,@PathVariable String agentId,@PathVariable String chat) {
+        return coding.chatChanges(CodingAccess.owner(req),agentId,chat);
+    }
+    @PostMapping("/runs/{id}/undo")
+    public Run undo(HttpServletRequest req,@PathVariable String id,@RequestBody UndoChanges input) {
+        return coding.undo(CodingAccess.owner(req),id,input);
+    }
     @GetMapping("/agents/{agentId}/chats/{chat}/progress")
     public List<Progress> progress(
             HttpServletRequest req,@PathVariable String agentId,@PathVariable String chat) {

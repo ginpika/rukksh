@@ -57,6 +57,8 @@ class ProjectChatTest {
     @Autowired SessionTodoStore steps;
     @Autowired TodoService todos;
     @Autowired PersonalTodoTools tools;
+    @Autowired cc.ginpika.rukksh.agent.chat.ChatToolDispatcher dispatcher;
+    @Autowired cc.ginpika.rukksh.ai.core.tool.ToolRegistry registry;
     @Autowired WorkChatContext context;
     @Autowired WorkCoordinator coordinator;
     @Autowired cc.ginpika.rukksh.agent.chat.store.HubSessionStore sessions;
@@ -84,6 +86,31 @@ class ProjectChatTest {
     Work.Board board() { return api.boards(http,p).getFirst(); }
     void run(Work.Goal goal) {
         coordinator.prepare(new WorkService.Target("local-dev",goal.id(),goal.version()),false,new OpenAiChatClient.CallControl()).run();
+    }
+
+    @Test void turnStepsAndClientZoneReachOnlyTheIntendedTools() throws Exception {
+        var json = new ObjectMapper();
+        String chat = chats.create(p).id();
+        var definitions = registry.toolsOf(cc.ginpika.rukksh.ai.core.tool.ToolSurface.CHAT).toString();
+        assertTrue(definitions.contains("set_turn_steps"));
+        assertFalse(definitions.contains("write_todos"));
+        var call = json.createObjectNode();
+        var fn = call.putObject("function");
+        try (var ignored = UserScope.bind("local-dev")) {
+            fn.put("name","read_personal_todos").put("arguments","{\"action\":\"overview\"}");
+            var zone = java.time.ZoneId.of("Pacific/Auckland");
+            var result = dispatcher.workResult(call, "local-dev", zone, basis -> true);
+            assertEquals(zone.getId(), json.readTree(result.content()).path("zone").asText());
+            for (var tool : List.of("write_todos", "set_turn_steps")) {
+                var args = json.createObjectNode();
+                args.putArray(tool.equals("write_todos") ? "todos" : "steps").addObject()
+                        .put("content",tool).put("status","pending");
+                fn.put("name",tool).put("arguments",args.toString());
+                assertTrue(dispatcher.dispatch(call,null,chat).content().contains("临时执行步骤已更新"));
+                assertEquals(tool,steps.list(chat,null).getFirst().content());
+                assertTrue(shared.list("local-dev",chat).isEmpty());
+            }
+        }
     }
 
     @Test void sameIdAcrossChatsToolsAndBoardWithoutLeakingSteps() throws Exception {

@@ -153,7 +153,8 @@ try {
     if (interactMatch && req.method() === 'POST') {
       const id = decodeURIComponent(interactMatch[1])
       const cmd = JSON.parse(req.postData() || '{}')
-      recorded.interacts.push({ id, ...cmd })
+      recorded.interacts.push({ id, ...cmd, streaming: url.searchParams.get('streaming') === 'true' })
+      if (cmd.action === 'move') return json(null)
       if (cmd.action === 'close') {
         liveStore.delete(id)
         return json(null)
@@ -296,11 +297,30 @@ try {
   const backdropBg = await page.locator('[data-internal-window-backdrop]').evaluate(el => getComputedStyle(el).backgroundColor)
   assert.match(backdropBg, /^rgba\(0,\s*0,\s*0,\s*0\./, `expected dark translucent backdrop, got ${backdropBg}`)
   await page.screenshot({ path: path.join(output, '01-dashboard-overview-light.png'), animations: 'disabled' })
+  const launcher = win.getByRole('navigation', { name: '工具入口' })
+  const labels = ['智能体', '记忆', '知识库', '项目与待办', 'IDE', '工作空间', '系统', '用量与统计', '系统设置', '调试']
+  assert.deepEqual(await launcher.getByRole('link').allTextContents(), labels)
+  assert.equal(await launcher.locator('a svg').count(), labels.length)
+  const checkGrid = async count => {
+    const layout = await launcher.locator('ul').evaluate(el => ({
+      columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
+      overflow: el.scrollWidth - el.clientWidth,
+    }))
+    assert.equal(layout.columns, count)
+    assert.ok(layout.overflow <= 1)
+  }
+  await checkGrid(5)
 
   // 3. Click "+" directly opens built-in Playwright webpage start tab!
   const tabRegion = win.getByRole('region', { name: 'Dashboard 标签页' })
+  const dashboardHome = tabRegion.getByRole('button', { name: 'Dashboard 主页', exact: true })
+  assert.equal(await dashboardHome.getAttribute('aria-current'), 'page')
+  assert.equal(await dashboardHome.textContent(), '')
+  assert.equal(await dashboardHome.locator('svg').count(), 1)
+  assert.equal(await tabRegion.locator('.dash-tab').count(), 0)
   await tabRegion.getByRole('button', { name: '打开新网页标签' }).click()
   await win.getByRole('heading', { name: '在内置浏览器中与 AI 一起浏览' }).waitFor()
+  assert.equal(await dashboardHome.getAttribute('aria-current'), null)
   await page.screenshot({ path: path.join(output, '02-browser-new-tab-light.png'), animations: 'disabled' })
 
   // 4. Enter URL -> opens live Playwright webpage and replaces draft tab in-place.
@@ -320,7 +340,30 @@ try {
   await liveImg.click({ position: { x: Math.round(imgBox.width * 0.4), y: Math.round(imgBox.height * 0.5) } })
   assert.equal(recorded.interacts.length, 1)
   assert.equal(recorded.interacts[0].action, 'click')
+  assert.equal(recorded.interacts[0].streaming, false)
   assert.ok(recorded.interacts[0].x >= 480 && recorded.interacts[0].x <= 540)
+
+  async function checkFloatingError(name) {
+    await liveImg.evaluate(img => img.decode())
+    const geometry = () => win.locator('.cb-toolbar, .cb-stage-wrap, .cb-viewport__img, .cb-dock')
+      .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))
+    const before = await geometry()
+    await page.route('**/user-tab-1/interact*', route => route.fulfill({
+      status: 502, json: { error: '浏览器未能完成操作，请刷新网页后重试' },
+    }), { times: 1 })
+    await win.getByRole('button', { name: '刷新网页', exact: true }).click()
+    const toast = page.locator('.toast-stack [role="alert"]').filter({ hasText: '浏览器未能完成操作' })
+    await toast.waitFor()
+    await toast.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)))
+    assert.deepEqual(await geometry(), before, 'browser error must not resize or displace the viewport')
+    const box = await toast.boundingBox()
+    assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width)
+    await page.screenshot({ path: path.join(output, name), animations: 'disabled' })
+    await toast.getByRole('button', { name: '关闭通知' }).click()
+    await toast.waitFor({ state: 'detached' })
+    assert.deepEqual(await geometry(), before)
+  }
+  await checkFloatingError('browser-error-light.png')
 
   // Toggle AI co-browsing sharing off and back on.
   const shareToggle = win.getByRole('button', { name: 'AI 随行', exact: true })
@@ -349,6 +392,63 @@ try {
   await quickMenu.waitFor()
   await quickMenu.getByRole('menuitem', { name: 'IDE' }).click()
   await win.locator('[data-page="coding"]').waitFor()
+  const tabGeometry = () => tabRegion.locator('.dash-tab, .dash-tab__select > svg, .dash-tab__title, .dash-tab__close, .dash-tabs__action')
+    .evaluateAll(nodes => nodes.map(node => {
+      const { x, y, width, height } = node.getBoundingClientRect()
+      return [x, y, width, height]
+    }))
+  const initialTabs = await tabGeometry()
+  const docsTab = tabRegion.getByRole('button', { name: 'Example Docs', exact: true })
+  const settingsTab = tabRegion.getByRole('button', { name: '系统设置', exact: true })
+  // Reopen this tab with a streaming backend. Split both header and JPEG across chunks.
+  await page.evaluate(jpeg => {
+    const original = window.fetch
+    window.fetch = (input, init) => {
+      if (!String(input).endsWith('/user-tab-1/frames')) return original(input, init)
+      window.fetch = original
+      const frame = Uint8Array.from(atob(jpeg), ch => ch.charCodeAt(0))
+      const packet = new Uint8Array(8 + frame.length) // heartbeat then image
+      new DataView(packet.buffer).setUint32(4, frame.length)
+      packet.set(frame, 8)
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(packet.slice(0, 6))
+          controller.enqueue(packet.slice(6, 15))
+          controller.enqueue(packet.slice(15))
+          init.signal.addEventListener('abort', () => {
+            window.framesStopped = true
+            controller.close()
+          })
+        },
+      }), { headers: { 'content-type': 'application/octet-stream' } }))
+    }
+  }, agentPageJpeg)
+  await docsTab.click()
+  await liveImg.waitFor()
+  await win.locator('.cb-viewport__frames').waitFor()
+  const hover = page.waitForResponse(response => response.url().endsWith('/interact?streaming=true')
+    && response.request().postDataJSON().action === 'move')
+  await liveImg.hover()
+  await hover
+  await win.locator('.cb-stage').focus()
+  const enter = page.waitForResponse(response => response.url().endsWith('/interact?streaming=true')
+    && response.request().postDataJSON().action === 'press')
+  await page.keyboard.type('abc')
+  await page.keyboard.press('Enter')
+  await enter
+  assert.equal(recorded.interacts.filter(i => i.action === 'type' && i.streaming).map(i => i.text).join(''), 'abc')
+  assert.equal(recorded.interacts.at(-1).text, 'Enter')
+  assert.deepEqual(await tabGeometry(), initialTabs, 'activating the first tab must not move the tab controls')
+  await settingsTab.hover()
+  assert.deepEqual(await tabGeometry(), initialTabs, 'hover must not change tab geometry')
+  await tabRegion.screenshot({ path: path.join(output, 'tabs-hover.png'), animations: 'disabled' })
+  await settingsTab.click()
+  await win.getByRole('tabpanel', { name: '大模型' }).waitFor()
+  assert.equal(await page.evaluate(() => window.framesStopped), true)
+  assert.deepEqual(await tabGeometry(), initialTabs, 'activating the hovered tab must preserve all positions')
+  await tabRegion.getByRole('button', { name: 'IDE', exact: true }).click()
+  await win.locator('[data-page="coding"]').waitFor()
+  assert.deepEqual(await tabGeometry(), initialTabs)
   await checkHomeUrl()
 
   // 6. Close entire Dashboard window -> user browser session stays alive (NOT closed!), home draft intact.
@@ -393,6 +493,14 @@ try {
   await tabRegion.getByRole('button', { name: 'Example Docs', exact: true }).click()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true)
   await page.screenshot({ path: path.join(output, '07-browser-mobile-dark.png'), animations: 'disabled' })
+  await checkFloatingError('browser-error-mobile-dark.png')
+  const tabCount = await tabRegion.locator('.dash-tab').count()
+  const mobileTabs = await tabGeometry()
+  await dashboardHome.click()
+  await launcher.waitFor()
+  assert.equal(await dashboardHome.getAttribute('aria-current'), 'page')
+  assert.equal(await tabRegion.locator('.dash-tab').count(), tabCount)
+  assert.deepEqual(await tabGeometry(), mobileTabs, 'deactivating a mobile tab must preserve its geometry')
 
   await win.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
   await win.waitFor({ state: 'detached' })
@@ -400,7 +508,15 @@ try {
 
   await page.setViewportSize({ width: 1516, height: 982 })
   await page.locator('.sl-agents__dashboard').click()
-  await win.locator('a.dash-card[href="#/multi-agent"]').click()
+  await launcher.waitFor()
+  await page.screenshot({ path: path.join(output, 'overview-dark.png'), animations: 'disabled' })
+  for (const [width, count] of [[390, 3], [320, 2]]) {
+    await page.setViewportSize({ width, height: 844 })
+    await checkGrid(count)
+    await page.screenshot({ path: path.join(output, `overview-${width}.png`), animations: 'disabled' })
+  }
+  await page.setViewportSize({ width: 1516, height: 982 })
+  await launcher.getByRole('link', { name: '智能体' }).click()
   const grid = win.locator('.agent-roster__grid')
   await grid.getByText('工作中', { exact: true }).waitFor()
   await grid.getByText('空闲中', { exact: true }).waitFor()
@@ -417,15 +533,22 @@ try {
   await win.getByRole('heading', { name: '提示词与上下文' }).waitFor()
   await win.locator('.dash-win__crumb a').click()
   await grid.waitFor()
-  await tabRegion.locator('.dash-tab--pinned').click()
-  const filter = win.getByRole('searchbox', { name: '筛选 Dashboard 模块' })
+  await dashboardHome.press('Enter')
+  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
+  const filter = quickMenu.getByRole('searchbox', { name: '筛选 Dashboard 模块' })
+  await filter.fill('no such module')
+  await quickMenu.getByText('未找到匹配的页面').waitFor()
+  await quickMenu.getByRole('button', { name: '清空筛选' }).click()
+  await quickMenu.getByRole('menuitem', { name: 'IDE' }).waitFor()
   await filter.fill('项目列表')
   await filter.press('Enter')
   await win.locator('.work-projects__row').click()
   const projectLink = win.locator('a[href="#/?groupProject=proj1"]')
   await projectLink.waitFor()
-  await tabRegion.locator('.dash-tab--pinned').click()
-  await win.locator('.dash-sections a[href="#/todos/projects?project=proj1"]').click()
+  await dashboardHome.click()
+  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
+  await filter.fill('项目列表')
+  await quickMenu.getByRole('menuitem', { name: /项目列表/ }).click()
   await projectLink.waitFor()
   await win.locator('a[href="#/todos/tasks?project=proj1"]').click()
   const quickInput = win.locator('#todo-quick-input')
@@ -449,7 +572,7 @@ try {
   await page.goto(legacyUrl)
   await projectLink.waitFor()
   assert.equal(await page.title(), homeTitle)
-  await tabRegion.locator('.dash-tab--pinned').click()
+  await dashboardHome.click()
   await win.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
   assert.equal(await page.title(), homeTitle)
   await win.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
@@ -461,7 +584,7 @@ try {
   const bareUrl = 'http://dashboard-window.test/?bare'
   await page.goto(bareUrl)
   await page.locator('.sl-agents__dashboard').click()
-  await win.locator('a.dash-card[href="#/knowledge"]').click()
+  await launcher.getByRole('link', { name: '知识库' }).click()
   await win.locator('a[href="#/articles"]').click()
   await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
   await quickMenu.getByRole('menuitem', { name: /关闭全部标签/ }).click()

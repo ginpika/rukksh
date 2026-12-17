@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.ai.core.tool;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,6 +64,9 @@ class ToolValidatorTest {
 
     @Test
     void writeTodosRequiresNonEmptyList() {
+        assertEquals("set_turn_steps", WriteTodosTool.NAME);
+        assertNotNull(validator.validate("write_todos", "{\"todos\":[]}"));
+        assertNull(validator.validate("set_turn_steps", "{\"steps\":[{\"content\":\"查 X\",\"status\":\"pending\"}]}"));
         assertTrue(validator.validate(WriteTodosTool.NAME, "{\"todos\":[]}") != null);
         assertTrue(validator.validate(WriteTodosTool.NAME, "{}") != null);
         assertNull(validator.validate(WriteTodosTool.NAME,

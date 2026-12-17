@@ -34,6 +34,7 @@ public class WebBrowserService {
     private String userAgent;
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private long selectionOrder;
+    private boolean pumping;
     private final Map<String, OwnedCapture> captures = new LinkedHashMap<>();
     private record Subscription(String userOwner, Consumer<WebDtos.BrowserEvent> listener) {}
     private final CopyOnWriteArrayList<Subscription> eventListeners = new CopyOnWriteArrayList<>();
@@ -50,6 +51,8 @@ public class WebBrowserService {
         boolean shared;
         final BrowserContext context;
         final Page page;
+        BrowserFrames frames;
+        boolean blocked;
         int status;
         long touched = System.currentTimeMillis();
         long selected;
@@ -273,6 +276,48 @@ public class WebBrowserService {
         });
     }
 
+    public BrowserFrames.Reader watch(String userOwner, String browserId) {
+        return execute(() -> {
+            Session s = sessions.get(browserId);
+            if (s == null || !isHumanAccessible(s, userOwner))
+                throw new IllegalArgumentException("浏览器会话不存在或不属于当前用户");
+            if (s.frames == null) s.frames = new BrowserFrames(s.page);
+            BrowserFrames.Reader reader = s.frames.subscribe();
+            if (!pumping) {
+                pumping = true;
+                worker.execute(this::pumpFrames);
+            }
+            return reader;
+        });
+    }
+
+    // Java Playwright dispatches events only during API calls. One short wait pumps all
+    // pages on this connection, then yields the worker to queued input and Agent calls.
+    private void pumpFrames() {
+        Session active = null;
+        try {
+            expire();
+            for (Session s : sessions.values()) {
+                if (s.frames == null) continue;
+                if (s.frames.watching()) active = s;
+                else stopFrames(s);
+            }
+            if (active != null) active.page.waitForTimeout(8);
+        } catch (RuntimeException e) {
+            if (active != null) stopFrames(active);
+            log.debug("浏览器画面流中断", e);
+        } finally {
+            pumping = active != null && !worker.isShutdown();
+            if (pumping) worker.execute(this::pumpFrames);
+        }
+    }
+
+    private void stopFrames(Session s) {
+        if (s.frames == null) return;
+        s.frames.close();
+        s.frames = null;
+    }
+
     public List<WebDtos.LiveBrowserView> liveViews(String userOwner) {
         return execute(() -> {
             List<WebDtos.LiveBrowserView> result = new ArrayList<>();
@@ -309,12 +354,21 @@ public class WebBrowserService {
     }
 
     public WebDtos.LiveBrowserView interactAsUser(String userOwner, String browserId, WebDtos.Command command) {
+        return interactAsUser(userOwner, browserId, command, false);
+    }
+
+    public WebDtos.LiveBrowserView interactAsUser(String userOwner, String browserId, WebDtos.Command command, boolean streaming) {
         if (command == null || command.action() == null) throw new IllegalArgumentException("缺少浏览器 action");
         return execute(() -> {
             Session s = session(browserId, userOwner);
+            boolean live = streaming && s.frames != null && s.frames.watching();
+            if (streaming && "move".equals(command.action())) {
+                if (live) s.page.mouse().move(coordinate(command.x(), 1279), coordinate(command.y(), 799));
+                return null;
+            }
             boolean opening = "open".equals(command.action());
             String url = opening ? policy.validate(command.url()) : null;
-            WebDtos.BrowserView view = performAction(s, command, url, false, "user", s.agentId(), true);
+            WebDtos.BrowserView view = performAction(s, command, url, false, "user", s.agentId(), !live, live);
             return view == null ? null : toLiveView(s, view);
         });
     }
@@ -348,6 +402,11 @@ public class WebBrowserService {
 
     private WebDtos.BrowserView performAction(Session s, WebDtos.Command command, String validatedUrl,
             boolean creating, String actor, String actorAgent, boolean requestScreenshot) {
+        return performAction(s, command, validatedUrl, creating, actor, actorAgent, requestScreenshot, false);
+    }
+
+    private WebDtos.BrowserView performAction(Session s, WebDtos.Command command, String validatedUrl,
+            boolean creating, String actor, String actorAgent, boolean requestScreenshot, boolean streaming) {
         Page page = s.page;
         Double actionX = command.x() == null ? null : command.x().doubleValue();
         Double actionY = command.y() == null ? null : command.y().doubleValue();
@@ -416,10 +475,13 @@ public class WebBrowserService {
                     double sx = command.x() != null ? Math.max(0, Math.min(1279, command.x())) : 640;
                     double sy = command.y() != null ? Math.max(0, Math.min(799, command.y())) : 400;
                     actionX = sx; actionY = sy;
-                    page.mouse().move(sx, sy);
                     double dx = wheelDelta(command.deltaX() == null ? 0 : command.deltaX());
                     double dy = wheelDelta(command.deltaY() == null ? ("up".equals(command.text()) ? -650 : 650) : command.deltaY());
-                    page.mouse().wheel(dx, dy);
+                    if (streaming) s.frames.wheel(sx, sy, dx, dy);
+                    else {
+                        page.mouse().move(sx, sy);
+                        page.mouse().wheel(dx, dy);
+                    }
                 }
                 case "back" -> page.goBack(new Page.GoBackOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
                 case "forward" -> page.goForward(new Page.GoForwardOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
@@ -427,6 +489,7 @@ public class WebBrowserService {
                 case "close" -> {
                     String lastUrl = page.isClosed() ? "" : page.url();
                     String lastTitle = page.isClosed() ? "" : page.title();
+                    stopFrames(s);
                     s.context.close();
                     sessions.remove(s.id);
                     if (hasListeners()) {
@@ -438,9 +501,15 @@ public class WebBrowserService {
                 }
                 default -> throw new IllegalArgumentException("不支持的浏览器 action");
             }
-            if (!page.url().equals("about:blank")) policy.validate(page.url());
-            boolean needScreen = requestScreenshot || hasListeners();
-            WebDtos.BrowserView view = observe(s, command.offset() == null ? 0 : command.offset(), needScreen);
+            String checkedUrl = page.url();
+            if (!checkedUrl.equals("about:blank")) policy.validate(checkedUrl);
+            // Keep high-frequency input independent from screenshots and Agent DOM references.
+            if (streaming && "scroll".equals(command.action()) && "scroll".equals(s.lastAction)
+                    && "user".equals(s.lastActor) && System.currentTimeMillis() - s.updatedAt < 250) return null;
+            boolean needScreen = requestScreenshot || (!streaming && hasListeners());
+            WebDtos.BrowserView view = observeAfterAction(s, command, streaming, needScreen);
+            if (!view.url().equals(checkedUrl) && !view.url().equals("about:blank")) policy.validate(view.url());
+            s.blocked = view.blocked();
             long now = System.currentTimeMillis();
             s.lastAction = command.action();
             s.lastDetail = detail;
@@ -502,6 +571,44 @@ public class WebBrowserService {
             case "close" -> "关闭网页";
             default -> command.action();
         };
+    }
+
+    // A dispatched click/key can replace the document while title() or evaluate() is
+    // reading it. Retry only the observation, never the input that caused navigation.
+    private WebDtos.BrowserView observeAfterAction(Session s, WebDtos.Command command,
+            boolean streaming, boolean screenshot) {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return streaming ? inputView(s, command.action())
+                        : observe(s, command.offset() == null ? 0 : command.offset(), screenshot);
+            } catch (PlaywrightException e) {
+                String message = Objects.toString(e.getMessage(), "");
+                if (s.page.isClosed() || !(message.contains("Execution context was destroyed")
+                        || message.contains("Cannot find context with specified id")
+                        || message.contains("page is navigating and changing the content"))) throw e;
+                if (attempt == 2) {
+                    if (!streaming) throw new IllegalStateException("网页仍在跳转，暂时无法读取页面内容", e);
+                    // The live frames continue even during a chain of redirects.
+                    return new WebDtos.BrowserView(s.id, s.chat, s.page.url(), "", "", 0, 0,
+                            List.of(), s.status == 403 || s.status == 429, null);
+                }
+                try {
+                    s.page.waitForLoadState(LoadState.DOMCONTENTLOADED, new Page.WaitForLoadStateOptions().setTimeout(350));
+                } catch (com.microsoft.playwright.TimeoutError loading) {
+                    // A slow script may delay DOMContentLoaded even when the new document is readable.
+                }
+            }
+        }
+    }
+
+    private WebDtos.BrowserView inputView(Session s, String action) {
+        String title = s.page.title();
+        boolean blocked = switch (action) {
+            case "scroll", "type" -> s.blocked;
+            default -> s.status == 403 || s.status == 429 || blocked(s.page.url(), title,
+                    (String) s.page.evaluate("() => document.body?.innerText.slice(0, 1200) || ''"));
+        };
+        return new WebDtos.BrowserView(s.id, s.chat, s.page.url(), title, "", 0, 0, List.of(), blocked, null);
     }
 
     private WebDtos.LiveBrowserView passiveLiveView(Session s, boolean withScreenshot) {
@@ -693,6 +800,7 @@ public class WebBrowserService {
             Session s = it.next();
             if (s.touched < threshold || s.page.isClosed()) {
                 it.remove();
+                stopFrames(s);
                 try { s.context.close(); } catch (Exception ignored) { }
                 if (hasListeners()) {
                     publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "closed", s.id, s.chat,
@@ -706,7 +814,7 @@ public class WebBrowserService {
 
     @PreDestroy
     public void close() {
-        try { worker.submit(() -> { if (playwright != null) playwright.close(); }).get(10, TimeUnit.SECONDS); }
+        try { worker.submit(() -> { sessions.values().forEach(this::stopFrames); if (playwright != null) playwright.close(); }).get(10, TimeUnit.SECONDS); }
         catch (Exception ignored) { }
         worker.shutdownNow();
     }

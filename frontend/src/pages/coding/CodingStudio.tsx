@@ -253,15 +253,16 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
     selectEditorView('code')
   }, [selectEditorView])
   const closeFile = (path: string) => { const next = tabs.filter(tab => tab !== path); setTabs(next); if (filePath === path) setFilePath(next[next.length - 1] || '') }
+  const finished = run?.status === 'COMPLETED' || run?.status === 'REVERTED'
   const send = () => void action(async () => {
-    if (run && run.status !== 'COMPLETED') {
+    if (run && !finished) {
       if (working) update(await steerCodingRun(run.id, input))
       else update(await resumeCodingRun(run.id, input, acknowledge, autoReview))
       if (selected.current !== runId) return
       setInput(''); setAcknowledge(false)
     } else {
       const body = { repositoryId: project.id, agentId: memberId,
-        ...(!run && chatSessionId ? { chatSessionId } : {}), prompt: input, modelId: model || null, runner: 'WORKSPACE' as const, autoReview, ...(run?.status === 'COMPLETED' && session ? { sessionId: session.id } : {}) }
+        ...(!run && chatSessionId ? { chatSessionId } : {}), prompt: input, modelId: model || null, runner: 'WORKSPACE' as const, autoReview, ...(finished && session ? { sessionId: session.id } : {}) }
       const created = await startCodingRun(body, requestId(body))
       if (!home) started(created)
       onRunChanged(created)
@@ -288,7 +289,7 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
   const budgetData = budget ? data(budget) : null
   const historical = !!session?.lastRunId && session.lastRunId !== runId
   const sendLabel = working ? '发送' : run ? '继续' : '开始'
-  const selectedModel = run && run.status !== 'COMPLETED' ? run.modelId || '' : model
+  const selectedModel = run && !finished ? run.modelId || '' : model
   const agentModel = models.find(item => item.id === member?.modelId)?.name || member?.modelId
   const modelTitle = selectedModel ? models.find(item => item.id === selectedModel)?.name || selectedModel
     : agentModel ? `跟随 Agent · ${agentModel}` : '跟随成员配置'
@@ -302,12 +303,12 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
     <CodingAgentProfileLink agent={member ?? { id: memberId, name: '成员不可用', modelId: null }} working={working} />
     <button type="button" className="coding-composer-icon" aria-label="新任务" title="新任务" onClick={newTask}><AppIcon name="new-chat" size={17} /></button>
   </div>
-  const startsTurn = !run || run.status === 'COMPLETED'
+  const startsTurn = !run || finished
   const disabledSend = managed || busy || permissionLoading || !!permissionError || historical
     || !project.enabled || !caps.enabled || (!!runId && !run) || (startsTurn && !member)
     || (!!run && ['CANCELLING', 'ACCEPTING'].includes(run.status))
     || (!!run && !working && !startsTurn && !RESUME.has(run.status))
-    || ((working || startsTurn) && !input.trim()) || (run?.status === 'COMPLETED' && !session)
+    || ((working || startsTurn) && !input.trim()) || (finished && !session)
   const lines = (file?.content || '').split('\n')
   const previousTurns = history.slice(0, Math.max(0, history.findIndex(item => item.id === runId)))
   const standaloneRuns = runs.filter(item => !item.sessionId && !sessions.some(s => s.lastRunId === item.id || s.id === item.id))
@@ -332,7 +333,8 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
       if (showProjectPicker && side === 'files') document.getElementById(projectTabId)?.focus()
     }} projectTabId={projectPicker ? projectTabId : undefined} actions={<>
       {run && member && <a className="coding-toolbar-icon" aria-label="在首页继续编程" title="在首页继续编程"
-        href={`#/?codingRun=${encodeURIComponent(run.id)}&project=${encodeURIComponent(project.id)}&agent=${encodeURIComponent(memberId)}`}>
+        href={run.chatSessionId ? `#/?workChat=${encodeURIComponent(run.chatSessionId)}`
+          : `#/?codingRun=${encodeURIComponent(run.id)}&project=${encodeURIComponent(project.id)}&agent=${encodeURIComponent(memberId)}`}>
         <AppIcon name="chat" />
       </a>}
       <a className="coding-toolbar-icon" href={`#/workspace?target=${encodeURIComponent(project.workspaceId)}`} aria-label="工作空间" title="工作空间">
@@ -501,13 +503,13 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
           </section>}
           {run && ['INTERRUPTED', 'FAILED', 'CANCELLED'].includes(run.status) && <label className="coding-acknowledge"><input type="checkbox" checked={acknowledge} onChange={e => setAcknowledge(e.target.checked)} />已核查中断后的文件与进程；允许在存在未知操作时继续。</label>}
           <div className="coding-composer">
-            <textarea rows={2} className="scrollbar-slim" ref={composer} aria-label="编程任务或补充指令" value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (!e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey) && e.key === 'Enter' && !disabledSend) { e.preventDefault(); send() } }} maxLength={20000} placeholder={working ? '补充约束或调整方向…' : run ? run.status === 'COMPLETED' ? '在当前会话继续提问或提出下一步目标…' : '说明下一步，或直接继续任务…' : '描述你想完成的任务…'} />
+            <textarea rows={2} className="scrollbar-slim" ref={composer} aria-label="编程任务或补充指令" value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (!e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey) && e.key === 'Enter' && !disabledSend) { e.preventDefault(); send() } }} maxLength={20000} placeholder={working ? '补充约束或调整方向…' : run ? finished ? '在当前会话继续提问或提出下一步目标…' : '说明下一步，或直接继续任务…' : '描述你想完成的任务…'} />
             <div className="coding-composer-controls">
               <div className="coding-composer-context">
                 {taskActions}
                 <div className="coding-model-select" title={modelTitle}>
                   <Select size="xs" variant="ghost" searchable label="编程模型"
-                    value={selectedModel} placeholder={selectedModel} disabled={!!run && run.status !== 'COMPLETED'}
+                    value={selectedModel} placeholder={selectedModel} disabled={!!run && !finished}
                     onChange={setModel} menuMinWidth={240} options={[
                       { value: '', label: agentModel || '跟随 Agent', description: '使用 Agent 的默认模型' },
                       ...models.map(item => ({ value: item.id, label: item.name, icon: <ModelBrandIcon model={item.model} /> })),

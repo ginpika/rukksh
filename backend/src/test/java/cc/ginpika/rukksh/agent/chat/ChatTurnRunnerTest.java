@@ -116,6 +116,30 @@ class ChatTurnRunnerTest {
         assertFalse(runner.requestStop("s"));
     }
 
+    @Test void timingFollowsTheFinalAnswerAcrossRoundsRetriesSnapshotsAndHistory() {
+        var live = new ChatLiveStore();
+        var run = live.start("s", 42, "question");
+        assertNull(live.delta(run, "checking", null));
+        assertNotNull(live.delta(run, null, "preliminary"));
+        live.tool(run, "a", "search_web", "{}");
+        live.round(run, 1);
+        assertNull(live.snapshot("s").trace().getFirst().progressMs());
+        assertNotNull(live.delta(run, null, "discarded"));
+        live.reset(run, 1);
+        assertNull(live.snapshot("s").trace().getLast().progressMs());
+        live.delta(run, "final thought", null);
+        assertNull(live.delta(run, null, "  "));
+        Long elapsed = live.delta(run, null, "final");
+        assertTrue(elapsed != null && elapsed >= 0);
+        assertNull(live.delta(run, null, " answer"));
+        var trace = live.snapshot("s").trace();
+        assertEquals(elapsed, trace.getLast().progressMs());
+        var persisted = ChatTraceCodec.writeTrace(om, live.finalTrace("s", trace));
+        assertEquals(trace, ChatTraceCodec.readTrace(om, persisted));
+        assertEquals(trace, live.finish(run, "final answer").trace());
+        assertNull(ChatTraceCodec.readTrace(om, "[{\"type\":\"reasoning\",\"text\":\"old\"}]").getFirst().progressMs());
+    }
+
     @Test void stoppedBeforeContentIsReportedToResumedClients() {
         var live = new ChatLiveStore();
         var run = live.start("s", 42, "question");

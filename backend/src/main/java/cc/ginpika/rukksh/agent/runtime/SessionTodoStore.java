@@ -11,7 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Agent 临时执行步骤：{@code chat_todo} 表的读写。
  *
- * <p>一条清单归属一个会话，随会话存档；{@link #replace} 是<b>全量覆盖</b>——写入方（write_todos 工具）
+ * <p>一条清单归属一个会话，随会话存档；{@link #replace} 是<b>全量覆盖</b>——写入方（set_turn_steps 工具）
  * 给的是「当前完整视图」，于是清单永远只有一份、不会分叉，也就不需要逐条增删改的接口。
  *
  * <p>与 {@link TaskStore} 的关系：task 是「一次执行」的身份（谁在跑、什么状态）；这里记的是

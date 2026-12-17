@@ -40,6 +40,15 @@ export const memberCodingRuns = (agentId: string) => requestJson<CodingRun[]>(`$
 export type CodingProgress = Pick<CodingRun, 'id' | 'repositoryId' | 'sessionId' | 'status' | 'mode' | 'validationStatus' | 'updatedAt'>
 export const codingProgress = (agentId: string, chat: string, signal: AbortSignal) =>
   requestJson<CodingProgress[]>(`${base}/agents/${encodeURIComponent(agentId)}/chats/${encodeURIComponent(chat)}/progress`, { signal, cache: 'no-store' })
+export type ChatChanges = {
+  id: string; messageId: number; artifactHash: string; status: 'REVIEWABLE' | 'COMPLETED' | 'REVERTED'
+  validationStatus: string; canUndo: boolean
+  files: { path: string; kind: string; binary: boolean; additions: number | null; deletions: number | null }[]
+}
+export const chatChanges = (agentId: string, chat: string, signal: AbortSignal) =>
+  requestJson<ChatChanges[]>(`${base}/agents/${encodeURIComponent(agentId)}/chats/${encodeURIComponent(chat)}/changes`, { signal, cache: 'no-store' })
+export const undoCodingChanges = ({ id, artifactHash, status }: ChatChanges) =>
+  post<CodingRun>(`${path(id)}/undo`, { artifactHash, status })
 export const codingSessions = () => requestJson<CodingSession[]>(`${base}/sessions`)
 export const codingSession = (id: string) => requestJson<CodingSession>(`${path(id)}/session`)
 export const codingSessionRuns = (id: string) => requestJson<CodingRun[]>(`${base}/sessions/${encodeURIComponent(id)}/runs`)

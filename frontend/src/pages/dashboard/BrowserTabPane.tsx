@@ -18,11 +18,12 @@ import {
   saveSnapshot,
   updateBrowserSharing,
   webError,
-  type BrowserCommand,
+  type BrowserInput,
   type WebSnapshot,
 } from '../../api/webSnapshots'
 import { AppIcon } from '../../components/AppIcon'
 import ChatMarkdown from '../../components/ChatMarkdown'
+import Toast from '../../components/Toast'
 import {
   removeLiveBrowser,
   upsertLiveBrowserView,
@@ -31,6 +32,7 @@ import {
   type LiveBrowserSession,
 } from '../../components/browserLive'
 import { bindBrowserWheel } from '../../components/browserWheel'
+import { bindBrowserFrames } from '../../components/browserFrames'
 import { getActiveChatSession, startChat, stopChat, useLiveChat } from '../../components/chatLive'
 import { useDashboardTabTitle, useDashboardWindow } from './dashboardContext'
 import { DASHBOARD_TOOLS } from './dashboardTabs'
@@ -39,6 +41,15 @@ import './browserTabPane.css'
 const LAST_SESSION_KEY = 'rukksh.agent.lastSession'
 const VIEWPORT_W = 1280
 const VIEWPORT_H = 800
+
+function viewportPoint(image: HTMLImageElement, event: { clientX: number; clientY: number }) {
+  const rect = image.getBoundingClientRect()
+  if (!rect.width || !rect.height) return null
+  return {
+    x: Math.max(0, Math.min(VIEWPORT_W - 1, Math.round((event.clientX - rect.left) * VIEWPORT_W / rect.width))),
+    y: Math.max(0, Math.min(VIEWPORT_H - 1, Math.round((event.clientY - rect.top) * VIEWPORT_H / rect.height))),
+  }
+}
 
 const QUICK_SITES = [
   { label: 'Wikipedia', url: 'https://zh.wikipedia.org/', desc: '中文维基百科' },
@@ -91,6 +102,14 @@ function formatTime(ts: number): string {
   }
 }
 
+function AccessNotice() {
+  const [dismissed, setDismissed] = useState(false)
+  return dismissed ? null : (
+    <Toast kind="error" message="目标网站要求人机验证或限制了访问，请查看网页或切换网址。"
+      onClose={() => setDismissed(true)} />
+  )
+}
+
 type Props = {
   browserId: string
   onBoundBrowser: (draftBrowserId: string, realBrowserId: string, title: string) => void
@@ -124,6 +143,10 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
   const urlInputRef = useRef<HTMLInputElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const imageRef = useRef<HTMLImageElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const streaming = useRef(false)
+  const inputTail = useRef(Promise.resolve())
+  const inputGeneration = useRef(0)
   const workingRef = useRef(false)
   const typeBufferRef = useRef('')
   const typeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -136,6 +159,11 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
   // Keep address bar synced with live URL unless user is actively typing in it.
   const syncedUrl = live?.url ? readableUrl(live.url) : ''
   const shownUrl = urlEditing ? urlInput : (syncedUrl || urlInput)
+  const savedNotice = useMemo(() => savedSnapshot && (
+    <>已保存为本地网页快照「{savedSnapshot.title}」{' '}
+      <a className="text-accent underline" href={`#/snapshots/${savedSnapshot.id}`}>查看快照 →</a>
+    </>
+  ), [savedSnapshot])
 
   // Auto-focus URL bar on a fresh new tab.
   useEffect(() => {
@@ -155,6 +183,7 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
 
   // Clear pending typing debounce timer on unmount.
   useEffect(() => () => {
+    inputGeneration.current++
     if (typeTimerRef.current) clearTimeout(typeTimerRef.current)
   }, [])
 
@@ -203,6 +232,7 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
     setError(null)
     setSavedSnapshot(null)
     try {
+      await inputTail.current
       const chatId = resolveChatSessionId(live?.chatSessionId)
       const view = await openLiveBrowser({
         browserId: isDraft || !live ? null : live.browserId,
@@ -224,37 +254,66 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
     }
   }, [browserId, draftShared, handleFailure, isDraft, live, onBoundBrowser])
 
-  const sendInteract = useCallback(async (command: BrowserCommand, label = '') => {
-    if (!live || workingRef.current) return
-    workingRef.current = true
-    if (label) setBusy(label)
-    setError(null)
-    try {
-      const result = await interactLiveBrowser(live.browserId, command)
-      if (result) {
-        upsertLiveBrowserView(result)
-      } else if (command.action === 'close') {
-        removeLiveBrowser(live.browserId)
-      }
-    } catch (err) {
-      handleFailure(err)
-    } finally {
-      workingRef.current = false
-      setBusy('')
-    }
-  }, [handleFailure, live])
-
-  const latestSendInteract = useRef(sendInteract)
-  useEffect(() => { latestSendInteract.current = sendInteract }, [sendInteract])
-
-  // Bind smooth Playwright mouse-wheel scrolling over the live canvas.
   const liveBrowserId = live?.browserId ?? null
-  useEffect(() => {
-    if (!liveBrowserId || !stageRef.current) return
-    return bindBrowserWheel(stageRef.current, async movement => {
-      await latestSendInteract.current({ action: 'scroll', ...movement }, '正在滚动…')
+  const sendInteract = useCallback((command: BrowserInput, label = '') => {
+    if (!liveBrowserId || workingRef.current) return Promise.resolve()
+    const generation = inputGeneration.current
+    // Keep key and pointer order even when a preceding request is still in flight.
+    inputTail.current = inputTail.current.then(async () => {
+      if (generation !== inputGeneration.current) return
+      if (command.action === 'move' && !streaming.current) return
+      const showBusy = label && (!streaming.current || ['back', 'forward', 'reload'].includes(command.action))
+      if (showBusy) setBusy(label)
+      if (command.action !== 'move') setError(null)
+      try {
+        const result = await interactLiveBrowser(liveBrowserId, command, streaming.current)
+        if (result) {
+          upsertLiveBrowserView(result)
+        } else if (command.action === 'close') {
+          removeLiveBrowser(liveBrowserId)
+        }
+      } catch (err) {
+        if (command.action !== 'move') handleFailure(err)
+      } finally {
+        if (showBusy) setBusy('')
+      }
     })
-  }, [liveBrowserId])
+    return inputTail.current
+  }, [handleFailure, liveBrowserId])
+
+  const hasImage = !!live?.screenshot
+  useEffect(() => {
+    const image = imageRef.current, canvas = canvasRef.current
+    if (!liveBrowserId || !image || !canvas) return
+    const stop = bindBrowserFrames(liveBrowserId, canvas, active => { streaming.current = active })
+    const unbind = bindBrowserWheel(image, movement => sendInteract({ action: 'scroll', ...movement }), 0)
+    let latest: globalThis.MouseEvent | null = null
+    let timer = 0, pending = false
+    const move = async () => {
+      timer = 0
+      if (!latest || !streaming.current) return
+      const point = viewportPoint(image, latest)
+      latest = null
+      if (!point) return
+      pending = true
+      await sendInteract({ action: 'move', ...point })
+      pending = false
+      if (latest) timer = requestAnimationFrame(move)
+    }
+    const hover = (event: globalThis.MouseEvent) => {
+      if (!streaming.current) return
+      latest = event
+      if (!pending && !timer) timer = requestAnimationFrame(move)
+    }
+    image.addEventListener('mousemove', hover)
+    return () => {
+      latest = null
+      cancelAnimationFrame(timer)
+      image.removeEventListener('mousemove', hover)
+      unbind()
+      stop?.()
+    }
+  }, [liveBrowserId, hasImage, sendInteract])
 
   const handleToggleSharing = useCallback(async () => {
     if (!live) {
@@ -306,10 +365,9 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
   const handleCanvasClick = useCallback((event: MouseEvent<HTMLImageElement>) => {
     if (!live || !imageRef.current) return
     stageRef.current?.focus({ preventScroll: true })
-    const rect = imageRef.current.getBoundingClientRect()
-    if (!rect.width || !rect.height) return
-    const x = Math.max(0, Math.min(VIEWPORT_W - 1, Math.round((event.clientX - rect.left) * VIEWPORT_W / rect.width)))
-    const y = Math.max(0, Math.min(VIEWPORT_H - 1, Math.round((event.clientY - rect.top) * VIEWPORT_H / rect.height)))
+    const point = viewportPoint(imageRef.current, event)
+    if (!point) return
+    const { x, y } = point
     setUserClickMark({ x, y, seq: Date.now() })
     const isDouble = event.detail >= 2
     void sendInteract(
@@ -323,8 +381,8 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
     const text = typeBufferRef.current
     typeBufferRef.current = ''
     if (!text) return
-    void latestSendInteract.current({ action: 'type', text }, '正在输入…')
-  }, [])
+    void sendInteract({ action: 'type', text }, '正在输入…')
+  }, [sendInteract])
 
   const handleCanvasKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!live) return
@@ -347,7 +405,7 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
       event.preventDefault()
       typeBufferRef.current += event.key
       if (typeTimerRef.current) clearTimeout(typeTimerRef.current)
-      typeTimerRef.current = setTimeout(flushTypeBuffer, 140)
+      typeTimerRef.current = setTimeout(flushTypeBuffer, 24)
     }
   }, [flushTypeBuffer, live, sendInteract])
 
@@ -472,7 +530,6 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
             <span>{draftShared ? 'AI 随行已开启（Agent 可阅读与协助操作）' : '仅自己可见（不向 Agent 共享）'}</span>
           </button>
         </div>
-        {error && <p role="alert" className="cb-alert">{error}</p>}
       </div>
 
       {allLive.length > 0 && (
@@ -540,9 +597,11 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
     </div>
   )
 
+  const errorNotice = <Toast kind="error" message={error} duration={5000} onClose={() => setError(null)} />
   if (isDraft || !live) {
     return (
       <div className="cb-pane" data-page="browser-tab">
+        {errorNotice}
         {renderStartPage(!isDraft && !live)}
       </div>
     )
@@ -656,26 +715,9 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
         </div>
       </div>
 
-      {/* Inline alerts / saved snapshot notice */}
-      {error && (
-        <div role="alert" className="cb-banner cb-banner--error">
-          <span>{error}</span>
-          <button type="button" onClick={() => setError(null)} aria-label="关闭提示">
-            <AppIcon name="close" size={13} />
-          </button>
-        </div>
-      )}
-      {live.blocked && (
-        <div role="alert" className="cb-banner cb-banner--warn">
-          <span>目标网站返回了人机验证或访问限制；你可以直接在下方画面中观察或切换其他网址。</span>
-        </div>
-      )}
-      {savedSnapshot && (
-        <div role="status" className="cb-banner cb-banner--ok">
-          <span>已保存为本地网页快照「{savedSnapshot.title}」</span>
-          <a href={`#/snapshots/${savedSnapshot.id}`}>查看快照 →</a>
-        </div>
-      )}
+      {errorNotice}
+      {live.blocked && <AccessNotice key={live.url} />}
+      <Toast message={savedNotice} onClose={() => setSavedSnapshot(null)} />
 
       {/* Interactive live Playwright viewport */}
       <div className="cb-stage-wrap">
@@ -704,9 +746,12 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
                 src={`data:image/jpeg;base64,${live.screenshot}`}
                 alt={live.title || live.url || '实时网页画面'}
                 className="cb-viewport__img"
+                onLoad={() => { if (canvasRef.current && !streaming.current) canvasRef.current.hidden = true }}
                 draggable={false}
                 onClick={handleCanvasClick}
               />
+              <canvas ref={canvasRef} hidden aria-hidden="true" width={VIEWPORT_W} height={VIEWPORT_H}
+                className="cb-viewport__frames" />
 
               {/* Animated AI cursor & ripple marker at exact Playwright action coordinates */}
               {agentPointerVisible && (

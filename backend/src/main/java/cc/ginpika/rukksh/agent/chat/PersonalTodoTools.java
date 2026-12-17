@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.DateTimeException;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.function.Function;
 import org.springframework.stereotype.Service;
@@ -36,14 +37,20 @@ public class PersonalTodoTools {
     }
 
     public String execute(String name, JsonNode args) {
+        return execute(name, args, null);
+    }
+
+    public String execute(String name, JsonNode args, ZoneId clientZone) {
         String owner = UserScope.get();
         if (owner == null || owner.isBlank()) return error("需要已认证的用户身份", 401);
         if (args == null || !args.isObject()) return error("工具参数必须是 JSON 对象", 400);
         try {
             String action = requiredText(args, "action");
+            String zone = args.has("zone") ? requiredText(args, "zone")
+                    : (clientZone == null ? ZoneId.systemDefault() : clientZone).getId();
             Object result = switch (name) {
-                case ReadPersonalTodosTool.NAME -> read(owner, action, args);
-                case ManagePersonalTodosTool.NAME -> write(owner, action, args);
+                case ReadPersonalTodosTool.NAME -> read(owner, action, args, zone);
+                case ManagePersonalTodosTool.NAME -> write(owner, action, args, zone);
                 default -> throw invalid("未知的个人待办工具");
             };
             return json.valueToTree(result).toString();
@@ -54,13 +61,13 @@ public class PersonalTodoTools {
         }
     }
 
-    private Object read(String owner, String action, JsonNode args) {
+    private Object read(String owner, String action, JsonNode args, String zone) {
         int offset = integer(args, "offset", 0, 0, Integer.MAX_VALUE - 50);
         int limit = integer(args, "limit", 10, 1, 50);
         String project = text(args, "project_id", false);
         return switch (action) {
             case "session" -> page(todos.sessionItems(owner,currentSession()),offset,limit,offset,this::itemSummary);
-            case "overview" -> overview(todos.overview(owner, zone(args), project), offset, limit);
+            case "overview" -> overview(todos.overview(owner, zone, project), offset, limit);
             case "list" -> {
                 String query = text(args, "query", false);
                 if (query != null && query.length() > 300) throw invalid("query 最多 300 字");
@@ -69,12 +76,13 @@ public class PersonalTodoTools {
             }
             case "detail" -> detail(todos.detail(owner, requiredText(args, "todo_id")), offset, limit);
             case "focus" -> todos.focusDetail(owner, requiredText(args, "focus_id"));
-            case "day" -> day(todos.day(owner, text(args, "day", false), zone(args), project), offset, limit);
-            case "review" -> review(todos.review(owner, requiredText(args, "month"), zone(args), project), offset, limit);
+            case "day" -> day(todos.day(owner, text(args, "day", false), zone, project), offset, limit);
+            case "review" -> review(todos.review(owner, requiredText(args, "month"), zone, project), offset, limit).put("zone", zone);
             case "projects" -> page(todos.projectSummaries(owner).stream()
                     .filter(summary -> project == null || project.isBlank() || project.equals(summary.id())).toList(),
                     offset, limit, offset, json::valueToTree);
-            case "day_note" -> todos.dayNote(owner, requiredText(args, "day"));
+            case "day_note" -> json.<ObjectNode>valueToTree(todos.dayNote(owner, text(args, "day", false), zone))
+                    .put("zone", zone);
             default -> throw invalid("未知的个人待办查询 action");
         };
     }
@@ -85,7 +93,7 @@ public class PersonalTodoTools {
         return scope.sessionId();
     }
 
-    private Object write(String owner, String action, JsonNode args) {
+    private Object write(String owner, String action, JsonNode args, String zone) {
         return switch (action) {
             case "link" -> sessions.attach(owner,currentSession(),requiredText(args,"todo_id"));
             case "create" -> {
@@ -123,7 +131,7 @@ public class PersonalTodoTools {
             case "save_day_note" -> {
                 String body = text(args, "body", false);
                 if (body == null) throw invalid("body 必填，传空字符串可清空每日记录");
-                yield todos.saveNote(owner, requiredText(args, "day"), zone(args), new NoteRequest(body, version(args, -1)));
+                yield todos.saveNote(owner, requiredText(args, "day"), zone, new NoteRequest(body, version(args, -1)));
             }
             default -> throw invalid("未知的个人待办修改 action");
         };
@@ -191,11 +199,6 @@ public class PersonalTodoTools {
 
     private String error(String message, int status) {
         return json.createObjectNode().put("error", message).put("status", status).toString();
-    }
-
-    private static String zone(JsonNode args) {
-        String zone = text(args, "zone", false);
-        return zone == null ? "UTC" : zone;
     }
 
     private static String requiredText(JsonNode args, String key) {

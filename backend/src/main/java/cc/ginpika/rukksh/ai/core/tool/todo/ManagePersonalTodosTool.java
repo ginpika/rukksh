@@ -25,7 +25,7 @@ public class ManagePersonalTodosTool implements AiTool {
 
     @Override
     public String description() {
-        return "会话待办、项目和看板共用同一条待办。create 创建并关联当前普通单聊，省略 project_id 时沿用会话项目；已有待办用 link 加入本会话，避免重复创建。update 只修改提供的字段；"
+        return "管理正式待办，单聊与项目看板共用同一条记录。create 创建并关联当前普通单聊，省略 project_id 时沿用会话项目；已有待办用 link 加入本会话，避免重复创建。update 只修改提供的字段；"
                 + "complete 完成、drop 放下、reopen 重新打开。start_timer 开始或切换实际计时，stop_timer 停止指定计时；"
                 + "add_focus 补记投入，update_focus 修正已停止的投入，delete_focus 删除已停止的投入；"
                 + "save_day_note 新建或更新每日记录，body 为空字符串可清空。读取 read_personal_todos 获取实际 ID、version 和当前活动计时。"
@@ -64,8 +64,8 @@ public class ManagePersonalTodosTool implements AiTool {
         nullableString(properties, "expected_active_id", "start_timer 必填，overview.active 的 ID；没有活动计时用 null");
         time(properties, "started_at", "add_focus 必填；update_focus 可更新的实际开始时间", false);
         time(properties, "ended_at", "add_focus 必填；update_focus 可更新的实际结束时间", false);
-        properties.putObject("day").put("type", "string").put("description", "save_day_note 必填，YYYY-MM-DD");
-        properties.putObject("zone").put("type", "string").put("description", "save_day_note 日期的 IANA 时区，缺省为 UTC");
+        properties.putObject("day").put("type", "string").put("description", "save_day_note 必填，YYYY-MM-DD；沿用 day_note 返回的 day 和 version");
+        properties.putObject("zone").put("type", "string").put("description", "save_day_note 沿用 day_note 的 zone。省略时用本轮共享时区，未共享时用服务器本地时区");
         properties.putObject("body").put("type", "string").put("maxLength", 4000)
                 .put("description", "save_day_note 必填，记录正文，可传空字符串");
         schema.putArray("required").add("action");

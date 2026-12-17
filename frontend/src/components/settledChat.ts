@@ -63,6 +63,7 @@ export function mergeLiveChat(history: ChatMsg[], live: LiveChat): ChatMsg[] {
     return markStopped(merged, live.userMessageId)
   }
   return [...merged, {
+    replyTo: live.userMessageId ?? undefined, progressMs: live.progressMs,
     role: 'assistant', content: live.content, reasoning: live.reasoning || undefined,
     trace: live.trace.length ? live.trace : undefined, streaming: live.running, stopped: live.stopped,
   }]

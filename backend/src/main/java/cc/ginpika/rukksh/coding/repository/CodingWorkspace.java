@@ -186,6 +186,15 @@ public class CodingWorkspace {
         requireConsistent(id);
         synchronized(gitLocks.computeIfAbsent(id,ignored->new Object())){return computeDiff(id);}
     }
+    /** History reads the saved report. Opening a thread must not re-stage each checkout. */
+    public Diff report(String id, String hash, boolean applied) throws java.io.IOException {
+        synchronized (mutex(id)) {
+            Path path = task(id).resolve(applied ? "accepted.json" : "artifact.json");
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null;
+            Diff report = json.readValue(path.toFile(), Diff.class);
+            return Objects.equals(hash, report.artifactHash()) ? report : null;
+        }
+    }
     /** Refresh untouched paths only. Overlapping edits are a conflict, never a last-writer-wins merge. */
     public boolean integrateImported(String id,Map<String,byte[]> source,Set<String> executable) throws Exception {
         synchronized(mutex(id)) {
@@ -274,7 +283,24 @@ public class CodingWorkspace {
             if(!names.isEmpty()){
                 stagePaths(id,names,"diff-paths.txt");
             }
-            String patch=git(checkout(id),"diff","--cached","--no-ext-diff","--no-textconv","--binary","HEAD","--");
+            // Ask Git before clipping the preview. Match the manifest's delete/add semantics for renames.
+            if (!changes.isEmpty()) {
+                String stats = git(checkout(id), "diff", "--cached", "--no-ext-diff", "--no-textconv",
+                        "--no-renames", "--numstat", "-z", "HEAD", "--");
+                var counts = new HashMap<String, String[]>();
+                for (String row : stats.split("\u0000")) {
+                    String[] parts = row.split("\t", 3);
+                    if (parts.length == 3) counts.put(parts[2], parts);
+                }
+                changes.replaceAll(c -> {
+                    String[] pair = counts.get(c.path());
+                    boolean binary = c.binary() || pair != null && "-".equals(pair[0]);
+                    return new Change(c.path(), c.kind(), c.beforeHash(), c.afterHash(), c.size(), binary,
+                            c.executable(), binary || pair == null ? null : Integer.valueOf(pair[0]),
+                            binary || pair == null ? null : Integer.valueOf(pair[1]));
+                });
+            }
+            String patch=git(checkout(id),"diff","--cached","--no-ext-diff","--no-textconv","--no-renames","--binary","HEAD","--");
             boolean clipped=patch.length()>150_000;
             Diff diff=new Diff(artifact,changes,clipped?patch.substring(0,150_000):patch,clipped);
             json.writeValue(task(id).resolve("artifact.json").toFile(),diff);
@@ -331,15 +357,57 @@ public class CodingWorkspace {
         try { for(var entry:updated.entrySet()) { writeFile(checkout(id),entry.getKey(),entry.getValue()); } }
         catch(Exception error) { for(var entry:original.entrySet()) { writeFile(checkout(id),entry.getKey(),entry.getValue()); } throw error; }
     }
+    /** A reversal uses the same path checks, conflict detection, rollback and receipts as an application.
+     * The two immutable sides swap places. Never execute scripts left behind in a workspace. */
+    public record Delivery(Diff diff, Map<String,FileStamp> before, Path oldRoot, Path newRoot,
+                           Path journal, Path receipt) {}
+
+    public Delivery delivery(String id,String expected,boolean undo) throws Exception {
+        Diff artifact=diff(id);
+        if (!Objects.equals(artifact.artifactHash(),expected)) throw new IllegalArgumentException("产物已变化，请重新审阅");
+        Path root=task(id), original=root.resolve("baseline");
+        var base=baseline(id);
+        if (!undo) return new Delivery(artifact,base,original,checkout(id),
+                root.resolve("accept-journal.json"),root.resolve("accepted.json"));
+
+        Diff accepted=report(id,expected,true);
+        if (accepted==null || confirmedExisting(id,expected) || accepted.changes().isEmpty()
+                || !appliedManifest(id,accepted).equals(appliedManifest(id,artifact)))
+            throw new IllegalArgumentException("无法核实由本任务写入的文件，未撤销");
+        if (accepted.changes().size()!=artifact.changes().size())
+            throw new IllegalArgumentException("变更清单已变化，未撤销");
+        var inverse = new ArrayList<Change>();
+        for (var c : accepted.changes()) {
+            var old=base.get(c.path());
+            if (!Objects.equals(c.beforeHash(),old==null ? "MISSING" : old.hash()))
+                throw new IllegalArgumentException("原始快照已变化，未撤销");
+            inverse.add(new Change(c.path(),old==null ? "deleted" : "MISSING".equals(c.afterHash()) ? "added" : "modified",
+                    c.afterHash(),c.beforeHash(),old==null ? 0 : old.size(),c.binary(),old!=null && old.executable(),
+                    c.deletions(),c.additions()));
+        }
+        return new Delivery(new Diff(expected,inverse,"",false), appliedManifest(id,accepted), checkout(id),original,
+                root.resolve("undo-journal.json"),root.resolve("undone.json"));
+    }
+
+    public byte[] deliveryBytes(Delivery delivery, Change change, boolean after) throws Exception {
+        byte[] bytes=Files.readAllBytes(resolve(after ? delivery.newRoot() : delivery.oldRoot(),change.path(),false));
+        if (!hash(bytes).equals(after ? change.afterHash() : change.beforeHash()))
+            throw new IllegalArgumentException("快照文件已变化："+change.path());
+        return bytes;
+    }
+
     public synchronized Diff accept(String id,Repository repo,String expected) throws Exception {
-        Diff diff=diff(id);
-        if(!Objects.equals(diff.artifactHash(),expected)) { throw new IllegalArgumentException("产物已变化，请重新审查"); }
-        if(Files.exists(task(id).resolve("accept-journal.json")))throw new IllegalArgumentException("上次接受结果未确认，请先检查接受日志");
+        return deliver(id,repo,expected,false);
+    }
+    public synchronized Diff deliver(String id,Repository repo,String expected,boolean undo) throws Exception {
+        Delivery delivery=delivery(id,expected,undo);
+        Diff diff=delivery.diff();
+        if(Files.exists(delivery.journal()))throw new IllegalArgumentException("上次写入结果未确认，请先检查日志");
         Path source=registerPath(repo.path());
         JsonNode sourceInfo=json.readTree(task(id).resolve("source.json").toFile());
         if(!sourceInfo.path("head").asText().equals(git(source,"rev-parse","HEAD").strip())) { throw new IllegalArgumentException("原仓库 HEAD 已变化，拒绝覆盖"); }
         var current=new TreeMap<String,FileStamp>();
-        var relevant=new TreeSet<>(baseline(id).keySet());diff.changes().forEach(c->relevant.add(c.path()));
+        var relevant=new TreeSet<>(delivery.before().keySet());diff.changes().forEach(c->relevant.add(c.path()));
         for(String name:git(source,"ls-files","--cached","--others","--exclude-standard","-z").split("\u0000"))
             if(!name.isBlank() && !excluded(name))relevant.add(name);
         for(String name:relevant){
@@ -347,27 +415,27 @@ public class CodingWorkspace {
             if(Files.isRegularFile(path))current.put(name,new FileStamp(hash(Files.readAllBytes(path)),Files.size(path),Files.isExecutable(path)));
             else if(Files.exists(path))throw new IllegalArgumentException("原仓库路径不是普通文件："+name);
         }
-        if(matchesApplied(id,diff,current)){confirmApplied(id,diff);return diff;}
-        if(!baseline(id).equals(current))throw new IllegalArgumentException("项目基准已变化，请先整合并重新 verify；拒绝覆盖");
-        for(var entry:baseline(id).entrySet()) {
+        if(!undo && matchesApplied(id,diff,current)){confirmApplied(id,diff);return diff;}
+        if(!delivery.before().equals(current))throw new IllegalArgumentException("项目基准已变化，请先整合并重新 verify；拒绝覆盖");
+        for(var entry:delivery.before().entrySet()) {
             Path p=resolve(source,entry.getKey(),true);
             if(!Files.exists(p) || !hash(Files.readAllBytes(p)).equals(entry.getValue().hash())) { throw new IllegalArgumentException("原仓库已变化："+entry.getKey()); }
         }
         for(Change change:diff.changes()) { Path p=resolve(source,change.path(),true); if(change.beforeHash().equals("MISSING") && Files.exists(p)) { throw new IllegalArgumentException("原仓库出现同名文件："+change.path()); } }
-        json.writeValue(task(id).resolve("accept-journal.json").toFile(),diff);
+        json.writeValue(delivery.journal().toFile(),diff);
         var applied=new ArrayList<Change>();
         try {
             for(Change change:diff.changes()) {
-                byte[] bytes=change.afterHash().equals("MISSING")?null:Files.readAllBytes(resolve(checkout(id),change.path(),false));
+                byte[] bytes=change.afterHash().equals("MISSING")?null:deliveryBytes(delivery,change,true);
                 writeFile(source,change.path(),bytes);
                 if(bytes!=null){resolve(source,change.path(),false).toFile().setExecutable(change.executable(),false);}
                 applied.add(change);
             }
         } catch(Exception error) {
-            for(Change change:applied.reversed()) { byte[] bytes=change.beforeHash().equals("MISSING")?null:Files.readAllBytes(resolve(task(id).resolve("baseline"),change.path(),false)); writeFile(source,change.path(),bytes); if(bytes!=null){source.resolve(change.path()).toFile().setExecutable(baseline(id).get(change.path()).executable(),false);} }
+            for(Change change:applied.reversed()) { byte[] bytes=change.beforeHash().equals("MISSING")?null:deliveryBytes(delivery,change,false); writeFile(source,change.path(),bytes); if(bytes!=null){source.resolve(change.path()).toFile().setExecutable(delivery.before().get(change.path()).executable(),false);} }
             throw error;
         }
-        Files.move(task(id).resolve("accept-journal.json"),task(id).resolve("accepted.json"),StandardCopyOption.REPLACE_EXISTING);
+        Files.move(delivery.journal(),delivery.receipt(),StandardCopyOption.REPLACE_EXISTING);
         return diff;
     }
     /** Confirm a complete exact after-image, never merge or overwrite a concurrent source change. */
@@ -387,7 +455,7 @@ public class CodingWorkspace {
         json.writeValue(task(id).resolve("application-confirmed.json").toFile(),Map.of("artifactHash",diff.artifactHash(),"mode","EXISTING_CONTENT","confirmedAt",System.currentTimeMillis()));
         json.writeValue(task(id).resolve("accepted.json").toFile(),diff);
     }
-    public boolean confirmedExisting(String id,String hash) throws Exception {
+    public boolean confirmedExisting(String id,String hash) throws java.io.IOException {
         Path receipt=task(id).resolve("application-confirmed.json");
         return Files.isRegularFile(receipt) && hash.equals(json.readTree(receipt.toFile()).path("artifactHash").asText());
     }

@@ -32,6 +32,7 @@ public final class MemoryPolicy {
      * 前置：未取代、未过期（valid_until / expires_soft）
      * R1 owner='USER'    AND domain='USER_PROFILE'                       正式画像（只读）
      * R2 owner='PROJECT' AND project_id = exec.projectId                 当前项目（L1共享 / L2同Agent / L3同会话，L4仅经发布）
+     * R2/R3 对 L2 额外核对来源会话，不能用同 Agent、同项目或同任务替代。
      * R3 owner='AGENT'   AND agent_id = exec.agentId AND layer &lt;&gt; 'L4'
      *      AND (layer &lt;&gt; 'L3' OR session_id = exec.sessionId OR task_id = exec.taskId)   ← v6：L3 会话隔离（I5）
      * R4 owner='TASK'    AND (session_id = exec.sessionId OR task_id = exec.taskId)
@@ -67,13 +68,18 @@ public final class MemoryPolicy {
                 + "AND (identity IS NULL OR identity<>'FICTION' OR ?='FICTION' OR ?=1) "
                 + (historical ? "AND (status IN ('active','archived','superseded','expired') OR (? = 1 AND status = 'archived')) AND ("
                         : "AND (status = 'active' OR (? = 1 AND status = 'archived')) AND (")
+                // v10 未能唯一定位的旧会话条目仅留作人工核查。无会话来源的后台经验仍按原归属可见。
+                + "((layer <> 'L2' OR session_id = ? OR (session_id IS NULL "
+                + "    AND (source='manual' OR instr(COALESCE(source_refs,''),'chat_message:')=0) "
+                + "    AND NOT EXISTS (SELECT 1 FROM graph_support gs JOIN graph_episode ge ON ge.id=gs.episode_id "
+                + "        WHERE gs.claim_id=" + itemTable + ".id AND (ge.session_id IS NOT NULL OR ge.source_ref LIKE 'chat_message:%')))) AND ("
                 + "(owner = 'USER' AND domain = 'USER_PROFILE') "
                 + "OR (owner = 'PROJECT' AND project_id = ? AND (layer = 'L1' "
                 + "    OR (layer = 'L2' AND agent_id = ?) "
                 + "    OR (layer = 'L3' AND (session_id = ? OR task_id = ?)))) "
                 + "OR (owner = 'AGENT' AND agent_id = ? AND (project_id IS NULL OR project_id = ?) AND layer <> 'L4' "
                 + "    AND (layer <> 'L3' OR session_id = ? OR (task_id IS NOT NULL AND task_id = ?))) "
-                + "OR (owner = 'TASK' AND (session_id = ? OR (task_id IS NOT NULL AND task_id = ?))) "
+                + "OR (owner = 'TASK' AND (session_id = ? OR (task_id IS NOT NULL AND task_id = ?))))) "
                 + "OR EXISTS(SELECT 1 FROM memory_share s WHERE s.item_id = " + itemTable + ".id "
                 + "    AND s.status = 'published' AND ((s.to_kind = 'project' AND s.to_ref = ?) "
                 + "    OR s.to_kind = 'user' OR (s.to_kind = 'agent' AND s.to_ref = ?) "
@@ -87,12 +93,13 @@ public final class MemoryPolicy {
         long now = System.currentTimeMillis();
         String agent = e.agentOrBuiltin();
         int human = e.human() ? 1 : 0;
-        List<Object> args = new ArrayList<>(19);
+        List<Object> args = new ArrayList<>(20);
         args.add(now);              // valid_until
         args.add(now);              // expires_soft
         args.add(e.identityOrInferred().name());
         args.add(human);
         args.add(human);            // status（archived 仅人工可见）
+        args.add(notBlank(e.sessionId()) ? e.sessionId() : null); // L2 来源会话
         args.add(e.projectId());    // R2
         args.add(agent);            // PROJECT L2
         args.add(e.sessionId());    // PROJECT L3
@@ -117,6 +124,7 @@ public final class MemoryPolicy {
         if (e.human()) {
             return true;
         }
+        if ("L2".equals(layer) && sessionId != null && !eq(e.sessionId(), sessionId)) return false;
         if ("USER".equals(owner)) {
             return "USER_PROFILE".equals(domain);
         }

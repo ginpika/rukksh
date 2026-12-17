@@ -5,6 +5,7 @@ import cc.ginpika.rukksh.ai.core.tool.ToolDomain;
 import cc.ginpika.rukksh.ai.core.tool.ToolRisk;
 import cc.ginpika.rukksh.ai.core.tool.ToolSurface;
 import cc.ginpika.rukksh.ai.core.tool.subagent.DelegateSubagentTool;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -15,7 +16,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class WriteTodosTool implements AiTool {
 
-    public static final String NAME = "write_todos";
+    public static final String NAME = "set_turn_steps";
+    public static final String LEGACY_NAME = "write_todos";
 
     /** 清单条数上限：拆分是为了可跟踪，不是越多越好——超过这个数该合并同类项 */
     public static final int MAX_ITEMS = 20;
@@ -53,17 +55,22 @@ public class WriteTodosTool implements AiTool {
         return ToolRisk.WRITE;
     }
 
-    /** 覆盖式写入时至少给一条：空清单无从表达「做完了」，清空请留一条 done 的收尾项 */
+    /** 历史工具调用仍可用原来的 todos 数组。新定义只暴露 steps。 */
+    public static JsonNode steps(JsonNode args) {
+        return args.has("steps") ? args.path("steps") : args.path("todos");
+    }
+
     @Override
-    public String validate(com.fasterxml.jackson.databind.JsonNode args) {
-        if (args == null || !args.path("todos").isArray() || args.path("todos").isEmpty()) {
-            return "todos 不能为空：请给出当前完整清单（至少一条）。若这轮已收尾，留一条"
+    public String validate(JsonNode args) {
+        JsonNode items = args == null ? null : steps(args);
+        if (items == null || !items.isArray() || items.isEmpty()) {
+            return "steps 不能为空：请给出当前完整清单（至少一条）。若这轮已收尾，留一条"
                     + "标 done 的收尾项说明结论即可。";
         }
-        if (args.path("todos").size() > MAX_ITEMS) {
-            return "todos 最多 " + MAX_ITEMS + " 条：请合并同类项，拆分是为了可跟踪而不是事无巨细。";
+        if (items.size() > MAX_ITEMS) {
+            return "steps 最多 " + MAX_ITEMS + " 条：请合并同类项，拆分是为了可跟踪而不是事无巨细。";
         }
-        for (com.fasterxml.jackson.databind.JsonNode n : args.path("todos")) {
+        for (JsonNode n : items) {
             String content = n.path("content").asText("");
             if (content.length() > MAX_CONTENT_LEN) {
                 return "单条内容最多 " + MAX_CONTENT_LEN + " 字（当前 " + content.length()
@@ -78,10 +85,10 @@ public class WriteTodosTool implements AiTool {
         ObjectNode params = om.createObjectNode();
         params.put("type", "object");
         ObjectNode props = params.putObject("properties");
-        ObjectNode todos = props.putObject("todos");
-        todos.put("type", "array");
-        todos.put("description", "当前完整清单（覆盖式：本次调用后的清单就是它）");
-        ObjectNode item = todos.putObject("items");
+        ObjectNode steps = props.putObject("steps");
+        steps.put("type", "array");
+        steps.put("description", "当前完整清单（覆盖式：本次调用后的清单就是它）");
+        ObjectNode item = steps.putObject("items");
         item.put("type", "object");
         ObjectNode ip = item.putObject("properties");
         ip.putObject("content").put("type", "string")
@@ -94,7 +101,7 @@ public class WriteTodosTool implements AiTool {
         ip.putObject("note").put("type", "string")
                 .put("description", "结果 / 失败原因（可选；收尾时写上更可读）");
         item.putArray("required").add("content").add("status");
-        params.putArray("required").add("todos");
+        params.putArray("required").add("steps");
         return params;
     }
 }

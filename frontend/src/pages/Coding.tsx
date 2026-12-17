@@ -29,7 +29,6 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
   const boundProject = home?.projectId
   const homeAgent = home?.agentId
   const [localKey] = useState(codingRequestKey)
-  const handoff = home ? localKey : params.get('handoff') || localKey
   const chatSessionId = home?.chatSessionId || params.get('chat') || undefined
   const requestedAgent = homeAgent || params.get('agent') || CORE_AGENT_ID
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -157,11 +156,10 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
             options={heads.map(item => ({ value: item.id, label: item.prompt,
               description: projects.find(p => p.id === item.repositoryId)?.name }))}
             onChange={id => navigate(codingHref({ projectId: heads.find(item => item.id === id)?.repositoryId, runId: id, agentId: requestedAgent }))} />}
-          {project && <a className="home-code-ide" href={codingHref({ projectId: project.id, runId, agentId: requestedAgent, handoff: runId ? undefined : handoff, chatSessionId: runId ? undefined : chatSessionId })} title="在 IDE 打开"><AppIcon name="code" size={16} /> IDE</a>}
         </header>}
         {project && caps ? <CodingStudio
           home={!!home}
-          draftKey={JSON.stringify(runId ? [project.id, runId] : [project.id, handoff, requestedAgent, chatSessionId])}
+          draftKey={JSON.stringify(runId ? [project.id, runId] : [project.id, localKey, requestedAgent, chatSessionId])}
           paused={!!home?.paused}
           chatSessionId={chatSessionId}
           members={roster}
@@ -189,7 +187,7 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
           }}
         /> : boundProject ? (
           <div className="coding-center-note">{loading ? '正在读取项目目录…' : error || '请先在项目详情中绑定可用的工作目录。'}
-            {!loading && <a className="home-code-ide" href={`#/todos/projects?project=${encodeURIComponent(boundProject)}`}>项目详情</a>}
+            {!loading && <a className="home-code-project-link" href={`#/todos/projects?project=${encodeURIComponent(boundProject)}`}>项目详情</a>}
           </div>
         ) : (
           <main className="coding-studio" key={JSON.stringify([selectingProject, workspaceId, directory])}>

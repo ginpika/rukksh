@@ -15,6 +15,18 @@ public class ProjectWorkspaceStore {
     public List<Binding> list() {
         return jdbc.query("SELECT project_id,repository_id FROM project_workspace", (r,n) -> new Binding(r.getString(1),r.getString(2)));
     }
+    /** One repository can serve multiple board projects. A project chat only sees its own binding. */
+    public List<Binding> visibleBindings(String owner, String project) {
+        return jdbc.query("""
+                SELECT w.project_id, w.repository_id FROM project_workspace w
+                JOIN project p ON p.id=w.project_id
+                JOIN coding_repository r ON r.id=w.repository_id
+                WHERE r.owner_id=? AND (p.user_id IS NULL OR p.user_id=?)
+                  AND (? IS NULL OR w.project_id=?)
+                ORDER BY w.project_id
+                """, (r,n) -> new Binding(r.getString(1),r.getString(2)), owner, owner, project, project);
+    }
+
     public Optional<Binding> find(String project) {
         return jdbc.query("SELECT project_id,repository_id FROM project_workspace WHERE project_id=?",
                 (r, n) -> new Binding(r.getString(1), r.getString(2)), project).stream().findFirst();

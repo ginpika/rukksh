@@ -72,8 +72,10 @@ public class TodoService {
     }
 
     @Transactional(readOnly = true)
-    public DayNote dayNote(String owner, String day) {
-        return store.note(owner, date(day).toString());
+    public DayNote dayNote(String owner, String day, String zoneName) {
+        ZoneId zone = zone(zoneName);
+        LocalDate target = day == null ? LocalDate.now(clock.withZone(zone)) : date(day);
+        return store.note(owner, target.toString());
     }
 
     @Transactional(readOnly=true)

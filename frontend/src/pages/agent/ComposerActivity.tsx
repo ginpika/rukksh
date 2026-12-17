@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { BookOpen, ChevronRight, Globe, ListChecks, Pencil, Terminal, Wrench } from 'lucide-react'
 import type { ChatToolActivity } from '../../api/client'
 import type { LiveChat } from '../../components/chatLive'
 
@@ -11,6 +12,9 @@ const STOPPING: ActivityCopy = ['正在停止当前任务', '在收拾工作台'
 const DEFAULT_TOOL: ActivityCopy = ['正在使用工具', '翻出了工具箱']
 
 const TOOL_COPY = new Map<string, ActivityCopy>([
+  ['read_file', ['正在读取文件', '在翻文件']],
+  ['apply_patch', ['正在编辑文件', '在修改文件']],
+  ['git_diff', ['正在查看代码改动', '在核对改动']],
   ['run_command', ['正在执行命令', '在终端敲键盘']],
   ['list_terminals', ['正在查看工作空间', '在挑一张工作台']],
   ['search_web', ['正在搜索网页', '在网上寻宝']],
@@ -21,6 +25,7 @@ const TOOL_COPY = new Map<string, ActivityCopy>([
   ['recall_memory', ['正在回想相关信息', '在记忆抽屉里翻找']],
   ['delegate_subagent', ['正在分派子任务', '在召集小伙伴帮忙']],
   ['read_subagent_run', ['正在查看子任务结果', '在收小伙伴的回报']],
+  ['set_turn_steps', ['正在更新执行步骤', '在整理本轮步骤']],
   ['write_todos', ['正在更新执行步骤', '在整理本轮步骤']],
   ['read_personal_todos', ['正在查看待办', '在翻待办清单']],
   ['manage_personal_todos', ['正在更新待办', '在整理待办清单']],
@@ -43,6 +48,25 @@ function toolCopy({ name, target }: ChatToolActivity): ActivityCopy {
     return target ? [`正在浏览 ${target}`, `去 ${target} 串个门`] : ['正在浏览网页', '在网页里淘线索']
   }
   return TOOL_COPY.get(name) ?? DEFAULT_TOOL
+}
+
+export function ToolStep({ name, active, children }: {
+  name: string | null; active?: ChatToolActivity; children: ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const tool = name || ''
+  const Icon = tool === 'run_command' ? Terminal : /web|browser/.test(tool) ? Globe
+    : /todo|steps/.test(tool) ? ListChecks : /write|edit|save|update/.test(tool) ? Pencil
+    : /read|recall|search/.test(tool) ? BookOpen : Wrench
+  const copy = toolCopy(active ?? { name: tool, target: null, callId: '' })
+  const label = copy === DEFAULT_TOOL ? tool || '调用工具' : copy[0].replace(/^正在/, '')
+  return <div className={`sl-progress__tool${active ? ' is-active' : ''}`}>
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <Icon size={15} aria-hidden="true" /><span>{active ? '正在' : ''}{label}</span>
+      <ChevronRight size={13} aria-hidden="true" />
+    </button>
+    {open && children}
+  </div>
 }
 
 function currentActivity(live: LiveChat | null): { key: string; copy: ActivityCopy } | null {

@@ -16,7 +16,7 @@ import org.springframework.stereotype.Service;
 public class SessionTodoService {
 
     /** 由本服务执行的工具名（ChatToolDispatcher 分发时据此转交） */
-    public static final Set<String> TOOLS = Set.of(WriteTodosTool.NAME);
+    public static final Set<String> TOOLS = Set.of(WriteTodosTool.NAME, WriteTodosTool.LEGACY_NAME);
 
     private final SessionTodoStore todos;
     private final HubSessionStore sessions;
@@ -38,16 +38,16 @@ public class SessionTodoService {
      */
     public String runTool(JsonNode call, String hubId, String owner) {
         String name = call.path("function").path("name").asText("");
-        if (!WriteTodosTool.NAME.equals(name)) {
+        if (!TOOLS.contains(name)) {
             return "未知工具: " + name;
         }
         if (hubId == null || hubId.isBlank()) {
-            return "待办清单需要一个会话归属，本次没有，未写入。";
+            return "执行步骤需要一个会话归属，本次没有，未写入。";
         }
         JsonNode args = readTree(call.path("function").path("arguments").asText(""));
-        List<SessionTodoStore.TodoItem> items = parse(args.path("todos"));
+        List<SessionTodoStore.TodoItem> items = parse(WriteTodosTool.steps(args));
         if (items.isEmpty()) {
-            return "todos 为空，未写入。请给出当前完整清单（至少一条有内容的步骤）。";
+            return "steps 为空，未写入。请给出当前完整清单（至少一条有内容的步骤）。";
         }
         /* 覆盖式写入的软护栏：先取旧清单，写入后比对出「未完成却消失」的步骤回显给模型 */
         List<SessionTodoStore.TodoItem> before = todos.list(hubId, owner);

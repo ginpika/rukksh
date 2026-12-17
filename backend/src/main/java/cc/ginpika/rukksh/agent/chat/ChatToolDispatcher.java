@@ -18,6 +18,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.ZoneId;
 import java.util.function.Predicate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
@@ -178,13 +179,13 @@ public class ChatToolDispatcher {
     }
 
     /** The project and todo adapters return structured JSON including an HTTP status on refusal. */
-    public ToolResult workResult(JsonNode call, String actorId, Predicate<String> userRequested) {
+    public ToolResult workResult(JsonNode call, String actorId, ZoneId clientZone, Predicate<String> userRequested) {
         String name = call.path("function").path("name").asText("");
         String args = call.path("function").path("arguments").asText("");
         if (actorId == null || !actorId.equals(UserScope.get())) {
             return new ToolResult(name,args,"项目与个人待办工具需要本轮发起人的认证身份。",false,ToolResult.Status.DENIED);
         }
-        String content = runWorkTool(call,userRequested);
+        String content = runWorkTool(call,userRequested,clientZone);
         boolean write = workToolDefinitions != null && workToolDefinitions.isWriteTool(name);
         try {
             var payload = om.readTree(content);
@@ -205,6 +206,10 @@ public class ChatToolDispatcher {
     }
 
     public String runWorkTool(JsonNode call, Predicate<String> userRequested) {
+        return runWorkTool(call, userRequested, null);
+    }
+
+    private String runWorkTool(JsonNode call, Predicate<String> userRequested, ZoneId clientZone) {
         String user = UserScope.get();
         if (user == null || user.isBlank()) return "当前执行缺少已认证用户身份。";
         JsonNode function = call.path("function");
@@ -228,6 +233,6 @@ public class ChatToolDispatcher {
         if (ProjectTools.handles(name)) {
             return workProjects == null ? "项目工具未就绪。" : workProjects.run(name, args);
         }
-        return personalTodos == null ? "个人待办工具未就绪。" : personalTodos.execute(name, args);
+        return personalTodos == null ? "个人待办工具未就绪。" : personalTodos.execute(name, args, clientZone);
     }
 }

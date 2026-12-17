@@ -156,7 +156,7 @@ public class MemoryEventStore {
             // 严格校验归属与虚实身份：仅当前会话/任务（同项目与身份）或本 Agent 同项目无会话后台产出可见
             sql.append(" AND agent_id IS NOT NULL "
                     + "AND ((session_id = ? AND project_id IS ? AND COALESCE(identity,'INFERRED') = ?) "
-                    + "OR (task_id = ? AND project_id IS ? AND agent_id = ? AND COALESCE(identity,'INFERRED') = ?) "
+                    + "OR (session_id IS NULL AND task_id = ? AND project_id IS ? AND agent_id = ? AND COALESCE(identity,'INFERRED') = ?) "
                     + "OR (session_id IS NULL AND task_id IS NULL AND agent_id = ? AND project_id IS ? "
                     + "AND COALESCE(identity,'INFERRED') = ?))");
             args.add(e.sessionId()); args.add(e.projectId()); args.add(execIdentity);

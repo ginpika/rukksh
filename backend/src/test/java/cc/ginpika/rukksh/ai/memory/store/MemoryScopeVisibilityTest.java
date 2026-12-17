@@ -51,7 +51,7 @@ class MemoryScopeVisibilityTest {
     }
 
     @Test
-    void l3SessionIsolation() {
+    void boundL2AndL3AreBothSessionPrivate() {
         MemoryItemStore store = new MemoryItemStore(jdbc());
         insert(store, "AGENT", "AGENT", "L3", null, "s1", null, "a1", "episode");
         insert(store, "AGENT", "AGENT", "L2", null, "s1", null, "a1", "method");
@@ -60,8 +60,8 @@ class MemoryScopeVisibilityTest {
         List<MemoryItemStore.ItemRow> otherSession = store.visible(exec("a1", null, "s2", null), null, 50);
 
         assertEquals(2, sameSession.size(), "本会话：L2 + L3 都可见");
-        assertEquals(1, otherSession.size(), "T11：别的会话只剩 L2，L3 被隔离");
-        assertEquals("method", otherSession.get(0).scope());
+        assertTrue(otherSession.isEmpty(), "已绑定来源的 L2 与 L3 都不可跨会话读取");
+        assertTrue(store.visible(exec("a1", null, null, null), null, 50).isEmpty());
     }
 
     @Test

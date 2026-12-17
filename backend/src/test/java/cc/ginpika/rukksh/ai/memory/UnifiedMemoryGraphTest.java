@@ -34,6 +34,58 @@ class UnifiedMemoryGraphTest {
     }
     static MemoryExec exec(String agent,String project,String session) {return MemoryExec.chat(agent,project,session,null,"turn",MemoryIdentity.REAL);}
 
+    @Test void privateExtractionIsBoundBeforeRetrievalAndBeforeDeduplication() throws Exception {
+        try (var f = new Fixture()) {
+            var origin = exec("a",null,"origin");
+            var debug = exec("a",null,"debug");
+            var governance = new MemoryItemStore.Governance("a","inferred","inferred","normal",MemoryIdentity.REAL);
+            var props = new MemoryProps();
+            var vectors = new MemoryItemEmbeddingStore(f.jdbc);
+            var reads = new MemoryItemRecall(f.items, vectors, mock(EmbeddingClient.class), props);
+            var edit = new MemoryEditService(f.items, reads, new MemoryRevocationStore(f.jdbc), null);
+            String text = "海岛剧本蓝色灯塔";
+            var owner = MemoryExtractor.ownershipFor(origin, "project");
+            long id = MemoryScopeCtx.run(origin, () -> f.items.insert(owner, governance, "project", text,
+                    text, 1, "explicit", null, MemoryEvidence.ref("chat_message",880,text)));
+            assertTrue(reads.recall(debug, text, null, 8).isEmpty(), "同一 Agent 的其他会话不能召回剧情");
+            assertTrue(f.items.historicalById(debug,id).isEmpty());
+            assertFalse(edit.update(debug,id,null,null,"串改").ok());
+            assertFalse(edit.forget(debug,id,null,null).ok());
+            assertThrows(IllegalArgumentException.class, () -> f.graph.evidence(debug,id,0,10));
+            assertEquals(text,f.graph.evidence(origin,id,0,10).evidence().getFirst().payload());
+            assertEquals(id,reads.recall(origin,text,null,8).getFirst().item().id());
+            vectors.saveVersion(id,"m",new float[]{1,0},0);
+            assertTrue(vectors.nearest(debug,null,"m",new float[]{1,0},8).isEmpty());
+            assertEquals(1,vectors.nearest(origin,null,"m",new float[]{1,0},8).size());
+            var sameBody = MemoryExtractor.ownershipFor(debug,"project");
+            long second = f.items.insert(sameBody,governance,"project",text,text,1,"auto",null,null);
+            assertEquals(second,f.items.visible(debug,null,5).getFirst().id());
+            assertNotEquals(f.items.findById(id).orElseThrow().fingerprint(), f.items.findById(second).orElseThrow().fingerprint());
+            assertNotEquals(MemoryVocabulary.retentionKey(f.items.findById(id).orElseThrow()),
+                    MemoryVocabulary.retentionKey(f.items.findById(second).orElseThrow()));
+            assertThrows(IllegalArgumentException.class, () -> MemoryScopeCtx.run(debug,
+                    () -> f.items.insert(owner,governance,"fact","写入","错会话",1,"auto",null,null)));
+        }
+    }
+
+    @Test void matchingTaskDoesNotOpenEventsFromAnotherConversation() throws Exception {
+        try (var f = new Fixture()) {
+            var origin = MemoryExec.chat("a",null,"origin",5L,null,MemoryIdentity.REAL);
+            var debug = MemoryExec.chat("a",null,"debug",5L,null,MemoryIdentity.REAL);
+            var events = new MemoryEventStore(f.jdbc);
+            events.append(origin,"chat_message:1","chat","user",null,"原文","chat_message",1);
+            f.graph.episode("chat_message:1","chat","user",null,"原文",origin,1);
+            assertTrue(events.window(debug,null,null,null,null,null,10).isEmpty());
+            assertTrue(f.graph.windowEpisodes(debug,null,null,null,null,null,10).isEmpty());
+            assertEquals(1,events.window(origin,null,null,null,null,null,10).size());
+            assertEquals(1,f.graph.windowEpisodes(origin,null,null,null,null,null,10).size());
+            var fictional = MemoryExec.chat("a","p","origin",null,true);
+            var own = MemoryExtractor.ownershipFor(fictional,"fact");
+            assertEquals("L2",own.layer());
+            assertEquals("origin",own.sessionId());
+        }
+    }
+
     @Test void defaultKnowledgeGraphOpensAtMostConnectedEntity() throws Exception {
         try (var f = new Fixture()) {
             var admin = f.view.administrativeView();
@@ -157,12 +209,14 @@ class UnifiedMemoryGraphTest {
 
     @Test void sharingAFactDoesNotShareTheFullPrivateConversation() throws Exception {
         try(var f=new Fixture()) {
-            long claim=f.item("use connection pooling",null,"a",null,"REAL");
-            String raw=f.graph.episode("chat_message:1","private unrelated details",exec("a",null,"s1"),1);
+            long claim=f.item("use connection pooling",null,"a","s1","REAL");
+            String raw=f.graph.episode("chat_message:1","private unrelated details",MemoryExec.chat("a",null,"s1",5L,null,MemoryIdentity.REAL),1);
             f.graph.support(claim,raw);
             new MemoryShareStore(f.jdbc).publish(claim,"AGENT","a",null,"agent","b",null);
             var evidence=f.graph.evidence(exec("b",null,"s2"),claim,0,8).evidence().getFirst();
             assertFalse(evidence.readable());assertEquals("",evidence.payload());
+            var sameTask = MemoryExec.chat("b",null,"s2",5L,null,MemoryIdentity.REAL);
+            assertFalse(f.graph.evidence(sameTask,claim,0,8).evidence().getFirst().readable());
             assertEquals("private unrelated details",f.graph.evidence(exec("a",null,"s1"),claim,0,8).evidence().getFirst().payload());
         }
     }

@@ -148,8 +148,10 @@ class ChatRewindMemoryTest {
             assertNotNull(f.tasks.checkpointOf(f.task(kept)));
             assertNull(f.events.byKey("chat_message:" + removed));
             assertEquals(0, f.jdbc.queryForObject("SELECT COUNT(*) FROM memory_event_embedding WHERE event_id=?", Integer.class, event));
-            assertEquals(List.of(keptItem, otherItem).stream().sorted().toList(),
-                    f.items.visible(f.scope("s", null), null, 100).stream().map(MemoryItemStore.ItemRow::id).sorted().toList());
+            assertEquals(List.of(keptItem),
+                    f.items.visible(f.scope("s", null), null, 100).stream().map(MemoryItemStore.ItemRow::id).toList());
+            assertEquals(List.of(otherItem),
+                    f.items.visible(f.scope("other", null), null, 100).stream().map(MemoryItemStore.ItemRow::id).toList());
             assertEquals(1, new ChatHistoryProvider(f.messages, f.turns, f.live, new ObjectMapper(), new ContextProps()).turns("s").size());
         }
     }

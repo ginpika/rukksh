@@ -639,7 +639,7 @@ public final class ContextPlan {
     }
 
     /** Count serialized field/structure overhead, all text, and bounded media estimates. */
-    public static long estimateRequest(ObjectNode request) {
+    public static long estimateRequest(JsonNode request) {
         return estimateNode(request);
     }
 

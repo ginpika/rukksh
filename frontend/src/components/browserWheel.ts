@@ -1,13 +1,13 @@
 export type BrowserWheel = { x: number; y: number; deltaX: number; deltaY: number }
 
 /** Capture wheel input only over the screenshot, coalescing events into serial browser operations. */
-export function bindBrowserWheel(surface: HTMLElement, send: (wheel: BrowserWheel) => Promise<void>) {
+export function bindBrowserWheel(surface: HTMLElement, send: (wheel: BrowserWheel) => Promise<void>, delay = 80) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending = false, disposed = false
   let deltaX = 0, deltaY = 0, x = 640, y = 400
   const clamp = (value: number, max: number) => Math.max(-max, Math.min(max, value))
   const schedule = () => {
-    if (!disposed && !pending && timer === undefined && (deltaX || deltaY)) timer = setTimeout(() => void flush(), 80)
+    if (!disposed && !pending && timer === undefined && (deltaX || deltaY)) timer = setTimeout(() => void flush(), delay)
   }
   const flush = async () => {
     timer = undefined

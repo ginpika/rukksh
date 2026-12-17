@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.ai.memory.store;
 
+import cc.ginpika.rukksh.ai.memory.MemoryVocabulary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -32,6 +33,13 @@ public class MemoryRevocationStore {
         Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM memory_revocation "
                 + "WHERE fingerprint = ? AND allow_relearn = 0", Integer.class, fingerprint);
         return n != null && n > 0;
+    }
+
+    /** 升级前的遗忘请求没有会话键，继续尊重旧指纹。新墓碑仅阻止原会话重学。 */
+    public boolean blocked(MemoryItemStore.Ownership own, String scope, String body, String fingerprint) {
+        return blocked(fingerprint) || ("L2".equals(own.layer()) && own.sessionId() != null
+                && blocked(MemoryVocabulary.fingerprint(own.owner(), own.projectId(), own.agentId(),
+                        own.domain(), scope, body)));
     }
 
     /** 解除封锁：把该指纹的墓碑改为 allow_relearn=1 */

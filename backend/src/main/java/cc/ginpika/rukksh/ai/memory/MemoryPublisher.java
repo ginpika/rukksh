@@ -67,6 +67,10 @@ public class MemoryPublisher {
         }
         MemoryItemStore.ItemRow it = items.findById(itemId).orElseThrow();
         MemoryExec caller = cc.ginpika.rukksh.ai.core.MemoryScopeCtx.get();
+        if (caller != null && !caller.human() && "L2".equals(it.layer())
+                && items.visibleById(caller,itemId).isEmpty()) {
+            throw new IllegalArgumentException("不可发布当前会话不可见的私有记忆");
+        }
         if (caller != null && !caller.human() && !MemoryEditService.canEdit(caller, it)
                 && !("L4".equals(it.layer()) && caller.agentOrBuiltin().equals(it.producerAgent()))) {
             throw new IllegalArgumentException("无权发布别人的记忆");

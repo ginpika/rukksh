@@ -86,6 +86,11 @@ public class ChatMessageStore {
                 ChatMessageStore::map, sessionId);
     }
 
+    public String assistantToolRounds(String sessionId, long messageId) {
+        return jdbc.query("SELECT tool_rounds FROM chat_message WHERE session_id = ? AND id = ? AND role = 'assistant'",
+                rs -> rs.next() ? rs.getString(1) : null, sessionId, messageId);
+    }
+
     public String userAttachments(String sessionId, long messageId) {
         List<String> rows = jdbc.query(
                 "SELECT attachments FROM chat_message WHERE session_id = ? AND id = ? AND role = 'user'",

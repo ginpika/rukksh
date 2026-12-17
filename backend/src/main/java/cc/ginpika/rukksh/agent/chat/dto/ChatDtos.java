@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.agent.chat.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.List;
 
@@ -110,8 +111,16 @@ public final class ChatDtos {
      *  tool（工具调用，name=工具名，args=调用参数 JSON）；前端按段渲染折叠块。
      *  round=本段属于第几轮工具往返（0 基），供前端在每段右侧标轮次；
      *  早于该字段落库的旧数据为 null（前端按「每段思考开启新一轮」回推） */
-    public record TraceSegment(String type, String text, String name, String args, Integer round) {
+    public record TraceSegment(String type, String text, String name, String args, Integer round,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) Long progressMs,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String callId,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String result) {
+        public TraceSegment(String type, String text, String name, String args, Integer round) {
+            this(type, text, name, args, round, null, null, null);
+        }
     }
+
+    public record ToolResult(String callId, String result) {}
 
     /** 子代理结论气泡的元信息（kind=subagent 时才有）：title=标题、summary=摘要
      *  （二者由模型把长报告压缩而来，失败时本地截取兜底）、status=done|failed、
@@ -168,6 +177,10 @@ public final class ChatDtos {
      *  不属于请求体本身——复制 JSON 时只取 body） */
     public record RawContext(ObjectNode body, List<TurnSpan> turns) {
     }
+
+    /** 当前会话的只读输入预估，输出与安全预留单列。 */
+    public record ContextUsage(int windowTokens, long systemTokens, long dialogueTokens, long contextTokens,
+                               long toolTokens, long overheadTokens, long reservedOutputTokens, long safetyTokens) {}
 
     /** 一条任务段 / 副本窗口（R1）：id / 名称 / 临时角色 / 任务约束 / 状态（active|ended）/ 创建时间 / 是否主线分叉副本 */
     public record SceneItem(Long id, String name, String rolePrompt, String constraints,

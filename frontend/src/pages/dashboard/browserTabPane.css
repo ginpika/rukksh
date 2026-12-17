@@ -150,18 +150,6 @@
   color: var(--sl-accent);
 }
 
-.cb-alert {
-  margin: 0;
-  width: 100%;
-  padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--sl-danger, #dc2626) 35%, transparent);
-  background: var(--sl-danger-soft, rgb(220 38 38 / .08));
-  color: var(--sl-fg);
-  font-size: 12.5px;
-  text-align: left;
-}
-
 .cb-start__section {
   max-width: 42rem;
   width: 100%;
@@ -471,49 +459,6 @@
   animation: cb-pulse 1.6s ease-in-out infinite;
 }
 
-/* ---------------- Inline Banners ---------------- */
-.cb-banner {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--sl-line);
-  font-size: 12px;
-}
-
-.cb-banner--error {
-  background: var(--sl-danger-soft, rgb(220 38 38 / .08));
-  color: var(--sl-fg);
-}
-
-.cb-banner--warn {
-  background: var(--sl-warn-soft);
-  color: var(--sl-warn);
-}
-
-.cb-banner--ok {
-  background: var(--sl-ok-soft);
-  color: var(--sl-ok);
-}
-
-.cb-banner a {
-  color: var(--sl-accent);
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.cb-banner button {
-  display: inline-flex;
-  padding: 2px;
-  border: 0;
-  background: transparent;
-  color: var(--sl-muted);
-  cursor: pointer;
-}
-
 /* ---------------- Interactive Playwright Viewport Stage ---------------- */
 .cb-stage-wrap {
   position: relative;
@@ -596,6 +541,14 @@
   object-fit: contain;
   cursor: pointer;
   user-select: none;
+}
+
+.cb-viewport__frames {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .cb-stage__empty {

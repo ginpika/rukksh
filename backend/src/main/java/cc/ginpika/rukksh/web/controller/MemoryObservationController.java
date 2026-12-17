@@ -48,6 +48,7 @@ public class MemoryObservationController {
             if (MemoryPolicy.canRead(exec,it.owner(),it.domain(),it.projectId(),it.agentId(),it.sessionId(),it.taskId(),it.layer())) {
                 if ("USER".equals(it.owner())) { reasons.add("正式用户画像或规则，所有 Agent 可读"); }
                 else if ("L1".equals(it.layer())) { reasons.add("当前项目的已确认共享记忆"); }
+                else if ("L2".equals(it.layer()) && it.sessionId()!=null) { reasons.add("归属当前 Agent 且来源会话一致"); }
                 else if ("L2".equals(it.layer())) { reasons.add(it.projectId()==null ? "归属当前 Agent 的私有记忆" : "当前项目内归属该 Agent 的私有记忆"); }
                 else { reasons.add("命中当前会话或任务绑定" + ("AGENT".equals(it.owner()) ? "，且归属当前 Agent" : "")); }
             }

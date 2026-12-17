@@ -258,15 +258,19 @@ class RoundTwoArchitectureTest {
                     MemoryExec.chat("a1", "p1", "s2", null, "t2", MemoryIdentity.REAL),
                     "PostgreSQL 配合 PgBouncer", true, MemoryEvidence.ref("chat_message", 2, "PostgreSQL 配合 PgBouncer")).join());
 
-            // 验证统一实体：PostgreSQL 在项目 p1 下只有 1 个实体节点，且会话 s3 跨会话可见并能图谱跳查连通
+            // 实体仍统一。共享项目事实可跨会话，私有方法只在 s2 内连通。
             assertEquals(1, jdbc.queryForObject(
                     "SELECT COUNT(*) FROM graph_entity WHERE name='PostgreSQL' AND namespace='project:p1'", Integer.class));
             MemoryExec s3 = MemoryExec.chat("a1", "p1", "s3", null, "t3", MemoryIdentity.REAL);
             var s3Visible = items.visible(s3, null, 20);
-            assertEquals(2, s3Visible.size(), "新会话 s3 应跨会话自动看到 s1 事实与 s2 方法");
+            assertEquals(1, s3Visible.size(), "新会话 s3 只应看到 s1 的共享事实");
+            MemoryExec s2 = MemoryExec.chat("a1", "p1", "s2", null, "t4", MemoryIdentity.REAL);
+            var s2Visible = items.visible(s2, null, 20);
+            assertEquals(2, s2Visible.size());
             long factId = s3Visible.stream().filter(it -> it.body().contains("主库使用 PostgreSQL")).findFirst().orElseThrow().id();
-            long methodId = s3Visible.stream().filter(it -> it.body().contains("PgBouncer")).findFirst().orElseThrow().id();
-            assertTrue(graph.related(s3, List.of(factId), 10).contains(methodId),
+            long methodId = s2Visible.stream().filter(it -> it.body().contains("PgBouncer")).findFirst().orElseThrow().id();
+            assertFalse(graph.related(s3, List.of(factId), 10).contains(methodId));
+            assertTrue(graph.related(s2, List.of(factId), 10).contains(methodId),
                     "统一 Graph Memory 应经共享实体 PostgreSQL 将 s1 事实与 s2 方法连通");
 
             // 3) 语义矛盾更新：用户改换数据库为 MySQL → 裁决器输出 SUPERSEDE，自动关闭旧事实并形成双时态链
@@ -410,6 +414,7 @@ class RoundTwoArchitectureTest {
         assertTrue(registry.isParallelizable("search_web"));
         assertFalse(registry.isParallelizable("run_command"));
         assertFalse(registry.isParallelizable("write_todos"));
+        assertFalse(registry.isParallelizable("set_turn_steps"));
         assertFalse(registry.isParallelizable("request_user_input"));
     }
 

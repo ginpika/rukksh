@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import org.springframework.stereotype.Component;
 
 /**
@@ -34,6 +35,8 @@ public class ChatLiveStore {
     /** 一次在途生成的可续传状态。写入端持有此实例，收尾时可区分同一会话后续启动的生成。 */
     public static final class Run {
         private final String sessionId;
+        private final long startedNanos = System.nanoTime();
+        private Long progressMs;
         private final StringBuilder content = new StringBuilder();
         private final StringBuilder reasoning = new StringBuilder();
         private final List<ChatDtos.TraceSegment> trace = new ArrayList<>();
@@ -54,6 +57,30 @@ public class ChatLiveStore {
             this.sessionId = sessionId;
             this.userMessageId = userMessageId;
             this.userText = userText;
+        }
+
+        private long elapsedMs() {
+            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+        }
+
+        // Only the last segment carries the total. Keep the mutable trace clean for retries.
+        private List<ChatDtos.TraceSegment> timedTrace(List<ChatDtos.TraceSegment> steps, boolean finished) {
+            if (steps.isEmpty() || (progressMs == null && !finished)) return List.copyOf(steps);
+            var result = new ArrayList<>(steps);
+            var last = result.getLast();
+            result.set(result.size() - 1, new ChatDtos.TraceSegment(last.type(), last.text(), last.name(),
+                    last.args(), last.round(), progressMs == null ? elapsedMs() : progressMs,
+                    last.callId(), last.result()));
+            return List.copyOf(result);
+        }
+    }
+
+    List<ChatDtos.TraceSegment> finalTrace(String sessionId, List<ChatDtos.TraceSegment> steps) {
+        Run run = runs.get(sessionId);
+        if (run == null) return steps;
+        synchronized (run) {
+            if (run.progressMs == null) run.progressMs = run.elapsedMs();
+            return run.timedTrace(steps, true);
         }
     }
 
@@ -80,17 +107,21 @@ public class ChatLiveStore {
     }
 
     /** 模型产出的增量片段：reasoning（思维链）/ content（正文）各自可能为 null */
-    public void delta(Run run, String reasoning, String content) {
+    public Long delta(Run run, String reasoning, String content) {
         synchronized (run) {
             if (reasoning != null) {
                 run.reasoning.append(reasoning);
                 appendReasoning(run, reasoning);
             }
+            boolean firstText = run.progressMs == null && content != null && !content.isBlank();
+            if (firstText) run.progressMs = run.elapsedMs();
             if (content != null) {
                 run.content.append(content);
             }
-            broadcast(run, "delta", Map.of("reasoning", nullToEmpty(reasoning),
-                    "content", nullToEmpty(content)));
+            broadcast(run, "delta", firstText
+                    ? Map.of("reasoning", nullToEmpty(reasoning), "content", content, "progressMs", run.progressMs)
+                    : Map.of("reasoning", nullToEmpty(reasoning), "content", nullToEmpty(content)));
+            return firstText ? run.progressMs : null;
         }
     }
 
@@ -102,17 +133,34 @@ public class ChatLiveStore {
             run.reasoningBeforeRound = run.reasoning.length();
             if (round > 0) {
                 run.content.setLength(0);
+                run.progressMs = null;
             }
             broadcast(run, "round", Map.of("round", round));
         }
     }
 
     /** 模型发起一次工具调用：落为一段 tool 分段 */
-    public void tool(Run run, String name, String args) {
+    public ChatDtos.TraceSegment tool(Run run, String callId, String name, String args) {
         synchronized (run) {
-            run.trace.add(new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, run.round));
-            broadcast(run, "tool", Map.of("name", name == null ? "" : name,
-                    "args", args == null ? "" : args, "round", run.round));
+            run.progressMs = null;
+            var step = new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, run.round, null, callId, null);
+            run.trace.add(step);
+            broadcast(run, "tool", step);
+            return step;
+        }
+    }
+
+    public void toolResult(Run run, ChatDtos.ToolResult result) {
+        synchronized (run) {
+            for (int i = run.trace.size() - 1; i >= 0; i--) {
+                var step = run.trace.get(i);
+                if (result.callId().equals(step.callId())) {
+                    run.trace.set(i, new ChatDtos.TraceSegment(step.type(), null, step.name(), step.args(),
+                            step.round(), null, step.callId(), result.result()));
+                    broadcast(run, "tool_result", result);
+                    return;
+                }
+            }
         }
     }
 
@@ -135,6 +183,7 @@ public class ChatLiveStore {
         synchronized (run) {
             run.steers.add(message);
             run.content.setLength(0);
+            run.progressMs = null;
             broadcast(run, "steer", message);
         }
     }
@@ -150,6 +199,7 @@ public class ChatLiveStore {
     public ChatDtos.OutputReset reset(Run run, int round) {
         synchronized (run) {
             run.content.setLength(0);
+            run.progressMs = null;
             run.reasoning.setLength(run.reasoningBeforeRound);
             run.trace.removeIf(segment -> ChatTrace.SEG_REASONING.equals(segment.type())
                     && Integer.valueOf(round).equals(segment.round()));
@@ -257,7 +307,7 @@ public class ChatLiveStore {
 
     private static ChatDtos.LiveRun snapshotOf(Run run) {
         return new ChatDtos.LiveRun(run.sessionId, run.running, run.userText, run.userMessageId,
-                run.content.toString(), run.reasoning.toString(), List.copyOf(run.trace), run.error,
+                run.content.toString(), run.reasoning.toString(), run.timedTrace(run.trace, !run.running), run.error,
                 List.copyOf(run.steers), List.copyOf(run.interims), run.round, List.copyOf(run.activeTools.values()), run.stopped);
     }
 

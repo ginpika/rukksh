@@ -33,7 +33,7 @@ import org.springframework.stereotype.Component;
  * <p><b>v5 三条硬规则</b>（对齐 memory-v5 §5.1）：
  * <ul>
  *   <li>只有逐条验证过用户原话的草稿才进入画像服务；个人模式可学习有期限的软偏好，指令须由用户批准。</li>
- *   <li><b>归属由信息类型和执行域决定</b>——项目事实留 L3 待确认，方法经验留 L2 私有域（agent_id 空 → 'builtin'），
+ *   <li><b>归属由信息类型和执行域决定</b>——严格模式下项目事实留 L3 待确认，会话方法经验留 L2 私有域（agent_id 空 → 'builtin'），
  *       绝不因「是谁产生的」就升为全局；</li>
  *   <li><b>失败隔离 + 幂等</b>——异步执行、失败只留日志；以 fingerprint 去重，重复不新建。</li>
  * </ul>
@@ -347,6 +347,7 @@ public class MemoryExtractor {
         if (personalMode && MemoryVocabulary.OWNER_PROJECT.equals(own.owner())
                 && MemoryVocabulary.OWNER_PROJECT.equals(item.owner())
                 && Objects.equals(own.projectId(), item.projectId())
+                && Objects.equals(exec.sessionId(), item.sessionId())
                 && "open_issue".equals(item.scope())
                 && ("decision".equals(draftScope) || "fact".equals(draftScope))) {
             return true;
@@ -354,6 +355,7 @@ public class MemoryExtractor {
         return Objects.equals(own.owner(), item.owner()) && Objects.equals(own.domain(), item.domain())
                 && Objects.equals(own.layer(), item.layer()) && Objects.equals(own.projectId(), item.projectId())
                 && Objects.equals(own.agentId(), item.agentId())
+                && (!"L2".equals(own.layer()) || Objects.equals(own.sessionId(), item.sessionId()))
                 && (!"L3".equals(own.layer()) || (Objects.equals(own.sessionId(), item.sessionId())
                     && Objects.equals(own.taskId(), item.taskId())));
     }
@@ -482,7 +484,7 @@ public class MemoryExtractor {
                         var projectOwn = ownershipFor(exec, "project", props.isPersonalMode());
                         String fp = MemoryVocabulary.fingerprint(projectOwn.owner(), projectOwn.projectId(), projectOwn.agentId(),
                                 projectOwn.domain(), "project", body, projectOwn.layer(), projectOwn.sessionId(), projectOwn.taskId());
-                        if (!revocations.blocked(fp) && items.findByFingerprint(fp).isEmpty()) {
+                        if (!revocations.blocked(projectOwn, "project", body, fp) && items.findByFingerprint(fp).isEmpty()) {
                             long nid = insertTrustedIfPersonal(exec, projectOwn, new MemoryItemStore.Governance(exec.agentOrBuiltin(),
                                     exec.narrative() ? "fiction" : "project_pref", "inferred", "normal",
                                     exec.identityOrInferred()), "project", d.title(), body, d.confidence(),
@@ -533,7 +535,7 @@ public class MemoryExtractor {
                 }
                 continue;
             }
-            if (revocations.blocked(fp)) {
+            if (revocations.blocked(own, d.scope(), body, fp)) {
                 continue;
             }
             MemoryIdentity identity = exec.identityOrInferred();
@@ -575,7 +577,7 @@ public class MemoryExtractor {
      * 由执行作用域 + scope 派生归属（默认面向个人模式）：
      * <ul>
      *   <li>面向个人模式（{@code personalMode=true}）：项目下的 {@code project/fact/decision} 归入跨会话共享的
-     *       {@code PROJECT×L1}，无项目时归入跨会话可见的 {@code AGENT×L2}，彻底解决跨会话失忆；
+     *       {@code PROJECT×L1}，会话提炼的 L2 按 Agent 与来源会话隔离；
      *       仅 {@code checkpoint} 留在会话级 {@code L3}；</li>
      *   <li>严格治理模式（{@code personalMode=false}）：保留旧版事实/决策留 L3 待人工确认的语义。</li>
      * </ul>
@@ -598,7 +600,7 @@ public class MemoryExtractor {
                     temporary ? "TASK_EPISODIC" : "AGENT", layer, null,
                     exec.sessionId(), exec.taskId(), exec.agentOrBuiltin());
         }
-        // 面向个人模式：只有 checkpoint 绑单会话 L3，其余事实/决策/项目/情景/方法全部跨会话持久可用
+        // L2 随会话长期保存，L3 检查点另受收尾归档约束。只有真实项目的共享事实进入 L1。
         if ("checkpoint".equals(scope)) {
             if (hasProject) {
                 return new MemoryItemStore.Ownership(exec.userId(), "PROJECT", "PROJECT", "L3",
@@ -608,16 +610,16 @@ public class MemoryExtractor {
                     null, exec.sessionId(), exec.taskId(), exec.agentOrBuiltin());
         }
         if (hasProject) {
-            boolean sharedProjectFact = List.of("project", "fact", "decision").contains(scope);
+            boolean sharedProjectFact = !exec.narrative() && List.of("project", "fact", "decision").contains(scope);
             if (sharedProjectFact) {
                 return new MemoryItemStore.Ownership(exec.userId(), "PROJECT", "PROJECT", "L1",
                         project, null, null, null);
             }
             return new MemoryItemStore.Ownership(exec.userId(), "PROJECT", "PROJECT", "L2",
-                    project, null, null, exec.agentOrBuiltin());
+                    project, exec.sessionId(), null, exec.agentOrBuiltin());
         }
         return new MemoryItemStore.Ownership(exec.userId(), "AGENT", "AGENT", "L2",
-                null, null, null, exec.agentOrBuiltin());
+                null, exec.sessionId(), null, exec.agentOrBuiltin());
     }
 
     /** 计算条目初始显著性（激活 Memory v8 salience 信号）：显式指令/决策/方法/高置信显著高于普通一次性情景。 */

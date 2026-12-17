@@ -41,9 +41,9 @@ public class ReadPersonalTodosTool implements AiTool {
         properties.putObject("state").put("type", "string").put("description", "list 按状态筛选；省略查全部")
                 .putArray("enum").add("idea").add("ready").add("doing").add("done").add("dropped");
         properties.putObject("query").put("type", "string").put("description", "list 按标题或备注搜索");
-        properties.putObject("day").put("type", "string").put("description", "YYYY-MM-DD；day 缺省为今天，day_note 必填");
+        properties.putObject("day").put("type", "string").put("description", "YYYY-MM-DD；day 和 day_note 缺省为所选时区的今天");
         properties.putObject("month").put("type", "string").put("description", "review 必填，YYYY-MM");
-        properties.putObject("zone").put("type", "string").put("description", "IANA 时区，如 Asia/Shanghai；缺省为 UTC");
+        properties.putObject("zone").put("type", "string").put("description", "IANA 时区，如 Asia/Shanghai；默认使用本轮共享的用户时区，未共享时用服务器本地时区");
         properties.putObject("offset").put("type", "integer").put("minimum", 0).put("description", "集合分页偏移，默认 0");
         properties.putObject("limit").put("type", "integer").put("minimum", 1).put("maximum", 50).put("description", "每页条数，默认 10");
         schema.putArray("required").add("action");

@@ -63,6 +63,7 @@ class ChatEphemeralContextTest {
     private final JdbcTemplate jdbc = new JdbcTemplate(data);
     private ChatMessageStore messages;
     private ChatContextManifests manifests;
+    private ChatContextService context;
     private ChatTurnRunner runner;
 
     @BeforeEach
@@ -76,6 +77,8 @@ class ChatEphemeralContextTest {
         var settings = mock(SettingsService.class);
         when(settings.resolveChatModel(null)).thenReturn(new ModelTarget("http://fixture", "key", "model"));
         when(settings.chatContextWindow(null)).thenReturn(WINDOW);
+        when(settings.resolveChat("large")).thenReturn(new SettingsService.ResolvedModel("large",
+                new ModelTarget("http://fixture", "key", "large-model"), WINDOW * 2, null));
         var prompts = mock(AgentPromptService.class);
         when(prompts.builtinSystem(null)).thenReturn("保留对话已确认的约定。");
         var projects = mock(ProjectStore.class);
@@ -84,7 +87,7 @@ class ChatEphemeralContextTest {
         props.setCompressHistory(false);
         var history = new ChatHistoryProvider(messages, turns, new ChatLiveStore(), om, props);
         var sources = new ChatContextSources(jdbc, om);
-        var context = new ChatContextService(sessions, messages, om, settings, prompts, tools, projects,
+        context = new ChatContextService(sessions, messages, om, settings, prompts, tools, projects,
                 new ContextBuilder(om, List.of(history)), props, history, sources, turns,
                 new ChatScenes(jdbc, new ChatLiveStore(), mock(SessionEventBus.class)));
         var dispatcher = new ChatToolDispatcher(om, new ToolValidator(tools, om),
@@ -100,6 +103,25 @@ class ChatEphemeralContextTest {
     @AfterEach
     void close() {
         data.destroy();
+    }
+
+    @Test
+    void contextUsageCountsOnlyFittedMessagesAndHonorsTheComposerModelWithoutSending() {
+        append("user", "不再回放的旧历史".repeat(2000));
+        append("assistant", "旧回答");
+        append("user", "查看当前上下文");
+        append("assistant", "保留这句");
+        var usage = context.contextUsage(SESSION, null);
+        var preview = context.rawContext(SESSION);
+        assertFalse(preview.body().toString().contains("不再回放的旧历史"));
+        assertTrue(preview.body().toString().contains("保留这句"));
+        assertEquals(WINDOW, usage.windowTokens());
+        assertTrue(usage.systemTokens() > 0 && usage.dialogueTokens() > 0 && usage.toolTokens() > 0);
+        assertTrue(usage.overheadTokens() >= 0 && usage.reservedOutputTokens() > 0 && usage.safetyTokens() > 0);
+        assertEquals(ContextPlan.estimateRequest(preview.body()), usage.systemTokens() + usage.dialogueTokens()
+                + usage.contextTokens() + usage.toolTokens() + usage.overheadTokens());
+        assertEquals(WINDOW * 2, context.contextUsage(SESSION, "large").windowTokens());
+        verifyNoInteractions(client);
     }
 
     @Test

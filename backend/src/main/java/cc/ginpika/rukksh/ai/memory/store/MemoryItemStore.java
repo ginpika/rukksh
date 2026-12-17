@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -233,6 +234,9 @@ public class MemoryItemStore {
             if ("L2".equals(o.layer()) && !caller.agentOrBuiltin().equals(o.agentId())) {
                 throw new IllegalArgumentException("不可写入其他 Agent 私有域");
             }
+            if ("L2".equals(o.layer()) && !Objects.equals(o.sessionId(), caller.sessionId())) {
+                throw new IllegalArgumentException("私有记忆必须绑定当前来源会话");
+            }
             if ("L3".equals(o.layer()) && !(o.sessionId() != null && o.sessionId().equals(caller.sessionId()))
                     && !(o.taskId() != null && o.taskId().equals(caller.taskId()))) {
                 throw new IllegalArgumentException("不可写入其他任务或会话");
@@ -242,7 +246,7 @@ public class MemoryItemStore {
         String fp = MemoryVocabulary.fingerprint(o.owner(), o.projectId(), o.agentId(),
                 o.domain(), scope, body, o.layer(), o.sessionId(), o.taskId());
         if(g!=null && "project_document".equals(g.sourceKind())) fp="document:"+cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore.digest(sourceRefs);
-        if (caller != null && !caller.human() && relearnBlocked(fp)) {
+        if (caller != null && !caller.human() && new MemoryRevocationStore(jdbc).blocked(o, scope, body, fp)) {
             throw new IllegalStateException("用户已要求遗忘该内容");
         }
         String status = MemoryVocabulary.STATUS_ACTIVE;
@@ -299,8 +303,9 @@ public class MemoryItemStore {
             return new Ownership(null, MemoryVocabulary.OWNER_USER, MemoryVocabulary.DOMAIN_USER_PROFILE,
                     MemoryVocabulary.LAYER_L1, null, null, null, null);
         }
+        MemoryExec caller = MemoryScopeCtx.get();
         return new Ownership(null, MemoryVocabulary.OWNER_AGENT, MemoryVocabulary.DOMAIN_AGENT,
-                MemoryVocabulary.LAYER_L2, null, null, null, a);
+                MemoryVocabulary.LAYER_L2, null, caller == null ? null : caller.sessionId(), null, a);
     }
 
     // ---------------------------------------------------------------- 读

@@ -501,7 +501,7 @@ function TodoMark({ status }: { status: string }) {
   )
 }
 
-/** 会话 TODO 卡片：把 agent 的 plan-of-record（write_todos 覆盖式写入）显示成一张进度卡。
+/** 会话 TODO 卡片：把 agent 的 plan-of-record（set_turn_steps 覆盖式写入）显示成一张进度卡。
  *  可折叠——窄屏默认收起、全部完成自动收起，避免悬浮卡长期压住对话区；内容为空时不渲染（由调用处判空）。 */
 const TodoCard = memo(function TodoCard({ todos }: { todos: SessionStep[] }) {
   const done = todos.filter((t) => t.status === 'done').length
@@ -1170,7 +1170,7 @@ export default function Home({ connErr }: Props) {
   }, [sessionId, busy])
 
   /* 个人执行步骤（plan-of-record）：切会话时拉一次，本次生成收尾（busy→false）后再拉一次——
-     把生成期间 write_todos 覆盖写入的最终清单刷进来（生成中不刷，免得与在途视图交叠） */
+     把生成期间 set_turn_steps 覆盖写入的最终清单刷进来（生成中不刷，免得与在途视图交叠） */
   useEffect(() => {
     if (sessionId === null) {
       setTodos([])
@@ -1189,7 +1189,7 @@ export default function Home({ connErr }: Props) {
     }
   }, [sessionId, busy])
 
-  /* 生成中 write_todos 一落库，后端即推 kind=todo：这条订阅不受 busy 限制，够即时把卡片刷成最新 */
+  /* 生成中 set_turn_steps 一落库，后端即推 kind=todo：这条订阅不受 busy 限制，够即时把卡片刷成最新 */
   useEffect(() => {
     if (sessionId === null) return
     let alive = true

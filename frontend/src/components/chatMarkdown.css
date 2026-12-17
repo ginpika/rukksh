@@ -1,0 +1,97 @@
+/* ChatMarkdown 扩展排版：自定义 XML 分区块与折叠详情块 */
+
+.chat-md-xml {
+  display: block;
+  margin: 0.75rem 0;
+}
+.chat-md-xml:first-child { margin-top: 0; }
+.chat-md-xml:last-child { margin-bottom: 0; }
+.chat-md-xml > :first-child { margin-top: 0; }
+.chat-md-xml > :last-child { margin-bottom: 0; }
+
+.chat-md-xml + .chat-md-xml {
+  margin-top: 0.95rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid color-mix(in srgb, var(--c-line) 72%, transparent);
+}
+
+.chat-md-xml .chat-md-xml {
+  margin: 0.55rem 0;
+}
+.chat-md-xml .chat-md-xml:first-child { margin-top: 0; }
+.chat-md-xml .chat-md-xml:last-child { margin-bottom: 0; }
+.chat-md-xml .chat-md-xml + .chat-md-xml {
+  margin-top: 0.65rem;
+  padding-top: 0.6rem;
+  border-top-style: dashed;
+}
+
+.chat-md-details {
+  margin: 0.65rem 0;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--c-line);
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--c-fg) 2.5%, transparent);
+}
+.chat-md-details:first-child { margin-top: 0; }
+.chat-md-details:last-child { margin-bottom: 0; }
+.chat-md-details.is-bubble {
+  border-color: color-mix(in srgb, var(--c-primary-fg) 22%, transparent);
+  background: color-mix(in srgb, var(--c-primary-fg) 6%, transparent);
+}
+
+.chat-md-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 550;
+  color: var(--c-fg-2);
+  user-select: none;
+  transition: color 130ms ease;
+}
+.chat-md-summary::-webkit-details-marker,
+.chat-md-summary::marker {
+  display: none;
+  content: '';
+}
+.chat-md-summary::before {
+  content: '';
+  flex: none;
+  width: 0.42rem;
+  height: 0.42rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  opacity: 0.72;
+  transform: rotate(-45deg);
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+.chat-md-details[open] > .chat-md-summary::before {
+  transform: rotate(45deg);
+  opacity: 0.9;
+}
+.chat-md-summary:hover {
+  color: var(--c-fg);
+}
+.chat-md-details.is-bubble > .chat-md-summary {
+  color: color-mix(in srgb, var(--c-primary-fg) 88%, transparent);
+}
+.chat-md-details[open] > .chat-md-summary {
+  margin-bottom: 0.6rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--c-line) 75%, transparent);
+}
+.chat-md-details.is-bubble[open] > .chat-md-summary {
+  border-bottom-color: color-mix(in srgb, var(--c-primary-fg) 20%, transparent);
+}
+.chat-md-details > :last-child {
+  margin-bottom: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-md-summary,
+  .chat-md-summary::before {
+    transition: none;
+  }
+}

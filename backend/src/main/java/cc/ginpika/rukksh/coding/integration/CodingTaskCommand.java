@@ -6,15 +6,21 @@ import java.util.Set;
 
 /** One parser for schema validation and execution. Normalization never grants authority. */
 public final class CodingTaskCommand {
+    public static final int SESSION_PAGE_SIZE = 10;
     private CodingTaskCommand() {}
     public record Parsed(ObjectNode args, boolean aliased) {}
     public static Parsed parse(JsonNode raw) {
         if (raw == null || !raw.isObject()) throw new IllegalArgumentException("编程工具参数必须是对象");
         ObjectNode args = ((ObjectNode) raw).deepCopy();
-        Set<String> fields = Set.of("action", "repositoryId", "runId", "prompt", "input", "mode", "sessionId");
+        Set<String> fields = Set.of("action", "repositoryId", "runId", "prompt", "input", "mode", "sessionId", "sessionOffset");
         args.fieldNames().forEachRemaining(key -> {
             if (!fields.contains(key)) throw new IllegalArgumentException("未知编程参数：" + key);
-            if (!args.get(key).isTextual()) throw new IllegalArgumentException(key + " 必须是字符串");
+            if ("sessionOffset".equals(key)) {
+                JsonNode offset = args.get(key);
+                if (!"list".equals(args.path("action").asText()) || !offset.isIntegralNumber()
+                        || !offset.canConvertToInt() || offset.intValue() < 0 || offset.intValue() > Integer.MAX_VALUE - SESSION_PAGE_SIZE)
+                    throw new IllegalArgumentException("sessionOffset 仅用于 list，须为非负整数");
+            } else if (!args.get(key).isTextual()) throw new IllegalArgumentException(key + " 必须是字符串");
         });
         String action = args.path("action").asText();
         if (!Set.of("list", "start", "read", "diff", "operations", "message", "resume", "cancel").contains(action))

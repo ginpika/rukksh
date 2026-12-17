@@ -61,7 +61,7 @@ public class TodoProvider implements ContextProvider {
             }
         }
         if (rendered.isBlank()) return sb.toString();
-        sb.append("【临时执行步骤】仅用 write_todos 覆盖本轮步骤，不影响会话待办。\n").append(rendered);
+        sb.append("【临时执行步骤】仅用 set_turn_steps 覆盖本轮步骤，不影响会话待办。\n").append(rendered);
         /* 再规划触发：有失败项时明确要求先处置它——重试还是调整计划由模型决定，但不得视而不见 */
         if (items.stream().anyMatch(i -> SessionTodoStore.ST_FAILED.equals(i.status()))) {
             sb.append("（清单里有失败项：先决定重试还是调整计划——改写该条或重排整份清单，别当作没发生。）");

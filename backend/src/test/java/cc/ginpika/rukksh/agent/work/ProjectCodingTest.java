@@ -113,6 +113,35 @@ class ProjectCodingTest {
     }
 
     @Test @Timeout(20)
+    void discardAndUndoAreBoundToTheReviewedState() throws Exception {
+        String chat="chat-"+p;
+        db.update("INSERT INTO hub_session(id,agent_id,project_id,created_at) VALUES(?,'builtin',?,1)",chat,p);
+        when(workspace.deliver(any(),anyString(),eq(true))).thenAnswer(inv ->
+                files.deliver(((Run)inv.getArgument(0)).id(),repo,inv.getArgument(1),true));
+        for (boolean apply : List.of(false,true)) {
+            tool("read_file",Map.of("path","result.txt"));
+            tool("apply_patch",Map.of("patches",List.of(Map.of("path","result.txt","expectedHash",CodingWorkspace.hash("old\n".getBytes()),
+                    "oldText","old","newText","fixed"))));
+            answer("副本已修改");
+            Run run=ide.submitFromUser(owner,new StartRun(repo.id(),"修改",null,Mode.EDIT,Runner.WORKSPACE,
+                    null,null,false,"builtin",chat),null);
+            ide.assistantTool(owner,json.createObjectNode().put("action","read").put("runId",run.id()),null,chat);
+            String hash=ide.require(owner,run.id()).artifactHash();
+            assertNotNull(hash);
+            if (apply) {
+                ide.accept(owner,run.id(),hash);
+                assertThrows(DomainException.class,()->ide.undo(owner,run.id(),new UndoChanges(hash,"REVIEWABLE")));
+                assertEquals("fixed\n",Files.readString(source.resolve("result.txt")));
+            }
+            var undo=new UndoChanges(hash, apply ? "COMPLETED" : "REVIEWABLE");
+            assertEquals("REVERTED",ide.undo(owner,run.id(),undo).status());
+            assertEquals("REVERTED",ide.undo(owner,run.id(),undo).status());
+            assertEquals("old\n",Files.readString(source.resolve("result.txt")));
+            assertThrows(DomainException.class,()->ide.accept(owner,run.id(),hash));
+        }
+    }
+
+    @Test @Timeout(20)
     void memberChatAndStudioShareAReviewedCopyAndFrozenIdentity() throws Exception {
         String member="member-"+p, chat="chat-"+p;
         db.update("INSERT INTO agent(id,name,model_id,created_at,updated_at) VALUES(?,?,?,1,1)",member,"开发成员","member-model");
@@ -130,7 +159,11 @@ class ProjectCodingTest {
         tool("git_diff",Map.of());
         answer("已核对变更");
         var start=json.createObjectNode().put("action","start").put("prompt","修复输出").put("mode","EDIT").put("repositoryId",repo.id());
-        String key="chat:"+p;
+        db.update("INSERT INTO chat_message(session_id,role,content,created_at) VALUES(?,'assistant','修改说明',1)",chat);
+        long reply=db.queryForObject("SELECT id FROM chat_message WHERE session_id=?",Long.class,chat);
+        db.update("INSERT INTO chat_turn(session_id,trigger_source,reply_message_id,created_at,updated_at) VALUES(?,'USER_INPUT',?,1,1)",chat,reply);
+        long turn=db.queryForObject("SELECT id FROM chat_turn WHERE session_id=?",Long.class,chat);
+        String key="chat:"+chat+":"+turn+":call1";
         String result=AgentScope.run(member,()->ide.assistantTool(owner,start,key,chat));
         String id=json.readTree(result).path("run").path("id").asText();
         assertFalse(id.isBlank(),result);
@@ -144,6 +177,13 @@ class ProjectCodingTest {
         assertEquals(5,actors.size());
         assertTrue(actors.stream().allMatch(member::equals));
         assertEquals(List.of(member,member),db.queryForList("SELECT agent_id FROM task WHERE id=? OR parent_id=?",String.class,run.taskId(),run.taskId()));
+        var card=ide.chatChanges(owner,member,chat).getFirst();
+        assertEquals(reply,card.messageId());
+        assertEquals(List.of(new FileChange("result.txt","modified",false,1,1)),card.files());
+        assertTrue(card.canUndo());
+        assertTrue(ide.chatChanges("other",member,chat).isEmpty());
+        assertTrue(ide.chatChanges(owner,"builtin",chat).isEmpty());
+        assertThrows(DomainException.class,()->ide.undo(owner,id,new UndoChanges("stale","REVIEWABLE")));
         assertEquals(1,ide.memberRuns(owner,member).size());
         assertEquals(id,ide.progress(owner,member,chat).getFirst().id());
         assertTrue(ide.progress("other",member,chat).isEmpty());
@@ -170,6 +210,12 @@ class ProjectCodingTest {
         assertTrue(store.messages(next.id()).contains("member-rule-v2"));
         assertEquals(chat,next.chatSessionId());
         assertEquals(2,ide.sessionRuns(owner,run.sessionId()).size());
+        var saved=ide.chatChanges(owner,member,chat).getFirst();
+        assertEquals(reply,saved.messageId());
+        assertFalse(saved.canUndo());
+        assertEquals("COMPLETED",saved.status());
+        assertThrows(DomainException.class,()->ide.undo(owner,id,new UndoChanges(saved.artifactHash(),"COMPLETED")));
+        assertEquals("fixed\n",Files.readString(source.resolve("result.txt")));
         var req=new ContextRequest("m","",chat,member,p,null,false,"",4096,null,ContextRequest.Surface.CHAT,null);
         try(var ignored=UserScope.bind(owner)) {
             assertTrue(progress.systemSuffix(req).contains("runId="+next.id()));
@@ -177,8 +223,90 @@ class ProjectCodingTest {
         }
         db.update("UPDATE hub_session SET memory_off=1 WHERE id=?",chat);
         assertTrue(ide.progress(owner,member,chat).isEmpty());
+        assertTrue(ide.chatChanges(owner,member,chat).isEmpty());
         assertThrows(DomainException.class,()->ide.submitFromUser(owner,new StartRun(repo.id(),"临时",null,Mode.PLAN,Runner.WORKSPACE,null,null,true,member,chat),null));
         assertNull(AgentScope.get());
+    }
+
+    @Test @Timeout(20)
+    void listDistinguishesDirectoriesFromBoardBindingsAndStartsTheNextTurn() throws Exception {
+        String chat = "chat-" + p;
+        db.update("INSERT INTO hub_session(id,agent_id,created_at) VALUES(?,'builtin',1)", chat);
+        var directory = workspace.project(owner, repo.id());
+        when(workspace.projects(owner)).thenReturn(List.of(directory));
+        var list = json.createObjectNode().put("action", "list");
+        db.update("DELETE FROM project_workspace WHERE project_id=?", p);
+        var empty = json.readTree(ide.assistantTool(owner, list, null, chat));
+        assertEquals(repo.id(), empty.at("/projects/0/repositoryId").asText(), empty.toString());
+        var entry = empty.path("repositories").findParents("codingProjectId").getFirst();
+        assertEquals(repo.id(), entry.path("codingProjectId").asText());
+        assertTrue(entry.path("workProjectIds").isArray() && entry.path("workProjectIds").isEmpty());
+        assertTrue(empty.path("sessions").isArray() && empty.path("sessions").isEmpty());
+        assertTrue(empty.has("sessionHint"));
+
+        bindings.bind(p, repo.id());
+        projects.insert("second-"+p,owner,"第二个","software",false,"active","");
+        projects.insert("private-"+p,"other","其他用户","software",false,"active","");
+        bindings.bind("second-"+p,repo.id());
+        bindings.bind("private-"+p,repo.id());
+        var shared=json.readTree(ide.assistantTool(owner,list,null,chat));
+        var sharedEntry=shared.path("repositories").findParents("codingProjectId").getFirst();
+        assertEquals(json.valueToTree(List.of(p,"second-"+p)), sharedEntry.path("workProjectIds"));
+        assertTrue(sharedEntry.path("projectId").isNull());
+        assertFalse(shared.toString().contains("private-"+p));
+        db.update("UPDATE hub_session SET project_id=? WHERE id=?",p,chat);
+
+        var previous = store.create(owner, new StartRun(repo.id(),"先规划",null,Mode.PLAN,Runner.WORKSPACE,
+                null,null,true,"builtin",chat),0);
+        store.phase(previous.id(),"REVIEWABLE",null);
+        var linked = json.readTree(ide.assistantTool(owner,list,null,chat));
+        assertEquals(p,linked.at("/repositories/0/projectId").asText());
+        assertEquals(json.valueToTree(List.of(p)),linked.at("/repositories/0/workProjectIds"));
+        var session=linked.at("/sessions/0");
+        assertTrue(session.path("canContinue").asBoolean(),linked.toString());
+        assertEquals(previous.sessionId(),session.path("sessionId").asText());
+        assertEquals(previous.id(),session.path("lastRunId").asText());
+        assertEquals(previous.sessionId(),linked.at("/runs/0/sessionId").asText());
+        assertEquals("先规划",session.path("title").asText());
+        var start=json.createObjectNode().put("action","start").put("prompt","继续规划")
+                .put("sessionId",session.path("sessionId").asText()).put("repositoryId",session.path("repositoryId").asText());
+        assertTrue(ide.assistantTool(owner,start,null,"other-"+chat).contains("不匹配"));
+        answer("第二轮规划");
+        var result=json.readTree(ide.assistantTool(owner,start,null,chat));
+        assertEquals(previous.sessionId(),result.at("/run/sessionId").asText(),result.toString());
+        var nextId=result.at("/run/id").asText();
+        ide.assistantTool(owner,json.createObjectNode().put("action","read").put("runId",nextId),null,chat);
+        var updated=json.readTree(ide.assistantTool(owner,list,null,chat));
+        assertEquals(1,updated.path("sessions").size());
+        assertEquals(nextId,updated.at("/sessions/0/lastRunId").asText());
+        assertEquals(2,ide.sessionRuns(owner,previous.sessionId()).size());
+    }
+
+    @Test void listPaginatesSessionHeadsAndExcludesOtherSources() throws Exception {
+        String chat="chat-"+p;
+        db.update("INSERT INTO hub_session(id,agent_id,project_id,created_at) VALUES(?,'builtin',?,1)",chat,p);
+        var request = new StartRun(repo.id(),"待审",null,Mode.EDIT,Runner.WORKSPACE,null,null,true,"builtin",chat);
+        for (int i=0; i<11; i++) {
+            var run=store.create(owner,request,0);
+            store.phase(run.id(),"REVIEWABLE",null);
+        }
+        var managed=store.create(owner,request,0,"work:"+p);
+        var list=json.createObjectNode().put("action","list");
+        var first=json.readTree(ide.assistantTool(owner,list,null,chat));
+        assertEquals(10,first.path("sessions").size(),first.toString());
+        assertFalse(first.toString().contains(managed.id()));
+        assertTrue(first.at("/sessions/0/canContinue").isBoolean());
+        assertFalse(first.at("/sessions/0/canContinue").asBoolean());
+        assertEquals(5,ide.progress(owner,"builtin",chat).size());
+        assertEquals(10,first.path("nextSessionOffset").asInt());
+        var last=json.readTree(ide.assistantTool(owner,list.deepCopy().put("sessionOffset",10),null,chat));
+        assertEquals(1,last.path("sessions").size());
+        assertFalse(first.toString().contains(last.at("/sessions/0/sessionId").asText()));
+        assertFalse(last.has("nextSessionOffset"));
+        assertTrue(json.readTree(ide.assistantTool(owner,list.deepCopy().put("sessionOffset",-1),null,chat)).has("error"));
+        assertTrue(json.readTree(ide.assistantTool(owner,list,null,"another")).path("sessions").isEmpty());
+        db.update("UPDATE hub_session SET memory_off=1 WHERE id=?",chat);
+        assertTrue(json.readTree(ide.assistantTool(owner,list,null,chat)).path("sessions").isEmpty());
     }
 
     private Work.Goal create(String mode,boolean auto) {

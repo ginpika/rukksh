@@ -555,8 +555,9 @@ public class MemoryGraphStore {
                     boolean sameIdentity = exec != null && scope.identityOrInferred() == exec.identityOrInferred();
                     boolean sameProject = exec != null && Objects.equals(scope.projectId(), exec.projectId());
                     readable = exec != null && sameIdentity && sameProject
-                            && ((scope.sessionId() != null && scope.sessionId().equals(exec.sessionId()))
-                                || (scope.taskId() != null && scope.taskId().equals(exec.taskId())));
+                            && (scope.sessionId() != null ? scope.sessionId().equals(exec.sessionId())
+                                : scope.taskId() != null && scope.taskId().equals(exec.taskId())
+                                    && scope.agentOrBuiltin().equals(exec.agentOrBuiltin()));
                 } catch (Exception e) { throw new IllegalStateException("来源作用域损坏", e); }
             }
             return new Evidence(r.getString("id"),source,r.getString("status"),readable?r.getString("payload"):"",readable,r.getLong("observed_at"));

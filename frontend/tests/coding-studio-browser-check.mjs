@@ -414,6 +414,18 @@ try {
   await page.locator('.coding-editor-tabs > button').filter({ hasText: /^文件$/ }).click()
   await page.goto('http://coding.test/#/coding?start=1')
   await page.getByRole('heading', { name: '打开文件夹' }).waitFor()
+  await page.locator('.coding-picker-project').filter({ hasText: 'Second project' }).waitFor()
+  for (const viewport of [{ width: 1600, height: 1000 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    const panel = await page.locator('.coding-project-tab-panel').boundingBox()
+    const intro = await page.locator('.coding-picker-intro').boundingBox()
+    const recent = await page.locator('.coding-picker-recent').boundingBox()
+    const top = intro.y - panel.y
+    const bottom = panel.y + panel.height - recent.y - recent.height
+    assert.ok(top > 0 && Math.abs(top - bottom) <= 1, `picker at ${viewport.width}px has gaps ${top} and ${bottom}`)
+    await page.screenshot({ path: path.join(output, `project-picker-${viewport.width}.png`) })
+  }
+  await page.setViewportSize({ width: 1600, height: 1000 })
   await page.goto('http://coding.test/#/coding?project=p1'); await settings.waitFor(); await restoredTab.waitFor()
   assert.equal(await layout.getAttribute('aria-pressed'), 'true')
   await page.locator('.coding-editor-document').waitFor({ state: 'visible' })

@@ -27,6 +27,34 @@ class CodingWorkspaceTest {
         files.git(source,"init","--quiet","--separate-git-dir",temp.resolve("source-metadata").toString());files.git(source,"add","--all");files.git(source,"-c","user.name=Test","-c","user.email=test@localhost","commit","--quiet","--no-verify","-m","initial");
         repository=new Repository("repo","owner","Example",source.toString(),null,null,0);id=UUID.randomUUID().toString();
     }
+    @Test void numstatSurvivesClippingAndUndoPreservesConcurrentWork() throws Exception {
+        files.prepare(id, repository);
+        Path copy = files.checkout(id);
+        Files.writeString(copy.resolve("hello.java"), "one\r\nthree\r\n");
+        Files.writeString(copy.resolve("大 文件.ts"), "line\n".repeat(40000));
+        Files.write(copy.resolve("image.bin"), new byte[]{0,1,2});
+        Files.delete(copy.resolve(".gitignore"));
+        var diff = files.diff(id);
+        assertTrue(diff.truncated());
+        assertEquals(4,diff.changes().size());
+        var counts = diff.changes().stream().collect(java.util.stream.Collectors.toMap(c -> c.path(),c -> c));
+        assertEquals(40000,counts.get("大 文件.ts").additions());
+        assertEquals(1,counts.get(".gitignore").deletions());
+        assertEquals(1,counts.get("hello.java").additions());
+        assertEquals(1,counts.get("hello.java").deletions());
+        assertNull(counts.get("image.bin").additions());
+        files.accept(id,repository,diff.artifactHash());
+        Files.writeString(source.resolve("hello.java"),"user");
+        assertThrows(IllegalArgumentException.class,()->files.deliver(id,repository,diff.artifactHash(),true));
+        assertEquals("user",Files.readString(source.resolve("hello.java")));
+        Files.writeString(source.resolve("hello.java"),"one\r\nthree\r\n");
+        files.deliver(id,repository,diff.artifactHash(),true);
+        assertEquals("one\r\ntwo\r\n",Files.readString(source.resolve("hello.java")));
+        assertFalse(Files.exists(source.resolve("大 文件.ts")));
+        assertFalse(Files.exists(source.resolve("image.bin")));
+        assertEquals("node_modules/\n",Files.readString(source.resolve(".gitignore")));
+    }
+
     @Test void snapshotPreservesDirtyAndUntrackedFilesAndExcludesSecrets() throws Exception {
         Files.writeString(source.resolve("hello.java"),"dirty\r\n");Files.writeString(source.resolve("new.txt"),"untracked");
         files.prepare(id,repository);

@@ -448,6 +448,8 @@ public class ChatTurnRunner implements ChatExecution {
             sink.delta(r, c);
         };
         /* 过程回调：把内核的执行过程接到「流式推送 · 子代理开批 · 排障日志」上；非流式不设它 */
+        // All calls are announced before dispatch. Parallel workers only read this batch's IDs.
+        var activityIds = new java.util.IdentityHashMap<JsonNode, String>();
         AgentRuntime.Listener listener = sink == null ? null : new AgentRuntime.Listener() {
             @Override
             public void round(int round) {
@@ -481,7 +483,7 @@ public class ChatTurnRunner implements ChatExecution {
             }
 
             @Override
-            public void tool(String name, String args) {
+            public void tool(JsonNode call, String name, String args) {
                 /* 本次输入派出去的子代理同属一批 run：页面「最近几批」不被逐个调用刷屏，
                    整批跑完也只补一条整体总结。首批出现子代理调用时开批，收批统一在方法末尾的
                    finally（不能一开一收在各轮里做，否则跨轮派活会被拆成多批、总结多次） */
@@ -489,7 +491,17 @@ public class ChatTurnRunner implements ChatExecution {
                     String a = AgentScope.get() == null ? AgentDirectory.BUILTIN_ID : AgentScope.get();
                     subagentBatch[0] = subagent.openRun(a, "chat");
                 }
-                sink.tool(name, args);
+                String id = UUID.randomUUID().toString();
+                activityIds.put(call, id);
+                sink.tool(id, name, args);
+            }
+
+            @Override
+            public void toolResult(JsonNode call, String text) {
+                String id = activityIds.remove(call);
+                if (id != null && exec == ChatTurnRunner.this) {
+                    sink.toolResult(id, ChatTraceCodec.visibleResult(call, text));
+                }
             }
 
             @Override
@@ -543,7 +555,7 @@ public class ChatTurnRunner implements ChatExecution {
                         if (sink == null || exec != ChatTurnRunner.this) {
                             return execute(call, name);
                         }
-                        String callId = UUID.randomUUID().toString();
+                        String callId = activityIds.get(call);
                         String activityTarget = toolActivityTarget(name, function.path("arguments").asText());
                         sink.toolActivity(callId, name, activityTarget, true);
                         try {
@@ -580,7 +592,7 @@ public class ChatTurnRunner implements ChatExecution {
                         }
                         if (exec == ChatTurnRunner.this && ChatToolDispatcher.handlesWorkTool(name)) {
                             return toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call,
-                                    () -> toolDispatcher.workResult(call, actorId,
+                                    () -> toolDispatcher.workResult(call, actorId, environment.zone(),
                                             basis -> (stopFlag == null || !stopFlag.get())
                                                     && (steering == null ? input.contains(basis)
                                                     : steering.matchesAppliedUserInput(basis))));
@@ -761,7 +773,7 @@ public class ChatTurnRunner implements ChatExecution {
 
     private long recordTurnReply(ChatExecution exec, HubRow row, String content,
                                  AgentRuntime.RunState state, String turnKey, ChatContextRun contextRun) {
-        String trace = ChatTraceCodec.writeTrace(om, state.trace());
+        String trace = ChatTraceCodec.writeTrace(om, turnKey == null ? state.trace() : live.finalTrace(row.id(), state.trace()));
         String rounds = ChatTraceCodec.writeRounds(om,
                 contextRun != null ? ChatContextRun.replayableRounds(state.toolRounds()) : state.toolRounds());
         if (contextRun != null && contextRun.usedScopedEvidence()) {

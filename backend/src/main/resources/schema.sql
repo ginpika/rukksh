@@ -704,7 +704,7 @@ CREATE TABLE IF NOT EXISTS graph_claim (
   domain        TEXT,                      -- USER_PROFILE|PROJECT|AGENT|TASK_EPISODIC —— 描述什么
   layer         TEXT,                      -- L1|L2|L3|L4 —— 流转层（决定可见范围与生命周期）
   project_id    TEXT,                      -- owner=PROJECT 时非空
-  session_id    TEXT,                      -- owner=TASK 时非空
+  session_id    TEXT,                      -- 会话提炼的 L2 按来源会话隔离，L3 按会话或任务隔离
   task_id       INTEGER,                   -- 归属任务
   producer_agent TEXT,                     -- 生产者 Agent（仅审计；与 owner 解耦）
   source_kind   TEXT,                      -- real|fiction|project_pref|inferred —— role-play 隔离依据
@@ -712,7 +712,7 @@ CREATE TABLE IF NOT EXISTS graph_claim (
   status        TEXT,                      -- active|superseded|expired|conflicted|revoked|archived
   retention     TEXT,                      -- pinned|long|normal|ephemeral —— 保护级别
   version       INTEGER,                   -- 乐观锁版本（并发写保护）
-  fingerprint   TEXT,                      -- 幂等键：sha1(owner|project_id|agent_id|domain|scope|normalize(body))
+  fingerprint   TEXT,                      -- 幂等键含归属、scope 与规范化正文，L2 加会话，L3 加会话和任务
   valid_at      INTEGER,                   -- 双时态：事实在世界中成立的时间
   invalid_at    INTEGER,                   -- 双时态：事实失效时间（矛盾时关闭，不删除）
   learned_at    INTEGER,                   -- 双时态：系统学到它的时间
@@ -1062,8 +1062,8 @@ CREATE INDEX IF NOT EXISTS idx_term_command_time ON term_command(created_at);
 -- Agent 临时执行步骤。持久待办使用 todo/schema.sql 的 personal_todo。
 --
 -- 与 heartbeat_plan 的区别（二者语义不同，别混用）：heartbeat_plan 是常驻编制（有名字、有节拍、可反复派），
--- 这里是「这一轮活要分几步做」的临时清单——由大模型用 write_todos 工具写，随会话存档。
--- 全量覆盖式写入：每次 write_todos 把该会话的清单整体替换（模型给出当前完整视图），
+-- 这里是「这一轮活要分几步做」的临时清单——由大模型用 set_turn_steps 工具写，随会话存档。
+-- 全量覆盖式写入：每次 set_turn_steps 把该会话的清单整体替换（模型给出当前完整视图），
 -- 于是「进度怎么变的」由同一批 seq 行稳定复现，前端与上下文源都只读最近一份。
 CREATE TABLE IF NOT EXISTS chat_todo (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

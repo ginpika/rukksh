@@ -43,6 +43,8 @@ public class ModelLoop {
         default void interrupted(int round, ObjectNode body, boolean tools) {}
         default void reasoning(int round, String text) {}
         default void requested(int round, JsonNode call) {}
+        /** Text sent to the model after image decoding and output limits. */
+        default void toolResult(JsonNode call, String text) {}
         default void message(JsonNode message) {}
         default void interjection() {}
         default void progress() {}
@@ -211,6 +213,7 @@ public class ModelLoop {
                 }
                 result.put("content", text);
                 hooks.message(result);
+                hooks.toolResult(calls.get(i), text);
                 if (!output.images().isEmpty()) observations.add(cc.ginpika.rukksh.ai.core.tool.ToolOutput.observation(
                         JSON, calls.get(i).path("id").asText(), output.images()));
             }

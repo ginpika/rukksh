@@ -49,6 +49,39 @@ public final class ChatTraceCodec {
         }
     }
 
+    static String visibleResult(JsonNode call, String text) {
+        String name = call.path("function").path("name").asText();
+        return !name.isBlank() && ChatContextSources.preservesToolResult(name)
+                ? text : "为保护隐私，此工具的结果已隐藏。";
+    }
+
+    // ModelLoop writes each batch in request order, even when tools finish out of order.
+    // IDs can repeat in later batches. Never search across the next assistant message.
+    static String readToolResult(ObjectMapper om, String rounds, int index) {
+        if (rounds == null || index < 0) return null;
+        try {
+            JsonNode rows = om.readTree(rounds);
+            for (int i = 0; i < rows.size(); i++) {
+                JsonNode row = rows.path(i);
+                if (!"assistant".equals(row.path("role").asText())) continue;
+                JsonNode calls = row.path("tool_calls");
+                if (!calls.isArray()) continue;
+                if (index >= calls.size()) {
+                    index -= calls.size();
+                    continue;
+                }
+                JsonNode call = calls.path(index);
+                JsonNode result = rows.path(i + 1 + index);
+                if (!"tool".equals(result.path("role").asText())
+                        || !call.path("id").asText("").equals(result.path("tool_call_id").asText(""))) return null;
+                return visibleResult(call, result.path("content").textValue());
+            }
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            // Older or incomplete turns may have no replayable output.
+        }
+        return null;
+    }
+
     /** 一个 Turn 的全部 LLM 调用留痕（请求体 + 响应体）序列化为 JSON；无则返回 null */
     public static String writeCalls(ObjectMapper om, List<ChatDtos.LlmCall> calls) {
         return write(om, calls, "LLM 调用留痕");

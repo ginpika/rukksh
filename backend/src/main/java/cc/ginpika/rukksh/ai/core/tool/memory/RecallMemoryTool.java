@@ -23,7 +23,8 @@ public class RecallMemoryTool implements AiTool {
     public String description() {
         return "查记忆：本系统关于你的长期记忆（画像 / 项目 / 情景 / 指令）。"
                 + "默认返回已提炼的记忆条目（用户是谁、在做什么、答应过什么），按与 query 的语义相关度排序；"
-                + "mode=event 时下钻原始事件流（说过/做过的原始对话与执行结论），供核对细节。"
+                + "会话私有记忆限来源会话，显式分享除外。用 mode=evidence 和条目 id 核对来源，共享结论不会开放其他会话的原文。"
+                + "mode=event 查询当前作用域可见的原始对话与执行结论。"
                 + "查某天发生的经历用 mode=item 加 occurred_from/occurred_to 和 temporal_kind=event；按事实发生时间筛选，不能将入库时间当发生时间。"
                 + "要纠正记错的内容用 update_memory；要忘掉某条用 forget_memory（两者都要先拿到 id）。"
                 + "与 search_vector_chunks 的分工：那个查知识库文档，这个查关于用户 / 项目的事。";
@@ -59,7 +60,7 @@ public class RecallMemoryTool implements AiTool {
                 .add("episode").add("checkpoint").add("handoff").add("knowledge");
         ObjectNode mode = props.putObject("mode");
         mode.put("type", "string");
-        mode.put("description", "item=记忆条目（缺省）；event=原始事件流下钻（核对细节用）");
+        mode.put("description", "item=记忆条目（缺省），event=原始事件流，evidence=按 id 查看来源证据");
         mode.putArray("enum").add("item").add("event").add("evidence");
         props.putObject("id").put("type","integer").put("description","mode=evidence 时必填，读取该事实的完整正文与来源证据；编号来自召回结果");
         props.putObject("offset").put("type","integer").put("description","mode=evidence 时的证据分页起点，默认 0");

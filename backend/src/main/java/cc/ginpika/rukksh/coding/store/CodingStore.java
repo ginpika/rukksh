@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.coding.store;
 
 import cc.ginpika.rukksh.coding.dto.CodingDtos.*;
+import static cc.ginpika.rukksh.coding.dto.CodingDtos.canStartNextTurn;
 import cc.ginpika.rukksh.ai.core.BuiltinAgents;
 import cc.ginpika.rukksh.coding.store.CodingExecutionScope;
 import cc.ginpika.rukksh.shared.error.DomainException;
@@ -101,28 +102,70 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
 
     /** Only the live head of each linked coding session belongs in the chat context. */
     public List<Progress> progress(String owner, String member, String chat) {
+        return chatSessions(owner, member, chat, 5, 0).stream().map(ChatSession::run).toList();
+    }
+
+    public record ChatSession(Progress run, String title) {}
+
+    public record ChatArtifact(String id, long messageId, String status, String hash, String validation, boolean latest) {}
+
+    /** Match the dispatcher key chat:<session>:<turn>:<call> exactly, including after a chat resume.
+     * A deleted/rewound turn must never transfer its patch to the next assistant message. */
+    public List<ChatArtifact> chatArtifacts(String owner, String member, String chat) {
+        return jdbc.query("""
+                WITH linked AS (
+                    SELECT r.id, r.status, r.artifact_hash, r.validation_status, s.last_run_id,
+                           COALESCE((SELECT i.request_key FROM coding_instruction_receipt i
+                                     WHERE i.run_id=r.id AND i.source='AGENT' AND i.request_key IS NOT NULL
+                                     ORDER BY i.input_id DESC LIMIT 1), r.request_key) AS origin
+                    FROM task t JOIN coding_run r ON r.task_id=t.id
+                    JOIN coding_session_run l ON l.run_id=r.id
+                    JOIN coding_session s ON s.id=l.session_id AND s.owner_id=r.owner_id AND s.repository_id=r.repository_id
+                    JOIN coding_run_agent a ON a.run_id=r.id
+                    JOIN hub_session h ON h.id=t.session_id
+                    LEFT JOIN project_workspace w ON w.project_id=h.project_id
+                    WHERE r.owner_id=? AND a.agent_id=? AND t.session_id=? AND h.mode='ai'
+                      AND COALESCE(h.memory_off,0)=0 AND COALESCE(NULLIF(h.agent_id,''),'builtin')=a.agent_id
+                      AND (NULLIF(h.project_id,'') IS NULL OR w.repository_id=r.repository_id)
+                      AND COALESCE(r.request_key,'') NOT GLOB 'work:*' AND r.mode!='PLAN'
+                      AND r.status IN ('REVIEWABLE','COMPLETED','REVERTED') AND r.artifact_hash IS NOT NULL
+                )
+                SELECT r.id, m.id, r.status, r.artifact_hash, r.validation_status, r.id=r.last_run_id
+                FROM linked r JOIN chat_turn ct ON ct.session_id=?
+                  AND ct.id=CAST(substr(r.origin,length(ct.session_id)+7) AS INTEGER)
+                  AND instr(r.origin,'chat:'||ct.session_id||':'||ct.id||':')=1
+                JOIN chat_message m ON m.id=ct.reply_message_id AND m.session_id=ct.session_id AND m.role='assistant'
+                ORDER BY m.id, r.id
+                """, (rs,n) -> new ChatArtifact(rs.getString(1), rs.getLong(2), rs.getString(3),
+                rs.getString(4), rs.getString(5), rs.getBoolean(6)), owner, member, chat, chat);
+    }
+
+    public List<ChatSession> chatSessions(String owner, String member, String chat, int limit, int offset) {
         if (owner == null || owner.isBlank() || chat == null || chat.isBlank()) return List.of();
         return jdbc.query("""
-                SELECT r.id, r.repository_id, s.id, r.status, r.mode, r.validation_status, r.updated_at
+                SELECT r.id, r.repository_id, s.id, r.status, r.mode, r.validation_status, r.updated_at, s.title
                 FROM task t JOIN coding_run r ON r.task_id=t.id
-                JOIN coding_run_agent a ON a.run_id=r.id
+                LEFT JOIN coding_run_agent a ON a.run_id=r.id
                 JOIN coding_session_run l ON l.run_id=r.id
                 JOIN coding_session s ON s.id=l.session_id AND s.last_run_id=r.id
                 JOIN hub_session h ON h.id=t.session_id
                 LEFT JOIN project_workspace w ON w.project_id=h.project_id
-                WHERE r.owner_id=? AND a.agent_id=? AND t.session_id=? AND COALESCE(h.memory_off,0)=0
+                WHERE r.owner_id=? AND COALESCE(a.agent_id,'builtin')=? AND t.session_id=? AND COALESCE(h.memory_off,0)=0
+                  AND s.owner_id=r.owner_id AND s.repository_id=r.repository_id
+                  AND COALESCE(r.request_key,'') NOT GLOB 'work:*'
                   AND (NULLIF(h.project_id,'') IS NULL OR w.repository_id=r.repository_id)
-                  AND (h.mode!='ai' OR COALESCE(NULLIF(h.agent_id,''),'builtin')=a.agent_id)
-                ORDER BY r.updated_at DESC, r.rowid DESC LIMIT 5
-                """, (r,n) -> new Progress(r.getString(1),r.getString(2),r.getString(3),r.getString(4),
-                r.getString(5),r.getString(6),r.getLong(7)), owner, member, chat);
+                  AND (h.mode!='ai' OR COALESCE(NULLIF(h.agent_id,''),'builtin')=COALESCE(a.agent_id,'builtin'))
+                ORDER BY r.updated_at DESC, r.rowid DESC LIMIT ? OFFSET ?
+                """, (r,n) -> new ChatSession(new Progress(r.getString(1), r.getString(2), r.getString(3),
+                r.getString(4), r.getString(5), r.getString(6), r.getLong(7)), r.getString(8)),
+                owner, member, chat, limit, offset);
     }
 
     @Override public List<Activity> activities(String owner,String sessionId) {
         if(owner==null || owner.isBlank()){return List.of();}
         String sql="SELECT t.agent_id, "
                 +"SUM(CASE WHEN r.status='QUEUED' THEN 1 ELSE 0 END) pending, "
-                +"SUM(CASE WHEN r.status IN ('PREPARING','RUNNING','WAITING_AGENTS','VERIFYING','CANCELLING','ACCEPTING') OR EXISTS(SELECT 1 FROM coding_execution e WHERE e.run_id=r.id AND e.status IN ('QUEUED','RUNNING')) THEN 1 ELSE 0 END) doing, "
+                +"SUM(CASE WHEN r.status IN ('PREPARING','RUNNING','WAITING_AGENTS','VERIFYING','CANCELLING','ACCEPTING','REVERTING') OR EXISTS(SELECT 1 FROM coding_execution e WHERE e.run_id=r.id AND e.status IN ('QUEUED','RUNNING')) THEN 1 ELSE 0 END) doing, "
                 +"SUM(CASE WHEN r.status='COMPLETED' OR (r.status='REVIEWABLE' AND r.mode='PLAN') THEN 1 ELSE 0 END) done "
                 +"FROM coding_run r JOIN task t ON t.id=r.task_id WHERE r.owner_id=?";
         boolean scoped=sessionId!=null && !sessionId.isBlank();
@@ -177,7 +220,7 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
             if(previous!=null && (!previous.agentId().equals(run.agentId()) || projectManaged(previous.id()))) {
                 throw new IllegalArgumentException("不能更换会话成员或接管项目委托");
             }
-            if(previous!=null && !("COMPLETED".equals(previous.status()) || (previous.mode()==Mode.PLAN && "REVIEWABLE".equals(previous.status())))){
+            if(previous!=null && !canStartNextTurn(previous.status(), previous.mode())){
                 throw new IllegalArgumentException("当前会话还有未完成或未应用的修改，请先继续、停止或审阅当前任务");
             }
             int updated=jdbc.update("UPDATE coding_session SET last_run_id=?,updated_at=? WHERE id=? AND owner_id=? AND last_run_id IS ?",run.id(),now,sessionId,run.ownerId(),session.lastRunId());
@@ -251,9 +294,9 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
             jdbc.update("UPDATE coding_run SET status=?,error=?,updated_at=? WHERE id=?", phase, error, now, id);
             String generic = switch (phase) {
                 case "QUEUED" -> "pending";
-                case "PREPARING", "RUNNING", "WAITING_AGENTS", "VERIFYING", "CANCELLING", "ACCEPTING" -> "running";
-                case "FAILED" -> "failed";
-                case "CANCELLED" -> "cancelled";
+                case "PREPARING", "RUNNING", "WAITING_AGENTS", "VERIFYING", "CANCELLING", "ACCEPTING", "REVERTING" -> "running";
+                case "FAILED", "UNDO_UNKNOWN" -> "failed";
+                case "CANCELLED", "REVERTED" -> "cancelled";
                 case "INTERRUPTED" -> "interrupted";
                 case "COMPLETED" -> "done";
                 case "REVIEWABLE" -> "PLAN".equals(jdbc.queryForObject("SELECT mode FROM coding_run WHERE id=?",String.class,id))?"done":"suspended";
@@ -300,6 +343,22 @@ public class CodingStore implements cc.ginpika.rukksh.ai.runtime.AgentActivitySo
     }
     public void nextAttempt(String id) {
         jdbc.update("UPDATE coding_run SET attempt=attempt+1,artifact_hash=NULL,validation_status='NOT_RUN',validation_hash=NULL,error=NULL,answer=NULL WHERE id=?", id);
+    }
+
+    public List<String> pendingUndos() {
+        return jdbc.queryForList("SELECT id FROM coding_run WHERE status='REVERTING'",String.class);
+    }
+
+    public void reserveUndo(Run run) {
+        tx.executeWithoutResult(txStatus -> {
+            int updated = jdbc.update("""
+                    UPDATE coding_run SET status='REVERTING'
+                    WHERE id=? AND owner_id=? AND status=? AND artifact_hash=? AND attempt=?
+                      AND EXISTS(SELECT 1 FROM coding_session WHERE last_run_id=coding_run.id AND owner_id=coding_run.owner_id)
+                    """, run.id(), run.ownerId(), run.status(), run.artifactHash(), run.attempt());
+            if (updated != 1) throw new DomainException(DomainException.ErrorKind.CONFLICT, "会话已更新，仅可撤销最新轮次");
+            phase(run.id(), "REVERTING", null);
+        });
     }
 
     public void queueResume(Run run, String input, String source, String requestKey, Mode mode,

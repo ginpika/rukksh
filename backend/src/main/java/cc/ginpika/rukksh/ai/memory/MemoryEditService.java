@@ -149,6 +149,9 @@ public class MemoryEditService {
         if (exec.human()) {
             return true;
         }
+        if ("FICTION".equals(it.identity()) && !exec.narrative()) return false;
+        if (MemoryVocabulary.LAYER_L2.equals(it.layer()) && it.sessionId() != null
+                && !eq(exec.sessionId(), it.sessionId())) return false;
         if (MemoryVocabulary.SCOPE_DIRECTIVE.equals(it.scope())) {
             return false;
         }
@@ -197,7 +200,7 @@ public class MemoryEditService {
     /** 定位目标条目：给了 id 就用 id；否则按 match 在当前作用域里匹配（命中多条不猜，让模型重挑） */
     private Located locate(MemoryExec scope, Long itemId, String match) {
         if (itemId != null) {
-            return items.findById(itemId)
+            return (scope.human() ? items.findById(itemId) : items.visibleById(scope, itemId))
                     .map(it -> new Located(it, null))
                     .orElseGet(() -> new Located(null, "条目不存在：item=" + itemId));
         }

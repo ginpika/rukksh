@@ -121,6 +121,13 @@ public class AgentRuntime {
         }
 
         /** 模型请求调用一次工具（在真正执行之前） */
+        default void tool(JsonNode call, String name, String args) {
+            tool(name, args);
+        }
+
+        default void toolResult(JsonNode call, String text) {
+        }
+
         default void tool(String name, String args) {
         }
 
@@ -303,7 +310,13 @@ public class AgentRuntime {
                 String args = call.path("function").path("arguments").asText("");
                 if (ClientEnvironmentTool.NAME.equals(name)) privateCalls.add(call.path("id").asText(""));
                 spec.runState().trace.add(new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, round));
-                if (spec.listener() != null) { spec.listener().tool(name, args); }
+                if (spec.listener() != null) { spec.listener().tool(call, name, args); }
+            }
+            @Override public void toolResult(JsonNode call, String text) {
+                if (spec.listener() != null) {
+                    spec.listener().toolResult(call, privateCalls.contains(call.path("id").asText(""))
+                            ? ClientEnvironmentTool.REDACTED : text);
+                }
             }
             @Override public void message(JsonNode message) { spec.runState().toolRounds.add(forTrace(message)); }
             @Override public void interjection() {

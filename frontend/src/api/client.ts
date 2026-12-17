@@ -171,6 +171,10 @@ export type SessionItem = {
  *  tool（工具调用，name=工具名，args=调用参数 JSON）；前端按段渲染折叠块。
  *  round=本段属于第几轮工具往返（0 基）；早于该字段的旧数据为 null（前端按序回推） */
 export type TraceSegment = {
+  callId?: string
+  result?: string
+  /** 本轮开始到最终正文首段的耗时，仅末段有值。 */
+  progressMs?: number
   type: 'reasoning' | 'tool'
   text: string | null
   name: string | null
@@ -239,14 +243,17 @@ export type ChatStreamHandlers = {
   onReset?: (reset: ChatStreamReset) => void
   onRound?: (round: number) => void
   onReasoning?: (delta: string) => void
-  onContent?: (delta: string) => void
-  onTool?: (tool: { name: string; args: string }) => void
+  onContent?: (delta: string, progressMs?: number) => void
+  onTool?: (tool: ChatToolCall) => void
+  onToolResult?: (event: ChatToolResult) => void
   onActivity?: (activity: ChatToolActivityEvent) => void
 }
 
 export type SteerMessage = { messageId: number; input: string }
 export type InterimReply = { messageId: number; content: string }
 export type ChatStreamReset = { reasoning: string; trace: TraceSegment[] }
+export type ChatToolCall = { name: string; args: string; round?: number; callId?: string }
+export type ChatToolResult = { callId: string; result: string }
 export type ChatToolActivity = { callId: string; name: string; target: string | null }
 export type ChatToolActivityEvent = ChatToolActivity & { running: boolean }
 
@@ -324,9 +331,11 @@ export async function chatStream(
     } else if (name === 'reasoning') {
       handlers.onReasoning?.(payload.delta as string)
     } else if (name === 'content') {
-      handlers.onContent?.(payload.delta as string)
+      handlers.onContent?.(payload.delta as string, payload.progressMs as number | undefined)
     } else if (name === 'tool') {
-      handlers.onTool?.(payload as unknown as { name: string; args: string })
+      handlers.onTool?.(payload as unknown as ChatToolCall)
+    } else if (name === 'tool_result') {
+      handlers.onToolResult?.(payload as unknown as ChatToolResult)
     } else if (name === 'activity') {
       handlers.onActivity?.(payload as unknown as ChatToolActivityEvent)
     } else if (name === 'done') {
@@ -419,8 +428,9 @@ export type LiveStreamHandlers = {
   onInterim?: (message: InterimReply) => void
   onReset?: (reset: ChatStreamReset) => void
   onRound?: (round: number) => void
-  onDelta?: (delta: { reasoning: string; content: string }) => void
-  onTool?: (tool: { name: string; args: string; round: number }) => void
+  onDelta?: (delta: { reasoning: string; content: string; progressMs?: number }) => void
+  onTool?: (tool: ChatToolCall) => void
+  onToolResult?: (event: ChatToolResult) => void
   onActivity?: (activity: ChatToolActivityEvent) => void
   onTerminal?: (run: LiveRun, failed: boolean) => void
 }
@@ -468,9 +478,11 @@ export async function sessionLiveStream(
     } else if (name === 'round') {
       handlers.onRound?.(payload.round as number)
     } else if (name === 'delta') {
-      handlers.onDelta?.(payload as unknown as { reasoning: string; content: string })
+      handlers.onDelta?.(payload as unknown as { reasoning: string; content: string; progressMs?: number })
     } else if (name === 'tool') {
-      handlers.onTool?.(payload as unknown as { name: string; args: string; round: number })
+      handlers.onTool?.(payload as unknown as ChatToolCall)
+    } else if (name === 'tool_result') {
+      handlers.onToolResult?.(payload as unknown as ChatToolResult)
     } else if (name === 'activity') {
       handlers.onActivity?.(payload as unknown as ChatToolActivityEvent)
     } else if (name === 'done') {
@@ -625,6 +637,11 @@ export function clearSessions(agentId?: string | null): Promise<SessionsCleared>
 }
 
 /** 某会话的历史消息（仅 user/assistant，按行序） */
+export function sessionToolResult(id: string, messageId: number, index: number, signal: AbortSignal) {
+  return requestJson<{ result: string | null }>(
+    `/api/sessions/${encodeURIComponent(id)}/messages/${messageId}/tools/${index}`, { signal })
+}
+
 export function sessionMessages(id: string): Promise<SessionMessage[]> {
   return requestJson<SessionMessage[]>(`/api/sessions/${encodeURIComponent(id)}/messages`)
 }
@@ -679,6 +696,22 @@ export function compactSession(id: string, keepTurns = 2): Promise<CompactResult
     method: 'POST',
     body: JSON.stringify({ keepTurns }),
   })
+}
+
+export type ChatContextUsage = {
+  windowTokens: number
+  systemTokens: number
+  dialogueTokens: number
+  contextTokens: number
+  toolTokens: number
+  overheadTokens: number
+  reservedOutputTokens: number
+  safetyTokens: number
+}
+
+export function sessionContextUsage(id: string, modelId: string | undefined, signal: AbortSignal) {
+  const query = modelId ? '?modelId=' + encodeURIComponent(modelId) : ''
+  return requestJson<ChatContextUsage>(`/api/sessions/${encodeURIComponent(id)}/context-usage${query}`, { signal })
 }
 
 /* ---------- 动态上下文诊断（调试页）：出站 Manifest 与实际选取结果 ---------- */

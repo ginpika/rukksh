@@ -3,7 +3,10 @@ package cc.ginpika.rukksh.todo;
 import static cc.ginpika.rukksh.todo.TodoDtos.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import cc.ginpika.rukksh.agent.chat.PersonalTodoTools;
+import cc.ginpika.rukksh.ai.core.UserScope;
 import cc.ginpika.rukksh.project.ProjectStore;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -48,6 +51,35 @@ class TodoServiceTest {
         Item transition(Item item,String action) { return write(()->service.transition("me",item.id(),new TransitionRequest(action,item.version()))); }
         Focus log(Item t,String start,String end) { return write(()->service.addFocus("me",new FocusRequest(t.id(),Instant.parse(start).toEpochMilli(),Instant.parse(end).toEpochMilli(),"补记",null))); }
         public void close() { ds.destroy(); }
+    }
+
+    @Test void toolsUseTurnZoneAcrossMidnightAndKeepExplicitNoteDates() throws Exception {
+        try (var f = new Fixture(); var ignored = UserScope.bind("me")) {
+            f.clock.value = Instant.parse("2026-12-15T19:21:00Z");
+            var json = new ObjectMapper();
+            var tools = new PersonalTodoTools(f.service, json, null);
+            var zone = ZoneId.of("Asia/Shanghai");
+            String read = "read_personal_todos", write = "manage_personal_todos";
+            var args = json.createObjectNode().put("action", "overview");
+            var today = json.readTree(tools.execute(read, args, zone));
+            assertEquals("2026-12-16", today.path("today").asText());
+            assertEquals(zone.getId(), today.path("zone").asText());
+            assertEquals("2026-12-15", json.readTree(tools.execute(read, args.deepCopy().put("zone","UTC"), zone)).path("today").asText());
+            assertEquals(400, json.readTree(tools.execute(read, args.deepCopy().put("zone","bad"), zone)).path("status").asInt());
+            assertEquals(ZoneId.systemDefault().getId(), json.readTree(tools.execute(read, args)).path("zone").asText());
+            assertEquals("2026-12-16", json.readTree(tools.execute(read, args.put("action","day"), zone)).path("day").asText());
+            var note = json.readTree(tools.execute(read, args.put("action","day_note"), zone));
+            assertEquals("2026-12-16", note.path("day").asText());
+            var save = json.createObjectNode().put("action","save_day_note").put("day",note.path("day").asText())
+                    .put("version",note.path("version").asLong()).put("body","凌晨记录");
+            assertEquals(400, json.readTree(tools.execute(write, save.deepCopy().put("zone","UTC"), zone)).path("status").asInt());
+            assertEquals("凌晨记录", json.readTree(f.write(() -> tools.execute(write, save, zone))).path("body").asText());
+            assertEquals("凌晨记录", json.readTree(tools.execute(read, args, zone)).path("body").asText());
+            assertEquals(-1, json.readTree(tools.execute(read, args, ZoneOffset.UTC)).path("version").asInt());
+            var review = json.readTree(tools.execute(read, args.put("action","review").put("month","2026-12"), zone));
+            assertEquals(Instant.parse("2026-11-30T16:00:00Z").toEpochMilli(), review.path("rangeStart").asLong());
+            assertEquals("2026-12-16", review.at("/notes/items/0/day").asText());
+        }
     }
 
     @Test void ownerBoundaryIncludesEveryReadAndWrite() {

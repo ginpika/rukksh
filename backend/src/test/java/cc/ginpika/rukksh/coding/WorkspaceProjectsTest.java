@@ -131,12 +131,51 @@ class WorkspaceProjectsTest {
             return new ExecTarget.ExecOutcome(0,"","",1,false,false);
         });
         clearInvocations(exec);
-        if(stable){projects.accept(run,artifact.artifactHash());assertTrue(files.confirmedExisting(run.id(),artifact.artifactHash()));}
+        if(stable){
+            projects.accept(run,artifact.artifactHash());
+            assertTrue(files.confirmedExisting(run.id(),artifact.artifactHash()));
+            assertThrows(IllegalArgumentException.class,()->projects.deliver(run,artifact.artifactHash(),true));
+        }
         else {assertThrows(Exception.class,()->projects.accept(run,artifact.artifactHash()));assertFalse(Files.exists(files.task(run.id()).resolve("accepted.json")));}
         var commands=org.mockito.ArgumentCaptor.forClass(String.class);verify(exec,atLeastOnce()).run(any(),commands.capture(),any());
         assertTrue(commands.getAllValues().stream().anyMatch(command->command.contains("sha256sum './main.ts'") && command.contains("test ! -e './obsolete.txt'")));
         assertFalse(commands.getAllValues().stream().anyMatch(command->command.contains("cp -p") || command.contains("mv -f") || command.contains("sh '") || command.contains("tar -xzf")),"确认已有内容不能再写项目文件");
     }
+    @Test void chatUndoUsesTheWorkspaceDeliveryGuards(@TempDir Path temp) throws Exception {
+        new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(source);
+        var jdbc=new JdbcTemplate(source);
+        var props=new CodingProps();
+        props.setDataDir(temp.resolve("coding").toString());
+        var files=new CodingWorkspace(props,json);
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(source));
+        projects=new WorkspaceProjects(terminals,mock(WorkspaceService.class),List.of(exec),jdbc,tx,store,files,props,json);
+        Path workspace=Files.createDirectory(temp.resolve("workspace"));
+        Path app=Files.createDirectory(workspace.resolve("app"));
+        Files.writeString(app.resolve("sample.ts"),"original");
+        Files.writeString(app.resolve("gone.ts"),"restore me");
+        when(exec.run(any(),anyString(),any())).thenAnswer(inv -> {
+            var result=cc.ginpika.rukksh.coding.runner.HostCommands.run(
+                    List.of("sh","-c",inv.getArgument(1)),workspace,10,1_000_000);
+            return new ExecTarget.ExecOutcome(result.exitCode(),result.stdout(),result.stderr(),1,false,false);
+        });
+        var project=projects.open("alice",new OpenProject("w1","app",null,false,null));
+        var run=store.create("alice",new StartRun(project.id(),"撤销",null,Mode.EDIT,Runner.WORKSPACE,0),0);
+        projects.prepare(run);
+        files.replaceImported(run.id(),Map.of("sample.ts","fixed".getBytes(),"new.ts","new".getBytes()),Set.of());
+        String hash=files.diff(run.id()).artifactHash();
+        projects.accept(run,hash);
+        assertEquals("fixed",Files.readString(app.resolve("sample.ts")));
+        assertFalse(Files.exists(app.resolve("gone.ts")));
+        Files.writeString(app.resolve("sample.ts"),"mine");
+        assertThrows(DomainException.class,()->projects.deliver(run,hash,true));
+        assertEquals("mine",Files.readString(app.resolve("sample.ts")));
+        Files.writeString(app.resolve("sample.ts"),"fixed");
+        projects.deliver(run,hash,true);
+        assertEquals("original",Files.readString(app.resolve("sample.ts")));
+        assertEquals("restore me",Files.readString(app.resolve("gone.ts")));
+        assertFalse(Files.exists(app.resolve("new.ts")));
+    }
+
     @Test void disabledWorkspaceCannotBeOpened(){
         when(terminals.targetById("w1")).thenReturn(Optional.of(target(false)));
         assertThrows(Exception.class,()->projects.open("alice",new OpenProject("w1","app",null,false,null)));verify(exec,never()).run(any(),anyString(),any());
