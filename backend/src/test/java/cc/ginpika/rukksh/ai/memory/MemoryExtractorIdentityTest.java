@@ -46,7 +46,7 @@ class MemoryExtractorIdentityTest {
             when(settings.chatModel()).thenReturn(new ModelTarget("http://stub", "key", "model"));
             var extractor = new MemoryExtractor(new MemoryProps(), settings, chat, new ObjectMapper(),
                     items, embeddings, profiles, revocations, new MemoryRetractionStore(jdbc, items, candidates));
-            var own = new MemoryItemStore.Ownership(null, "PROJECT", "PROJECT", "L1", "p", null, null, null);
+            var own = new MemoryItemStore.Ownership(null, "PROJECT", "PROJECT", "L2", "p", "real", null, "a");
             String body = "真实项目的主数据库使用 PostgreSQL";
             long id = items.insert(own, new MemoryItemStore.Governance("a", "inferred", "inferred", "normal", MemoryIdentity.REAL),
                     "fact", "主数据库", body, 0.9, "auto", null, null);

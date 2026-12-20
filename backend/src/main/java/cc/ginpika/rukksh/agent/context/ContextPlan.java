@@ -201,6 +201,34 @@ public final class ContextPlan {
         }
     }
 
+    /** 只计算会带入下一轮的历史。发送前的硬限长仍使用 inputCost 的保守下限。 */
+    public record ReplayBudget(long historyTokens, long availableTokens, long cutoff, Long sceneId,
+                               long revision) {}
+
+    public ReplayBudget replayBudget(String answer) {
+        long fixed = inputCost(body.path("tools"));
+        long history = TokenUsageService.estimateTokens(answer);
+        for (ContextFragment fragment : fragments) {
+            boolean replay = switch (fragment.source()) {
+                case CONTINUATION_SOURCE, "group_history", "group_input", "group_compaction" -> true;
+                default -> fragment.source().startsWith("history/");
+            };
+            for (JsonNode message : fragment.messages()) {
+                if (replay) {
+                    history += 4 + CalibratedTokenEstimator.estimateRaw(message);
+                } else if ("system".equals(role(message))) {
+                    fixed += 1 + inputCost(message);
+                }
+            }
+        }
+        double ratio = bounds == null ? 1 : bounds.inputRatio();
+        return new ReplayBudget(Math.round(history * ratio),
+                Math.max(0, contextWindow - outputReserve - safety - fixed),
+                stage == null ? 0 : stage.cutoff(),
+                bounds == null || bounds.sceneId() == 0 ? null : bounds.sceneId(),
+                bounds == null ? 0 : bounds.scopeRevision());
+    }
+
     public ObjectNode body() {
         return body;
     }

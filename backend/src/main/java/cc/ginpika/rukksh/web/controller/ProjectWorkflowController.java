@@ -21,6 +21,12 @@ public class ProjectWorkflowController {
     public ProjectWorkflowService.Continuation resume(@PathVariable String id) {
         return workflows.continueInNewSession(id);
     }
+    public record SourceRequest(String sourceSessionId, String agentId, String projectId) {}
+    @PostMapping("/{id}/continuation")
+    public java.util.Map<String,Boolean> confirm(@PathVariable String id, @RequestBody SourceRequest request) {
+        workflows.confirmSource(id, request.sourceSessionId(), request.agentId(), request.projectId());
+        return java.util.Map.of("confirmed",true);
+    }
     @DeleteMapping("/{id}/continuation")
     public java.util.Map<String,Boolean> revoke(@PathVariable String id) {
         workflows.revokeAll(id);

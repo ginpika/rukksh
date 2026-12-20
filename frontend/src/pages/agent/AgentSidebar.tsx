@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { LayoutGrid, Plus, Search, Star, Trash2, X } from 'lucide-react'
+import { LayoutGrid, LoaderCircle, Plus, Search, Star, Trash2, X } from 'lucide-react'
 import type { MaPeer, Project } from '../../api/client'
 import type { GroupView } from '../../api/groups'
 import { CORE_AGENT_ID, isCodingAgent } from '../../api/agentRuntime'
@@ -134,14 +134,18 @@ export default function AgentSidebar({
         disabled={disabled}
         aria-pressed={mainSelected}
         aria-label={`与主 Agent ${mainName} 对话`}
+        aria-description={mainPreview?.running ? '正在回复' : undefined}
         onClick={() => onSelectAgent(null)}
       >
         <span className="sl-agents__primary-picture">
           <img src={mainAgent?.avatar || '/icon-128x128.png'} width="56" height="56" alt="" className={mainAgent?.avatar ? 'is-custom' : ''} />
-          <span className="sl-agents__primary-badge" title="主 Agent"><Star size={10} fill="currentColor" aria-hidden="true" /></span>
+          <span className="sl-agents__primary-badge" title="主 Agent">
+            {mainPreview?.running
+              ? <LoaderCircle size={12} strokeWidth={3} className="motion-safe:animate-spin" aria-hidden="true" />
+              : <Star size={10} fill="currentColor" aria-hidden="true" />}
+          </span>
         </span>
         <span className="sl-agents__primary-name">{mainName}</span>
-        {mainPreview?.running && <span className="sl-agents__primary-status">正在回复…</span>}
         {mainPreview?.unread && !mainPreview.running && <span className="sl-agents__primary-status">有新消息</span>}
       </button>
     </div>

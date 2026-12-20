@@ -143,7 +143,16 @@ public class MemorySnapshotStore {
     }
 
     private static String serialize(MemorySnapshot snapshot) {
-        try { return JSON.writeValueAsString(snapshot); }
+        try {
+            if (snapshot.progress().stream().noneMatch(p -> p.reference())) return JSON.writeValueAsString(snapshot);
+            var json = JSON.valueToTree(snapshot);
+            for (var row : json.path("progress")) {
+                if (row.path("reference").asBoolean()) {
+                    ((com.fasterxml.jackson.databind.node.ObjectNode) row).remove(List.of("body", "title"));
+                }
+            }
+            return JSON.writeValueAsString(json);
+        }
         catch (Exception e) { throw new IllegalStateException("快照无法序列化", e); }
     }
 

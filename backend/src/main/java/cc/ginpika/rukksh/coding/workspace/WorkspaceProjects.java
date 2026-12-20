@@ -122,16 +122,34 @@ public class WorkspaceProjects {
     }
     private CodingProject bind(String owner,TerminalStore.TargetRow target,String directory,String root,String name,String validation){
         String address="workspace://"+target.id()+"/"+directory;
+        String fingerprint = fingerprint(target);
         synchronized(locks.computeIfAbsent(owner+":"+address,ignored->new Object())){
-            var existing=store.repositories(owner).stream().filter(r->r.path().equals(address)).findFirst().orElse(null);
-            if(existing!=null){
-                jdbc.update("DELETE FROM coding_hidden_recent_project WHERE repository_id=?",existing.id());
-                return project(owner,existing.id());
-            }
             return tx.execute(status->{
-                Repository repo=store.register(owner,name,address,null,validation);
-                jdbc.update("INSERT INTO coding_workspace_project VALUES(?,?,?,?,?)",repo.id(),target.id(),directory,root,fingerprint(target));
-                return project(owner,repo.id());
+                // A workspace-relative address can outlive its target. Never redirect old runs or board grants.
+                var previous = jdbc.query("""
+                        SELECT w.repository_id, w.root_path, w.target_fingerprint
+                        FROM coding_workspace_project w JOIN coding_repository r ON r.id=w.repository_id
+                        WHERE r.owner_id=? AND w.workspace_id=? AND w.directory=?
+                        """, (r, n) -> new Binding(r.getString(1), target.id(), directory, r.getString(2), r.getString(3)),
+                        owner, target.id(), directory);
+                String id = null;
+                for (var b : previous) {
+                    if (b.root().equals(root) && b.fingerprint().equals(fingerprint)) {
+                        id = b.repositoryId();
+                        jdbc.update("DELETE FROM coding_hidden_recent_project WHERE repository_id=?", id);
+                    } else {
+                        jdbc.update("INSERT OR IGNORE INTO coding_hidden_recent_project(repository_id) VALUES(?)", b.repositoryId());
+                    }
+                }
+                if (id == null) {
+                    // Preserve legacy addresses. A colon in the suffix cannot occur in a relative directory.
+                    String path = previous.isEmpty() ? address : address + "#binding:" + UUID.randomUUID();
+                    id = store.register(owner, name, path, null, validation).id();
+                    jdbc.update("INSERT INTO coding_workspace_project VALUES(?,?,?,?,?)", id, target.id(), directory, root, fingerprint);
+                }
+                var selected = project(owner, id);
+                if (!selected.enabled()) throw bad("工作空间配置已变化，请刷新目录后重新打开");
+                return selected;
             });
         }
     }

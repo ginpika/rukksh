@@ -147,7 +147,7 @@ class GroupRewindTest {
             var service = new GroupChatService(f.store, f.agents, f.scheduler, assembler,
                     f.runtime, f.dispatcher, f.tools, f.terminal, f.settings, f.llm, f.om, new cc.ginpika.rukksh.agent.runtime.TaskStore(f.jdbc));
             // 确定性地安排「读历史 → 回退 → 摘要返回」，不依赖线程时序。
-            when(compactor.compact(any(), anyList(), isNull(), anyInt())).thenAnswer(inv -> {
+            when(compactor.compactHistory(any(), anyList(), isNull(), anyInt(), anyInt(), any())).thenAnswer(inv -> {
                 assertTrue(inv.getArgument(1).toString().contains("REMOVED_TOKEN"));
                 assertEquals(8, service.rewind(id, first));
                 return "REMOVED_TOKEN";

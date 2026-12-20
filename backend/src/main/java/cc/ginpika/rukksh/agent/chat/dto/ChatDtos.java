@@ -91,7 +91,7 @@ public final class ChatDtos {
     public record SessionItem(String id, String title, String modelId, String promptId, String agentId,
                               String projectId, Boolean showCot, Boolean contextTrace, Integer maxRounds,
                               Boolean showRounds, Boolean unread, boolean generating, String updatedAt, boolean memoryOff,
-                              long lastInteractionAt) {
+                              long lastInteractionAt, boolean autoCompact) {
     }
 
     /** 会话配置（「…」菜单在该会话的选择）：modelId/promptId=null 回退设置页默认项；
@@ -99,12 +99,12 @@ public final class ChatDtos {
      *  contextTrace=是否把历史思考与工具调用回灌上下文；maxRounds=兼容旧客户端的废弃字段，恒为 0，不限制轮数；
      *  showRounds=思维链分段是否在右侧标轮次 */
     public record SessionConfig(String id, String modelId, String promptId, String agentId, Boolean showCot,
-                                Boolean contextTrace, Integer maxRounds, Boolean showRounds) {
+                                Boolean contextTrace, Integer maxRounds, Boolean showRounds, Boolean autoCompact) {
     }
 
     /** PUT /api/sessions/{id}/config body：仅传需要改的字段，null 项保持原值 */
     public record ConfigRequest(String modelId, String promptId, String agentId, Boolean showCot,
-                                Boolean contextTrace, Integer maxRounds, Boolean showRounds) {
+                                Boolean contextTrace, Integer maxRounds, Boolean showRounds, Boolean autoCompact) {
     }
 
     /** assistant 的一次思考分段：type=reasoning（普通思考，text=思考内容）|
@@ -180,7 +180,8 @@ public final class ChatDtos {
 
     /** 当前会话的只读输入预估，输出与安全预留单列。 */
     public record ContextUsage(int windowTokens, long systemTokens, long dialogueTokens, long contextTokens,
-                               long toolTokens, long overheadTokens, long reservedOutputTokens, long safetyTokens) {}
+                               long toolTokens, long overheadTokens, long reservedOutputTokens, long safetyTokens,
+                               int compactedMessages, int retainedTurns, boolean compacting, Long lastInputTokens) {}
 
     /** 一条任务段 / 副本窗口（R1）：id / 名称 / 临时角色 / 任务约束 / 状态（active|ended）/ 创建时间 / 是否主线分叉副本 */
     public record SceneItem(Long id, String name, String rolePrompt, String constraints,

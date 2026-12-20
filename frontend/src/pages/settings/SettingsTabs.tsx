@@ -1,23 +1,14 @@
-import { useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode } from 'react'
+import { AppIcon, type AppIconName } from '../../components/AppIcon'
 import { Select } from '../../components/Select'
 
-type Tab = { id: string; text: string }
+export type SettingsTab = { id: string; text: string; icon: AppIconName; group: string }
 
 export default function SettingsTabs({ items, active, onChange }: {
-  items: readonly Tab[]
+  items: readonly SettingsTab[]
   active: string
   onChange: (id: string) => void
 }) {
-  const navRef = useRef<HTMLElement>(null)
-
-  function select(id: string, control?: HTMLElement | null) {
-    if (id !== active) {
-      const host = control ?? navRef.current
-      host?.closest('.sl-page__main, main')?.scrollTo({ top: 0 })
-    }
-    onChange(id)
-  }
-
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let next: number
     switch (event.key) {
@@ -29,35 +20,42 @@ export default function SettingsTabs({ items, active, onChange }: {
     }
     event.preventDefault()
     const id = items[next].id
-    select(id, event.currentTarget)
+    onChange(id)
     document.getElementById(`${id}-tab`)?.focus()
   }
 
   return (
-    <nav ref={navRef} className="sl-settings__navigation" aria-label="设置分类">
+    <nav className="sl-settings__navigation scrollbar-slim" aria-label="设置分类">
       <Select
         label="设置分类"
         size="sm"
         className="sl-settings__mobile-select"
         value={active}
-        onChange={value => select(value)}
-        options={items.map(item => ({ value: item.id, label: item.text }))}
+        onChange={onChange}
+        options={items.map(item => ({
+          value: item.id, label: item.text, group: item.group, icon: <AppIcon name={item.icon} />,
+        }))}
       />
       <div className="sl-settings__tabs" role="tablist" aria-label="设置分类" aria-orientation="vertical">
         {items.map((item, index) => (
-          <button
-            key={item.id}
-            id={`${item.id}-tab`}
-            type="button"
-            role="tab"
-            tabIndex={active === item.id ? 0 : -1}
-            aria-selected={active === item.id}
-            aria-controls={item.id}
-            onClick={event => select(item.id, event.currentTarget)}
-            onKeyDown={event => onKeyDown(event, index)}
-          >
-            {item.text}
-          </button>
+          <Fragment key={item.id}>
+            {item.group !== items[index - 1]?.group && (
+              <span className="sl-settings__group" aria-hidden="true">{item.group}</span>
+            )}
+            <button
+              id={`${item.id}-tab`}
+              type="button"
+              role="tab"
+              tabIndex={active === item.id ? 0 : -1}
+              aria-selected={active === item.id}
+              aria-controls={item.id}
+              onClick={() => onChange(item.id)}
+              onKeyDown={event => onKeyDown(event, index)}
+            >
+              <AppIcon name={item.icon} />
+              {item.text}
+            </button>
+          </Fragment>
         ))}
       </div>
     </nav>

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS hub_session (
   agent_id          TEXT,                    -- 本会话跟哪位 Agent 对话（agent.id）；NULL / 'builtin'=内置 Agent（用全局提示词）
   project_id        TEXT,                    -- 本会话所属项目（project.id）；NULL=无项目（记忆归属退化为 Agent 私有，见 memory-v5）
   show_cot          INTEGER NOT NULL DEFAULT 1, -- 本会话是否显示思维链（1=显示）；「…」菜单开关
+  auto_compact      INTEGER, -- 后台自动整理当前会话（NULL 沿用开启，0 关闭）
   context_trace     INTEGER NOT NULL DEFAULT 0, -- 本会话是否把历史思考与工具调用回灌上下文（1=加入）；「…」菜单开关
   max_rounds        INTEGER NOT NULL DEFAULT 0, -- 历史兼容列，不参与工具执行
   show_rounds       INTEGER NOT NULL DEFAULT 0, -- 本会话思维链分段是否显示轮次计数（1=显示，缺省不显示）；「…」菜单开关
@@ -90,6 +91,7 @@ CREATE INDEX IF NOT EXISTS idx_msg_session ON chat_message(session_id, id);
 CREATE TABLE IF NOT EXISTS chat_turn (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id         TEXT NOT NULL REFERENCES hub_session(id),
+  history_private    INTEGER,                 -- 临时轮次不供跨会话读取
   trigger_source     TEXT NOT NULL,           -- USER_INPUT | SUBAGENT_REPORT | HEARTBEAT | PLAN | SYSTEM
   trigger_message_id INTEGER,                 -- 触发那条 chat_message.id（旁路投递时为空）
   reply_message_id   INTEGER,                 -- 这次执行的回答行 id（尚未产出为空）
@@ -104,8 +106,7 @@ CREATE INDEX IF NOT EXISTS idx_turn_session ON chat_turn(session_id, id);
 
 -- 分支复制时的来源归属（R2）：copyUpTo 复制进新会话的每一行都带一条映射——
 -- 指回原始会话与原始消息行，并记录复制时原始会话的授权代号（context_scope_revision）。
--- 原会话随后改绑 Agent/项目或回退都会推进代号，副本随即退出模型可读范围（用户转录不受影响）；
--- 原始消息被删除或撤回时，连接失败，副本同样失效。原始会话自己的行没有 origin 行。
+-- 分支内保持独立快照，副本不得再作为跨会话续接材料或独立记忆证据。
 CREATE TABLE IF NOT EXISTS chat_message_origin (
   message_id          INTEGER PRIMARY KEY REFERENCES chat_message(id) ON DELETE CASCADE,
   origin_session_id   TEXT NOT NULL,            -- 原始会话（hub_session.id）
@@ -1209,6 +1210,26 @@ CREATE TABLE IF NOT EXISTS roundtable_work_run (
 );
 CREATE INDEX IF NOT EXISTS idx_work_run_todo ON roundtable_work_run(todo_id, id);
 CREATE INDEX IF NOT EXISTS idx_work_run_session ON roundtable_work_run(session_id, id);
+
+-- Conversation history stores pointers only. '*' disables autonomous history globally.
+CREATE TABLE IF NOT EXISTS conversation_history_block (session_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS conversation_history_grant (
+    target_id TEXT NOT NULL REFERENCES hub_session(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES hub_session(id) ON DELETE CASCADE,
+    max_message_id INTEGER NOT NULL,
+    PRIMARY KEY(target_id,source_id)
+);
+CREATE TABLE IF NOT EXISTS conversation_history_visit (
+    target_id TEXT NOT NULL REFERENCES hub_session(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES hub_session(id) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES chat_message(id) ON DELETE CASCADE,
+    char_offset INTEGER NOT NULL,
+    pinned INTEGER NOT NULL,
+    visited_at INTEGER NOT NULL,
+    PRIMARY KEY(target_id,message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_history_visit_message ON conversation_history_visit(message_id);
+CREATE INDEX IF NOT EXISTS idx_history_visit_source ON conversation_history_visit(source_id);
 
 -- Explicit session continuation grants; ordinary memory visibility remains unchanged.
 CREATE TABLE IF NOT EXISTS session_continuation (

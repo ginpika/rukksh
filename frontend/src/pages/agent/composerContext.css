@@ -24,7 +24,7 @@
   transform: translateX(-50%);
 }
 .sl-context__card {
-  max-height: min(360px, 65dvh);
+  max-height: min(432px, 65dvh);
   overflow-y: auto;
   padding: 13px 15px;
   border: 1px solid var(--sl-line);

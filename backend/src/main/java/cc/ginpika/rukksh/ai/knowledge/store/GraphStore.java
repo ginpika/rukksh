@@ -175,6 +175,13 @@ public class GraphStore {
         persistMetadata(exist.id());
     }
 
+    /** 按知识库唯一键定位，不把个人画像或自定义身份键下的同名实体当作预置锚点。 */
+    public Entity knowledgeEntityByKey(String identityKey) {
+        return jdbc.query("SELECT " + ENTITY_COLS + " FROM graph_entity "
+                        + "WHERE namespace='knowledge' AND identity_key=? AND retired=0",
+                rs -> rs.next() ? mapEntity(rs) : null, identityKey);
+    }
+
     public Entity byName(String name) {
         var exact=entitiesByIds(List.of(name));if(!exact.isEmpty()) return exact.getFirst();
         List<Entity> found = queryEntities("SELECT " + ENTITY_COLS + " FROM graph_entity WHERE name=? AND @entities ORDER BY CASE WHEN namespace=? THEN 0 ELSE 1 END LIMIT 3",
@@ -366,9 +373,9 @@ public class GraphStore {
     }
 
     /** Fresh seeded definitions are infrastructure, rather than learned facts about the user. */
-    public void markSystemAnchor(String name) {
+    public void markSystemAnchor(String entityId) {
         jdbc.update("UPDATE graph_claim SET source_kind='system_anchor' WHERE owner='KNOWLEDGE' AND id IN "
-                +"(SELECT metadata_claim_id FROM graph_entity WHERE namespace='knowledge' AND name=? AND type='ANCHOR')",name);
+                +"(SELECT metadata_claim_id FROM graph_entity WHERE namespace='knowledge' AND id=? AND type='ANCHOR')",entityId);
     }
 
     /** graph_chunk_entity 关联行（JOIN graph_entity 取名称/类型，供文档分析页按 chunk 聚合实体） */

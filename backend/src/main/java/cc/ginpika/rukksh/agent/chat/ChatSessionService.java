@@ -110,7 +110,7 @@ public class ChatSessionService {
 
     /**
      * 新建会话并绑定项目（memory-v6 §7.1 / D1 修复）：项目是记忆归属与跨项目隔离的依据——
-     * 个人模式下真实项目共享事实落 {@code PROJECT×L1}，会话私有 L2 同时校验来源会话。
+     * 项目中的自动提炼仍按来源会话隔离，绑定不授予会话续接权限。
      */
     public ChatDtos.NewSession create(String projectId) {
         return create(projectId, false);
@@ -162,11 +162,12 @@ public class ChatSessionService {
             throw new DomainException(DomainException.ErrorKind.CONFLICT, "请先停止当前回复再切换成员");
         }
         Boolean showCot = req == null ? null : req.showCot();
+        Boolean autoCompact = req == null ? null : req.autoCompact();
         Boolean contextTrace = req == null ? null : req.contextTrace();
         Integer maxRounds = 0; // Ignore historical client limits; keep the wire/storage shape compatible.
         Boolean showRounds = req == null ? null : req.showRounds();
         sessions.updateConfig(row.id(), modelId, promptId, agentId, showCot, contextTrace, maxRounds,
-                showRounds);
+                showRounds, autoCompact);
         return new ChatDtos.SessionConfig(row.id(),
                 modelId != null ? modelId : row.modelId(),
                 promptId != null ? promptId : row.promptId(),
@@ -174,7 +175,8 @@ public class ChatSessionService {
                 showCot != null ? showCot : row.showCot(),
                 contextTrace != null ? contextTrace : row.contextTrace(),
                 0,
-                showRounds != null ? showRounds : row.showRounds());
+                showRounds != null ? showRounds : row.showRounds(),
+                autoCompact != null ? autoCompact : row.autoCompact());
     }
 
     /** 删除会话：连同其消息正本与待办清单一并清除（不存在的会话返回 404） */
@@ -385,14 +387,15 @@ public class ChatSessionService {
         messages.copyUpTo(hubId, newId, messageId);
         /* 继承会话级配置：模型 / 提示词 / Agent / CoT / 上下文留痕 / 轮次计数 */
         sessions.updateConfig(newId, src.modelId(), src.promptId(), src.agentId(), src.showCot(),
-                src.contextTrace(), 0, src.showRounds());
+                src.contextTrace(), 0, src.showRounds(), src.autoCompact());
         return new ChatDtos.NewSession(newId, src.projectId());
     }
 
     private static ChatDtos.SessionItem toItem(HubRow row, boolean generating, long lastInteractionAt) {
         return new ChatDtos.SessionItem(row.id(), row.title(), row.modelId(), row.promptId(), row.agentId(),
                 row.projectId(), row.showCot(), row.contextTrace(), 0, row.showRounds(),
-                row.unread(), generating, iso(row.updatedAt() != null ? row.updatedAt() : row.createdAt()), row.memoryOff(), lastInteractionAt);
+                row.unread(), generating, iso(row.updatedAt() != null ? row.updatedAt() : row.createdAt()), row.memoryOff(),
+                lastInteractionAt, row.autoCompact());
     }
 
     /** 空串 / 空白 → null（项目绑定：空 = 无项目） */

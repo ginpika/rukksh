@@ -55,7 +55,7 @@ export default function ProjectDialog({ organize, initialName, projects, onConfi
         </label>
         {fiction && <p className="text-xs text-muted">作品设定与真实用户信息分开保存。</p>}
       </>}
-      {organize && <p className="text-xs text-muted">保留原会话和历史记忆，将最近对话作为有来源的续接进度。</p>}
+      {organize && <p className="text-xs text-muted">保留原会话和历史记忆，跨会话续接需单独授权。</p>}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" disabled={saving} onClick={onClose} className="rounded-md border border-line px-3 py-2 text-sm text-muted transition hover:border-line-strong hover:bg-fg/5 hover:text-fg">取消</button>

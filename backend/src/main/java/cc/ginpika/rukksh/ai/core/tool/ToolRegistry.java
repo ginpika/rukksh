@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.ai.core.tool;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 import cc.ginpika.rukksh.ai.core.tool.plan.WriteTodosTool;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,12 +25,21 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class ToolRegistry {
+    private cc.ginpika.rukksh.ai.core.util.SemanticRanker ranker =
+            cc.ginpika.rukksh.ai.core.util.SemanticRanker.DISABLED;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setRanker(cc.ginpika.rukksh.ai.core.util.SemanticRanker ranker) {
+        this.ranker = ranker;
+    }
+
 
     /** 单聊默认常驻展开的高频核心工具集（稳定集合，其余走按需加载） */
     public static final Set<String> CORE_CHAT_TOOLS = Set.of(
             LoadToolsTool.NAME,
             ClientEnvironmentTool.NAME,
             "read_context_source",
+            ConversationTools.SEARCH, ConversationTools.READ, ConversationTools.REFERENCE,
             "recall_memory",
             "update_memory",
             "forget_memory",
@@ -57,6 +67,15 @@ public class ToolRegistry {
         /* 按名字排序：Spring 注入的 List 顺序不保证稳定，固定顺序让请求体可复现、便于比对 */
         this.tools = tools.stream().sorted(Comparator.comparing(AiTool::name)).toList();
         this.om = om;
+    }
+
+    /** Only tools exposed in this run may be dispatched. A directory entry is not a grant. */
+    public static boolean exposed(JsonNode body, String name) {
+        if (name == null || name.isBlank()) return false;
+        for (var schema : body.path("tools")) {
+            if (name.equals(schema.path("function").path("name").asText())) return true;
+        }
+        return false;
     }
 
     /** 全部已登记的工具（构造时已按名字排序）：工具清单页只读展示 */
@@ -305,29 +324,27 @@ public class ToolRegistry {
         if (query != null && !query.isBlank()) {
             String q = query.strip().toLowerCase(Locale.ROOT);
             String[] parts = q.split("[\\s,，、/|]+");
-            int addedByQuery = 0;
-            for (AiTool tool : pool) {
-                if (addedByQuery >= MAX_QUERY_LOAD) break;
-                if (already.contains(tool.name())) continue;
-                String hay = (tool.name() + " " + tool.domain().name() + " "
-                        + (tool.description() == null ? "" : tool.description())).toLowerCase(Locale.ROOT);
-                boolean hit = hay.contains(q);
-                if (!hit) {
-                    for (String part : parts) {
-                        if (part.length() >= 2 && hay.contains(part)) {
-                            hit = true;
-                            break;
-                        }
-                    }
+            var candidates = pool.stream().filter(t -> !already.contains(t.name())).toList();
+            var descriptions = candidates.stream().map(t -> t.name() + " " + t.domain().name()
+                    + " " + java.util.Objects.toString(t.description(), "")).toList();
+            var similarity = ranker.scores(q, descriptions);
+            record Match(AiTool tool, double score) {}
+            List<Match> matches = new ArrayList<>();
+            for (int i=0; i<candidates.size(); i++) {
+                var tool = candidates.get(i);
+                String hay = descriptions.get(i).toLowerCase(Locale.ROOT);
+                double lexical = tool.name().equalsIgnoreCase(q) ? 3 : hay.contains(q) ? 1 : 0;
+                if (lexical == 0) {
+                    long hits = java.util.Arrays.stream(parts).filter(part -> part.length() >= 2 && hay.contains(part)).count();
+                    lexical = 0.6 * hits / Math.max(1, parts.length);
                 }
-                if (hit) {
-                    if (activeSchemas != null) {
-                        activeSchemas.add(tool.schema(om));
-                    }
-                    already.add(tool.name());
-                    loaded.add(tool.name());
-                    addedByQuery++;
-                }
+                double score = lexical + similarity.getOrDefault(i, 0d);
+                if (score > 0) matches.add(new Match(tool, score));
+            }
+            matches.sort(Comparator.comparingDouble(Match::score).reversed().thenComparing(m -> m.tool().name()));
+            for (var match : matches.stream().limit(MAX_QUERY_LOAD).toList()) {
+                if (activeSchemas != null) activeSchemas.add(match.tool().schema(om));
+                loaded.add(match.tool().name());
             }
         }
 
@@ -344,7 +361,7 @@ public class ToolRegistry {
             notFound.forEach(arr::add);
         }
         result.put("hint", loaded.isEmpty()
-                ? "未加载新工具；请核对「按需扩展工具目录」中的工具名或换关键词。"
+                ? "未加载新工具；请核对「按需扩展工具目录」中的工具名或描述要完成的任务。"
                 : "以上工具定义已加载至本轮工具列表，下一轮可直接调用。");
         return result.toString();
     }

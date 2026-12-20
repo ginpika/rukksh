@@ -112,7 +112,7 @@ public class KnowledgeToolExecutor {
                 var result = webRetrieval.search(args.path("query").asText(""), true,
                         args.has("count") ? args.path("count").asInt(0) : null);
                 content = result.enabled() ? WebRetrievalService.render(result)
-                        : "网页检索未启用，请在设置中开启「在 RAG 中启用」";
+                        : ToolResult.denied("网页检索未启用，请在设置中开启「在 RAG 中启用」");
             }
             ragRecalls.record(name, argsJson, content, source);
             return new ToolResult(name, argsJson, content, false);
@@ -134,7 +134,7 @@ public class KnowledgeToolExecutor {
             case UpsertNodeTool.NAME -> upsertNodeTool(args);
             case UpsertEdgeTool.NAME -> upsertEdgeTool(args);
             case DeleteGraphItemTool.NAME -> deleteGraphTool(args);
-            default -> "未知工具: " + name;
+            default -> ToolResult.denied("未知工具: " + name);
         };
         ragRecalls.record(name, argsJson, content, source);
         return new ToolResult(name, argsJson, content, tools.isWriteTool(name));

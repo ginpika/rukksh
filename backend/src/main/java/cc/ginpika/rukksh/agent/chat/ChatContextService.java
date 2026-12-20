@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
+
 import cc.ginpika.rukksh.shared.error.DomainException;
 
 import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
@@ -53,6 +55,14 @@ public class ChatContextService {
     private final HubSessionStore sessions;
     private final ChatMessageStore messages;
     private final ObjectMapper om;
+    private cc.ginpika.rukksh.project.ConversationHistory conversations;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setConversations(cc.ginpika.rukksh.project.ConversationHistory store) { conversations = store; }
+
+    boolean historyAvailable(String id) {
+        return conversations != null && conversations.available(id);
+    }
     private final SettingsService settings;
     private final AgentPromptService peerPrompts;
     private final ToolRegistry tools;
@@ -193,12 +203,19 @@ public class ChatContextService {
         HubRow row = sessions.findById(hubId).filter(session -> "ai".equals(session.mode()))
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "单聊会话不存在"));
         var model = SettingsService.ResolvedModel.resolve(settings, modelIdFor(row.agentId(), modelId));
+        boolean compacting = compaction != null && compaction.running(hubId);
         var fitted = preview(row, model);
         var selection = fitted.selection();
         // Several fragments can share one rendered message. Count each wire message only once.
+        int retainedTurns = 0;
+        Long lastReply = null;
         var history = new BitSet();
         for (var entry : selection.selected()) {
             if (entry.source().startsWith("history/")) history.set(entry.from(), entry.to());
+            if ("history/USER_INPUT".equals(entry.source()) && replyId(entry) != null) {
+                retainedTurns++;
+                lastReply = replyId(entry);
+            }
         }
         long system = 0, dialogue = 0, reminders = 0;
         int index = 0;
@@ -211,8 +228,25 @@ public class ChatContextService {
         }
         long tools = fitted.body().has("tools") ? ContextPlan.estimateRequest(fitted.body().get("tools")) : 0;
         long overhead = selection.estimatedInputTokens() - system - dialogue - reminders - tools;
+        var cp = compaction == null || selection.epoch() == null ? null : compaction.load(hubId, selection.sceneId());
         return new ChatDtos.ContextUsage(selection.contextWindow(), system, dialogue, reminders, tools,
-                overhead, selection.reservedOutputTokens(), selection.safetyTokens());
+                overhead, selection.reservedOutputTokens(), selection.safetyTokens(),
+                cp == null ? 0 : cp.compactedCount(), retainedTurns, compacting,
+                lastReply == null ? null : lastInputTokens(messages.lastResponse(hubId, lastReply)));
+    }
+
+    private Long lastInputTokens(String response) {
+        if (response == null || response.isBlank()) return null;
+        try {
+            var root = om.readTree(response);
+            var usage = root.path("usage");
+            long tokens = usage.path("prompt_tokens").asLong(root.path("usageMetadata").path("promptTokenCount").asLong());
+            if (tokens <= 0) tokens = usage.path("input_tokens").asLong()
+                    + usage.path("cache_read_input_tokens").asLong() + usage.path("cache_creation_input_tokens").asLong();
+            return tokens > 0 ? tokens : null;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            return null; // 旧版或截断的回放没有可靠的用量。
+        }
     }
 
     public ChatDtos.RawContext rawContext(String hubId) {
@@ -300,7 +334,7 @@ public class ChatContextService {
         ContextRequest request = contextRequest(row, target, promptId, contextWindow,
                 userQuery == null ? "" : userQuery, preview);
         List<ContextFragment> extras = sceneExtras(scene);
-        ContextPlan.Window bounds = workingWindow(contextWindow, sceneId, row.id()).forTarget(target);
+        ContextPlan.Window bounds = workingWindow(contextWindow, sceneId, row).forTarget(target);
         if (log.isInfoEnabled()) {
             log.info("[ctx] assemble session={} turn={} scene={}({}) rev={} visible={} windowTurns={} "
                             + "windowCap={} compacted={}",
@@ -347,10 +381,10 @@ public class ChatContextService {
      * 严格只追加以吃满 Prefix Cache，到达高水位时再由异步压缩一次性推进 Epoch；
      * 显式开启滑窗（如 RP 紧缩场景）时按轮数与正文上限先收敛。
      */
-    private ContextPlan.Window workingWindow(int contextWindow, Long sceneId, String hubId) {
-        long revision = sessions.contextScopeRevision(hubId);
+    private ContextPlan.Window workingWindow(int contextWindow, Long sceneId, HubRow row) {
+        long revision = sessions.contextScopeRevision(row.id());
         long scene = sceneId == null ? 0 : sceneId;
-        if (!contextProps.isCompressHistory() || !contextProps.isSlidingWorkingWindow()) {
+        if (!row.autoCompact() || !contextProps.isCompressHistory() || !contextProps.isSlidingWorkingWindow()) {
             return new ContextPlan.Window(0, 0, scene, revision);
         }
         long cap = historyTokenCap(contextWindow, contextProps.getReserveOutputTokens(),
@@ -391,9 +425,10 @@ public class ChatContextService {
         String user = UserScope.get();
         boolean hasUser = user != null && !user.isBlank();
         boolean temporary = sessions.memoryOff(row.id());
+        boolean allowHistory = !temporary && historyAvailable(row.id());
         boolean allowSceneTool = isSceneForkEnabled(row);
         java.util.function.Predicate<cc.ginpika.rukksh.ai.core.tool.AiTool> allow = tool ->
-                (!temporary || !ChatToolPolicy.requiresMemory(tool)) && (hasUser || tool.domain() != ToolDomain.WORK)
+                (allowHistory || !ConversationTools.handles(tool.name())) && (!temporary || !ChatToolPolicy.requiresMemory(tool)) && (hasUser || tool.domain() != ToolDomain.WORK)
                         && (allowSceneTool || !cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool.NAME.equals(tool.name()));
         ArrayNode toolSchemas;
         if (contextProps.isDeferredTools()) {
@@ -413,7 +448,7 @@ public class ChatContextService {
             }
         } else {
             toolSchemas = tools.toolsOf(ToolSurface.CHAT);
-            if (toolSchemas != null && (temporary || !hasUser || !allowSceneTool)) {
+            if (toolSchemas != null && (temporary || !hasUser || !allowSceneTool || !allowHistory)) {
                 toolSchemas = toolSchemas.deepCopy();
                 for (int i = toolSchemas.size() - 1; i >= 0; i--) {
                     String name = toolSchemas.get(i).path("function").path("name").asText();

@@ -74,7 +74,11 @@ public final class MemoryPolicy {
                 + "    AND NOT EXISTS (SELECT 1 FROM graph_support gs JOIN graph_episode ge ON ge.id=gs.episode_id "
                 + "        WHERE gs.claim_id=" + itemTable + ".id AND (ge.session_id IS NOT NULL OR ge.source_ref LIKE 'chat_message:%')))) AND ("
                 + "(owner = 'USER' AND domain = 'USER_PROFILE') "
-                + "OR (owner = 'PROJECT' AND project_id = ? AND (layer = 'L1' "
+                + "OR (owner = 'PROJECT' AND project_id = ? AND ((layer = 'L1' "
+                // Legacy model-extracted chat facts lack human sharing authority. Keep them in the human workbench.
+                + "    AND NOT (source IN ('auto','explicit') AND promoted_from IS NULL AND "
+                + "      (instr(COALESCE(source_refs,''),'chat_message:')>0 OR EXISTS (SELECT 1 FROM graph_support ps "
+                + "       JOIN graph_episode pe ON pe.id=ps.episode_id WHERE ps.claim_id=" + itemTable + ".id AND pe.session_id IS NOT NULL)))) "
                 + "    OR (layer = 'L2' AND agent_id = ?) "
                 + "    OR (layer = 'L3' AND (session_id = ? OR task_id = ?)))) "
                 + "OR (owner = 'AGENT' AND agent_id = ? AND (project_id IS NULL OR project_id = ?) AND layer <> 'L4' "

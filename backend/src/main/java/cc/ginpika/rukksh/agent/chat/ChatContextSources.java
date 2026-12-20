@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
+
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.shared.error.DomainException;
 
@@ -176,6 +178,15 @@ public class ChatContextSources {
             """;
 
     private final JdbcTemplate jdbc;
+    private cc.ginpika.rukksh.project.ConversationHistory history;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setHistory(cc.ginpika.rukksh.project.ConversationHistory history) { this.history = history; }
+
+    boolean historyAvailable(String sessionId, String agentId, String projectId, List<String> refs) {
+        var scope = cc.ginpika.rukksh.ai.core.MemoryExec.chat(agentId,projectId,sessionId,null,false);
+        return history != null && history.stillVisible(scope,refs.stream().map(ref -> Long.valueOf(ref.substring("history:".length()))).toList());
+    }
     private final ObjectMapper om;
 
     public ChatContextSources(JdbcTemplate jdbc, ObjectMapper om) {
@@ -239,7 +250,8 @@ public class ChatContextSources {
     }
 
     public static boolean preservesToolResult(String toolName) {
-        return !ClientEnvironmentTool.NAME.equals(toolName) && !TOOL_NAME.equals(toolName) && !ReadSubagentRunTool.NAME.equals(toolName)
+        return !ConversationTools.handles(toolName) && !cc.ginpika.rukksh.ai.core.tool.memory.ManageProjectTool.NAME.equals(toolName)
+                && !ClientEnvironmentTool.NAME.equals(toolName) && !TOOL_NAME.equals(toolName) && !ReadSubagentRunTool.NAME.equals(toolName)
                 && !DelegateSubagentTool.NAME.equals(toolName);
     }
 

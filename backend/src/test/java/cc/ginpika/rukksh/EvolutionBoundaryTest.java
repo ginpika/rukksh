@@ -108,13 +108,33 @@ class EvolutionBoundaryTest {
         assertTrue(store.pending("builtin","A",10).isEmpty());
     }
 
+    @Test void semanticLessonRankingReceivesOnlyReviewedAndScopedCandidates() {
+        long id = create();
+        store.setRanker((query,candidates) -> {
+            assertEquals(1,candidates.size());
+            assertTrue(candidates.getFirst().contains("A_ONLY"));
+            return java.util.Map.of(0,0.85);
+        });
+        assertTrue(store.matchLessons("builtin","A","事务隔离",2).isEmpty());
+        assertTrue(store.review("builtin",id,"approve","已核验"));
+        assertTrue(store.matchLessons("builtin","B","事务隔离",2).isEmpty());
+        assertEquals(id,store.matchLessons("builtin","A","事务隔离",2).getFirst().id());
+        signal("tool_failure");
+        var sameProject=MemoryExec.chat("builtin","A","somewhere",null,false);
+        assertFalse(run(sameProject,json.createObjectNode().put("action","list_signals")).contains("A_DETAIL"));
+    }
+
     @Test void recorderDistinguishesCancellationAndBusinessFailure() {
         var call = json.createObjectNode();
         call.putObject("function").put("name", "example").put("arguments", "{}");
         assertThrows(CancellationException.class, () -> recorder.record("sa", "1", "b", call,
                 () -> { throw new CancellationException("stop"); }));
         assertEquals("cancelled", log.recent("sa", 1).getFirst().status());
-        recorder.record("sa", "1", "b", call, () -> "编程任务操作失败：任务不存在");
+        recorder.record("sa", "1", "b", call, () -> "编程任务操作失败：这是日志样例");
+        assertEquals("done", log.recent("sa", 1).getFirst().status());
+        recorder.record("sa", "1", "b", call, () -> cc.ginpika.rukksh.ai.core.tool.ToolResult.denied("未经授权"));
+        assertEquals("denied", log.recent("sa", 1).getFirst().status());
+        recorder.record("sa", "1", "b", call, () -> cc.ginpika.rukksh.ai.core.tool.ToolResult.failed("任务不存在"));
         assertEquals("failed", log.recent("sa", 1).getFirst().status());
     }
 

@@ -143,6 +143,10 @@ public class OpenAiChatClient {
             node.put("content", m.content());
         }
         OpenAiChatClient.RawResult raw = chatRaw(target, body, null, source);
+        if (TokenUsageService.SOURCE_COMPACT.equals(source)
+                && ("length".equals(raw.finishReason()) || "max_tokens".equalsIgnoreCase(raw.finishReason()))) {
+            throw new IllegalStateException("压缩摘要输出不完整");
+        }
         JsonNode message = raw.message();
         String content = message.path("content").asText(null);
         if (content == null || content.isBlank()) {

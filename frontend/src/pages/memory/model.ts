@@ -22,16 +22,20 @@ export function status(item: MemoryItem, now = Date.now()) {
   if(t?.kind === 'state' && item.invalidAt != null && item.invalidAt <= now) return '状态已结束'
   return item.active ? '有效' : '不可注入'
 }
+export function sessionBound(item: MemoryItem) {
+  return item.layer === 'L3' || item.owner === 'TASK'
+    || item.layer === 'L2' && (!!item.sessionId || evidence(item.sourceRefs).some(e => e.ref.startsWith('chat_message:')))
+}
 export function scopeKind(item: MemoryItem, shares: MemoryShare[]) {
   if (item.owner === 'KNOWLEDGE') return 'knowledge'
   if (item.owner === 'USER' && item.domain === 'USER_PROFILE') return 'global'
   if (shares.some(s => s.itemId === item.id && s.status === 'published')) return 'published'
   if (item.layer === 'L4') return 'unpublished'
-  if (item.layer === 'L3' || item.owner === 'TASK') return 'bound'
+  if (sessionBound(item)) return 'bound'
   if (item.owner === 'PROJECT' && item.layer === 'L1') return 'project'
   return 'private'
 }
-export const scopeNames: Record<string, string> = { global: '全局用户规则', knowledge: '公共知识', project: '项目共享', private: 'Agent 独享（默认）', bound: '会话 / 任务绑定', published: '显式授权共享', unpublished: 'L4 暂无发布授权' }
+export const scopeNames: Record<string, string> = { global: '全局用户画像与规则', knowledge: '公共知识', project: '项目共享', private: 'Agent 独享（默认）', bound: '会话 / 任务绑定', published: '显式授权共享', unpublished: 'L4 暂无发布授权' }
 /** 7 天内到期（有效期或软保留期）的条目，星云与提示带共用同一判定。 */
 export function expiring(item: MemoryItem, now = Date.now()) {
   const stop = Math.min(item.expiresSoft ?? Infinity, item.validUntil ?? Infinity)

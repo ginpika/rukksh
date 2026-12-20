@@ -446,6 +446,53 @@ try {
   await layout.click()
   await reloadStudio()
   assert.equal(await layout.getAttribute('aria-pressed'), 'false', 'returning the terminal to the bottom is also persisted')
+
+  // The IDE stays open while the same SSH workspace changes its working directory.
+  const oldRoot = { ...project, id: 'old', name: 'doro', workspaceName: 'doro', kind: 'ssh', directory: '.', rootPath: '/opt/workspace' }
+  const newRoot = { ...oldRoot, id: 'new', rootPath: '/opt', validationCommand: null }
+  let moved = false, opened = false, failRefresh = false
+  await page.route('**/api/coding/workspaces', route => route.fulfill({ json: [
+    { id: 'w1', name: 'doro', kind: 'ssh', enabled: true, workdir: moved ? newRoot.rootPath : oldRoot.rootPath },
+  ] }))
+  await page.route('**/api/coding/projects', route => {
+    if (route.request().method() === 'POST') {
+      assert.deepEqual(route.request().postDataJSON(), { workspaceId: 'w1', directory: '.', create: false })
+      opened = true
+      return route.fulfill({ json: newRoot })
+    }
+    if (failRefresh) return route.fulfill({ status: 503, json: { message: '项目列表暂时不可用' } })
+    return route.fulfill({ json: [{ ...oldRoot, enabled: !moved, recentHidden: opened }, ...(opened ? [newRoot] : [])] })
+  })
+  await page.route('**/api/coding/projects/new/files*', route => route.fulfill({ json: { path: '.', entries: [{ name: 'doro.txt', dir: false }] } }))
+  await page.route('**/api/coding/projects/new/git', route => route.fulfill({ json: { state: 'OK', branch: 'doro-main' } }))
+  await page.goto('http://coding.test/#/coding?project=old')
+  await page.reload()
+  await page.getByRole('button', { name: '最大化窗口' }).click()
+  const toolbar = page.locator('.coding-toolbar-project')
+  await toolbar.getByText('/opt/workspace', { exact: true }).waitFor()
+  await page.locator('.coding-tree-row[title="src"]').waitFor()
+  moved = failRefresh = true
+  const switchProject = page.getByRole('button', { name: '切换项目' })
+  await switchProject.click()
+  await page.getByText(/刷新项目和工作空间失败/).waitFor()
+  assert.ok(await page.getByRole('button', { name: '打开目录', exact: true }).isDisabled())
+  failRefresh = false
+  await page.getByRole('button', { name: '重新加载', exact: true }).click()
+  await page.locator('.coding-picker-project').filter({ hasText: '绑定已失效' }).click()
+  await page.locator('.coding-picker-footer').getByText('/opt', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '打开此目录' }).click()
+  await toolbar.getByText('/opt', { exact: true }).waitFor()
+  await page.locator('.coding-tree-row[title="doro.txt"]').waitFor()
+  await page.locator('.coding-git-status').getByText('doro-main').waitFor()
+  assert.equal(await page.locator('.coding-tree-row[title="src"]').count(), 0)
+  await page.waitForFunction(() => document.cookie.includes('rukksh.coding.project=new'))
+  await switchProject.click()
+  await page.locator('.coding-picker-project').filter({ hasText: 'doro · /opt' }).waitFor()
+  assert.equal(await page.locator('.coding-picker-project').count(), 1)
+  await page.getByRole('button', { name: '打开目录', exact: true }).click()
+  await page.getByRole('button', { name: '打开此目录' }).click()
+  await page.locator('.coding-project-picker').waitFor({ state: 'detached' })
+  await toolbar.getByText('/opt', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
   console.log('Passed: viewport fullscreen enter/exit, modal/terminal Escape, fullscreen across sessions, mobile fullscreen; descending session order and stable ties; preserved files/connections; isolated messages; terminal layouts, themes, settings and review regressions; persistent terminal placement, collapse, active view, page reentry and project isolation.')
 } finally { await browser.close() }

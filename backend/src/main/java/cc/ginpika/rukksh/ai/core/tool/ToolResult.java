@@ -9,6 +9,15 @@ package cc.ginpika.rukksh.ai.core.tool;
 public record ToolResult(String name, String args, String content, boolean write, Status status) {
     public enum Status { DONE, FAILED, DENIED, CANCELLED, UNCERTAIN, LEGACY }
 
+    /** Machine-readable outcomes for adapters whose transport still returns text. */
+    public static String denied(String message) { return error(Status.DENIED, message); }
+    public static String failed(String message) { return error(Status.FAILED, message); }
+
+    private static String error(Status status, String message) {
+        return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                .put("status", status.name().toLowerCase(java.util.Locale.ROOT)).put("error",message).toString();
+    }
+
     public ToolResult(String name, String args, String content, boolean write) {
         this(name, args, content, write, Status.LEGACY);
     }

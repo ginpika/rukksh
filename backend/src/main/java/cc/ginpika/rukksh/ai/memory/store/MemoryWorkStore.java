@@ -1,5 +1,8 @@
 package cc.ginpika.rukksh.ai.memory.store;
 
+import cc.ginpika.rukksh.ai.core.MemoryExec;
+import cc.ginpika.rukksh.ai.core.MemoryIdentity;
+import cc.ginpika.rukksh.ai.core.MemorySurface;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
@@ -19,10 +22,44 @@ import org.springframework.util.StringUtils;
 @org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 public class MemoryWorkStore {
 
+    public static final String RECENT_INPUT = "recent_input";
+
+    /** Only persisted, verified human turns reach this path. Keep stable row IDs for replay. */
+    public void rememberInput(MemoryExec exec, long message, String input, long expires) {
+        String excerpt = input.strip().replaceAll("\\s+", " ").replace('<', '＜').replace('>', '＞');
+        if (excerpt.codePointCount(0, excerpt.length()) > 120) {
+            excerpt = excerpt.substring(0, excerpt.offsetByCodePoints(0, 120)) + "…";
+        }
+        String session = exec.sessionId(), agent = exec.agentOrBuiltin();
+        if (jdbc.queryForObject("""
+                SELECT count(*) FROM memory_work WHERE session_id=? AND agent_id=? AND kind=?
+                  AND ref_type='chat_message' AND ref_id=?
+                """, Integer.class, session, agent, RECENT_INPUT, message) > 0) return;
+        add(session, null, agent, exec.projectId(), RECENT_INPUT, null, excerpt, "chat_message", message, expires);
+        // Rolling window, independent of explicit work notes. Never recycle a replayed ID.
+        jdbc.update("""
+                DELETE FROM memory_work WHERE id IN
+                  (SELECT id FROM memory_work WHERE session_id=? AND agent_id=? AND kind=?
+                   AND ref_type='chat_message' ORDER BY ref_id DESC LIMIT -1 OFFSET 3)
+                """, session, agent, RECENT_INPUT);
+    }
+
     /** 一条工作状态 */
     public record WorkRow(long id, String sessionId, Long taskId, String agentId, String projectId,
                           String kind, String title, String body, String refType, Long refId,
                           String status, Long expiresAt, long createdAt, long updatedAt) {
+        public boolean recentInput() { return RECENT_INPUT.equals(kind); }
+
+        public boolean inScope(MemoryExec scope) {
+            if (!java.util.Objects.equals(projectId, scope.projectId())) return false;
+            boolean session = sessionId != null && sessionId.equals(scope.sessionId());
+            if (recentInput()) {
+                return session && scope.agentOrBuiltin().equals(agentId)
+                        && scope.surface() == MemorySurface.CHAT
+                        && scope.identityOrInferred() == MemoryIdentity.REAL;
+            }
+            return session || taskId != null && taskId.equals(scope.taskId());
+        }
     }
 
     private static final String COLS = "id, session_id, task_id, agent_id, project_id, kind, title, "

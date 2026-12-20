@@ -376,8 +376,8 @@ class RoundSevenArchitectureTest {
             var llm = mock(OpenAiChatClient.class);
             var scope = MemoryExec.chat("builtin", "proj-1", "s1", null, "t1", MemoryIdentity.REAL);
 
-            long oldPortId = MemoryScopeCtx.run(scope, () -> items.insertPersonal(
-                    new MemoryItemStore.Ownership(null, "PROJECT", "PROJECT", "L1", "proj-1", null, null, null),
+            long oldPortId = MemoryScopeCtx.run(scope, () -> items.insert(
+                    new MemoryItemStore.Ownership(null, "PROJECT", "PROJECT", "L2", "proj-1", "s1", null, "builtin"),
                     new MemoryItemStore.Governance("builtin", "inferred", "explicit", "normal", MemoryIdentity.REAL),
                     "fact", "服务端口", "服务端口是 8080", 0.9, "auto", null, "[]"));
             vectors.save(oldPortId, "stub-emb", new float[]{1f, 0f});
@@ -413,8 +413,11 @@ class RoundSevenArchitectureTest {
 
             assertEquals("superseded", items.findById(oldPortId).orElseThrow().status(),
                     "高余弦（0.999）的数值更正不得被快速 NOOP 吞掉，必须进入裁决取代旧事实");
-            assertEquals("superseded", items.findById(oldPrefId).orElseThrow().status(),
-                    "相互矛盾的自动推断软偏好必须触发冲突取代，不能新旧双活");
+            assertEquals("active", items.findById(oldPrefId).orElseThrow().status(),
+                    "项目中的局部决定不能改写全局用户画像");
+            assertTrue(items.visible(scope,null,20).stream().anyMatch(it -> "L2".equals(it.layer()) && it.body().contains("VSCode")));
+            assertFalse(items.visible(MemoryExec.chat("builtin","proj-1","other",null,false),null,20)
+                    .stream().anyMatch(it -> it.body().contains("VSCode")));
 
             // 验证 manual USER 画像受保护：个人模式下 Agent 也不得改写人工画像
             long manualProfileId = MemoryScopeCtx.run(MemoryExec.system("owner"), () -> items.insert(

@@ -2,18 +2,19 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { ApiError, type ModelView } from '../../api/client'
 import { loadDeploymentSettings, saveDeploymentSettings, type DeploymentChanges, type DeploymentSetting } from '../../api/deploymentSettings'
 import { LoadState } from '../../components/LoadState'
+import { AppIcon } from '../../components/AppIcon'
 import { Select } from '../../components/Select'
 import { Switch } from '../../components/Switch'
 import { btnPrimary, btnQuiet } from '../../components/ui'
 import { settingsKit as kit } from './SettingsKit'
-import { SettingsTabPanel } from './SettingsTabs'
+import { SettingsTabPanel, type SettingsTab } from './SettingsTabs'
 
 export const deploymentTabs = [
-  { id: 'settings-deployment', text: '部署', groups: ['server', 'browser', 'terminal'] },
-  { id: 'settings-coding', text: '编程 Agent', groups: ['coding'] },
-  { id: 'settings-context', text: '上下文', groups: ['context'] },
-  { id: 'settings-memory', text: '记忆', groups: ['memory'] },
-]
+  { id: 'settings-deployment', text: '部署', icon: 'cloud', groups: ['server', 'browser', 'terminal'] },
+  { id: 'settings-coding', text: '编程 Agent', icon: 'code', groups: ['coding'] },
+  { id: 'settings-context', text: '上下文', icon: 'workspace', groups: ['context'] },
+  { id: 'settings-memory', text: '记忆', icon: 'memory', groups: ['memory'] },
+] satisfies (Omit<SettingsTab, 'group'> & { groups: string[] })[]
 
 const groupLabels: Record<string, string> = { server: '服务与登录', browser: '浏览器', terminal: '终端' }
 
@@ -50,7 +51,7 @@ function SettingField({ field, models, edit, onEdit }: {
     : field.source === 'launcher' ? '由启动器管理' : '需要 SSO 管理员或本机权限'
 
   return (
-    <div className="sl-deploy__field">
+    <div className={`sl-deploy__field${edit !== undefined ? ' is-edited' : ''}`}>
       <label className="sl-settings-field__label" htmlFor={field.editable ? inputId : undefined}>{field.label}</label>
       <code className="sl-deploy__env">{field.key}</code>
       {field.editable ? (
@@ -146,6 +147,7 @@ export default function DeploymentPanels({ active, models }: { active: string; m
     const tabFields = fields?.filter(field => tab.groups.includes(field.group)) ?? []
     const keys = new Set(tabFields.map(field => field.key))
     const changes = Object.fromEntries(Object.entries(drafts).filter(([key]) => keys.has(key)))
+    const changeCount = Object.keys(changes).length
     const pending = tabFields.some(field => field.pendingRestart)
     return (
       <SettingsTabPanel key={tab.id} id={tab.id} active={active}>
@@ -157,7 +159,7 @@ export default function DeploymentPanels({ active, models }: { active: string; m
               <p className="sl-deploy__intro">设置保存到当前数据卷，下次启动生效。{tab.id === 'settings-deployment' && '数据库路径与端口映射由启动器管理。'}</p>
               {pending && <p className="sl-deploy__status" role="status">已保存。重启 rukksh 后应用变更。</p>}
               <fieldset className="sl-deploy__form" disabled={saving}>
-                {tab.groups.map(group => (
+                {tab.groups.filter(group => tabFields.some(field => field.group === group)).map(group => (
                   <fieldset className="sl-deploy__group" key={group}>
                     {groupLabels[group] && <legend>{groupLabels[group]}</legend>}
                     <div className="sl-deploy__grid">
@@ -171,9 +173,15 @@ export default function DeploymentPanels({ active, models }: { active: string; m
               </fieldset>
               {saveError?.tab === tab.id && <p role="alert" className="sl-deploy__error">{saveError.text}</p>}
               <div className="sl-deploy__actions">
-                <button className={btnPrimary()} type="submit" disabled={saving || !Object.keys(changes).length}>
-                  {saving ? '保存中…' : '保存设置'}
-                </button>
+                <div className={`sl-deploy__bar${changeCount ? ' is-edited' : ''}`}>
+                  <span role="status">
+                    <AppIcon name={changeCount ? 'edit' : pending ? 'clock' : 'check'} />
+                    {changeCount ? `${changeCount} 项更改未保存` : pending ? '已保存，等待重启' : '暂无更改'}
+                  </span>
+                  <button className={btnPrimary()} type="submit" disabled={saving || !changeCount}>
+                    {saving ? '保存中…' : '保存设置'}
+                  </button>
+                </div>
               </div>
             </form>
           )}

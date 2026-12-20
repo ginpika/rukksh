@@ -145,6 +145,8 @@ public class EmbeddingClient {
                 return java.util.Arrays.asList(out);
             }
         } catch (IOException e) {
+            // Interactive ranking must not turn one failed request into dozens of serial retries.
+            if (CALL_TIMEOUT_MS.get() != null) return java.util.List.of();
             log.debug("批量 embedding 失败，降级为逐条嵌入: {}", e.getMessage());
             java.util.List<float[]> fallback = new java.util.ArrayList<>(texts.size());
             for (String t : texts) {

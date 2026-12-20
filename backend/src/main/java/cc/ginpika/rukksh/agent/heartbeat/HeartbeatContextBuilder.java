@@ -43,7 +43,8 @@ public class HeartbeatContextBuilder {
      * **该 Agent 自己的私有记忆（L2）**，而不是前台会话的临时记忆。
      */
     public Built build(String content, String agentId) {
-        return built("system", content, null, agentId);
+        return built("system", (content == null ? "" : content)
+                + "\n巡检无事可做时请单独调用 finish_turn(action=no_action) 结束，优先于旧版文字约定。", null, agentId);
     }
 
     /**

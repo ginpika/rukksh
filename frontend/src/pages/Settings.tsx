@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AppIcon } from '../components/AppIcon'
 import { ModelBrandIcon } from '../components/ModelBrandIcon'
 import {
@@ -39,21 +39,21 @@ import { DraftNotice } from '../components/DraftNotice'
 import { LoadState } from '../components/LoadState'
 import { resetWindowStates, useDraftState, useRememberedState } from '../components/windowState'
 import { settingsKit } from './settings/SettingsKit'
-import SettingsTabs, { SettingsTabPanel } from './settings/SettingsTabs'
+import SettingsTabs, { SettingsTabPanel, type SettingsTab } from './settings/SettingsTabs'
 import ClientSharingPanel from './settings/ClientSharingPanel'
 import DeploymentPanels, { deploymentTabs } from './settings/DeploymentPanels'
 import './settings/settings.css'
 
-const SETTINGS_SECTIONS = [
-  { id: 'settings-models', text: '大模型' },
-  { id: 'settings-embedding', text: 'Embedding' },
-  { id: 'settings-rerank', text: 'Rerank' },
-  { id: 'settings-deepseek-web', text: 'DeepSeek Search' },
-  { id: 'settings-tts', text: 'TTS 语音' },
-  { id: 'settings-comfyui', text: 'ComfyUI 绘图' },
-  { id: 'settings-client', text: '设备信息' },
-  ...deploymentTabs,
-  { id: 'settings-danger', text: '危险操作' },
+const SETTINGS_SECTIONS: SettingsTab[] = [
+  { id: 'settings-models', text: '大模型', icon: 'sparkles', group: '模型与服务' },
+  { id: 'settings-embedding', text: 'Embedding', icon: 'graph', group: '模型与服务' },
+  { id: 'settings-rerank', text: 'Rerank', icon: 'analyze', group: '模型与服务' },
+  { id: 'settings-deepseek-web', text: 'DeepSeek Search', icon: 'globe', group: '模型与服务' },
+  { id: 'settings-tts', text: 'TTS 语音', icon: 'dictation', group: '模型与服务' },
+  { id: 'settings-comfyui', text: 'ComfyUI 绘图', icon: 'image', group: '模型与服务' },
+  { id: 'settings-client', text: '设备信息', icon: 'appearance-system', group: '系统与数据' },
+  ...deploymentTabs.map(tab => ({ ...tab, group: '系统与数据' })),
+  { id: 'settings-danger', text: '危险操作', icon: 'alert', group: '系统与数据' },
 ]
 
 const OPENAI_FORMAT: ModelApiFormat = 'openai-chat-completions'
@@ -442,6 +442,7 @@ export default function Settings() {
 }
 
 function SettingsContent() {
+  const contentRef = useRef<HTMLDivElement>(null)
   const [activeTab, setActiveTab] = useState(SETTINGS_SECTIONS[0].id)
   const [visitedTabs, setVisitedTabs] = useState(() => new Set([SETTINGS_SECTIONS[0].id]))
   const kit = usePageKit()
@@ -730,10 +731,12 @@ function SettingsContent() {
   return (
     <div className="sl-settings">
       {data && <SettingsTabs items={SETTINGS_SECTIONS} active={activeTab} onChange={id => {
+        if (id === activeTab) return
+        contentRef.current?.scrollTo({ top: 0 })
         setActiveTab(id)
         setVisitedTabs(previous => previous.has(id) ? previous : new Set([...previous, id]))
       }} />}
-      <div className="sl-settings__content">
+      <div ref={contentRef} className="sl-settings__content scrollbar-slim">
         <LoadState loading={loading} error={loadErr} hasData={!!data} label="设置" onRetry={() => { if (!busy) setRetry(v => v + 1) }} />
         {data && (
           <>
@@ -750,31 +753,43 @@ function SettingsContent() {
                 </button>
               }>
                 <p className="text-sm leading-relaxed text-muted">
-                  支持 OpenAI Chat Completions、Anthropic Messages 和 Google AI API，可配置多个模型端点。.env 传入的作为内置项不可修改。
+                  支持 OpenAI Chat Completions、Anthropic Messages 和 Google AI API。
+                  {data.models.some(model => model.builtin) && '内置端点需在 .env 中修改。'}
                 </p>
                 <div className="sl-settings__model-list">
-                  <p className="sl-settings__model-count">{data.models.length} 个端点</p>
+                  {data.models.length ? (
+                    <p className="sl-settings__model-count">{data.models.length} 个端点</p>
+                  ) : (
+                    <div className="sl-settings__empty">
+                      <AppIcon name="sparkles" size={24} />
+                      <p className="font-semibold text-fg">还没有模型端点</p>
+                      <p>点击「添加模型」，填写服务地址、API Key 和模型名称。</p>
+                    </div>
+                  )}
                   {data.models.map((m) => (
                     <div key={m.id} className="sl-settings__model">
-                      <div className="sl-settings__model-info">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <ModelBrandIcon model={m.model} size={20} />
-                          <span className="text-base font-semibold text-fg">
-                            {m.name || m.model || '.env'}
-                          </span>
-                          {m.builtin && <kit.Badge>内置</kit.Badge>}
+                      <div className="sl-settings__model-title flex flex-wrap items-center gap-2">
+                        <ModelBrandIcon model={m.model} size={20} />
+                        <span className="text-base font-semibold text-fg">
+                          {m.name || m.model || '.env'}
+                        </span>
+                        {data.defaultModelId === m.id && <kit.Badge tone="accent">默认</kit.Badge>}
+                        {m.builtin && <kit.Badge>内置</kit.Badge>}
+                      </div>
+                      <div className="w-full min-w-0">
+                        <div className="sl-settings__model-meta">
+                          {m.name && m.model && m.name !== m.model && <span className="font-mono">{m.model}</span>}
                           {m.apiFormat === ANTHROPIC_FORMAT && <kit.Badge>Anthropic Messages</kit.Badge>}
                           {m.apiFormat === GOOGLE_FORMAT && <kit.Badge>Google AI API</kit.Badge>}
                           {ctxLabel(m.contextWindow) && (
                             <kit.Badge>上下文 {ctxLabel(m.contextWindow)}</kit.Badge>
                           )}
                           {m.maxOutputTokens != null && m.maxOutputTokens > 0 && <kit.Badge>{m.apiFormat === ANTHROPIC_FORMAT || m.apiFormat === GOOGLE_FORMAT ? '输出' : '编码输出'} {ctxLabel(m.maxOutputTokens)}</kit.Badge>}
-                          {data.defaultModelId === m.id && <kit.Badge tone="accent">默认</kit.Badge>}
                         </div>
-                        <p className="mt-1 break-all font-mono text-xs text-faint">
-                          {m.baseUrl || '（未配置 base-url）'}
+                        <p className="font-mono text-xs text-faint">
+                          {m.baseUrl || '未配置服务地址'}
                         </p>
-                        <p className="mt-0.5 font-mono text-xs text-hint">key {maskKey(m.apiKey)}</p>
+                        <p className="mt-0.5 font-mono text-xs text-hint">API Key {maskKey(m.apiKey)}</p>
                       </div>
                       <div className="sl-settings__model-actions">
                         <button
@@ -825,19 +840,19 @@ function SettingsContent() {
             <SettingsTabPanel id="settings-embedding" active={activeTab}>
               <kit.Panel title="Embedding">
                 <p className="text-sm leading-relaxed text-muted">
-                  向量化端点独立于大模型配置：可复用某个已配置模型的端点，或单独填写。
+                  将文本转换为向量，用于检索相关内容。
                 </p>
                 <div className="sl-settings__modes">
                   <ModeBtn
                     active={emb.mode === 'llm'}
                     title="复用大模型端点"
-                    desc="使用所选模型的 base-url 与 api-key"
+                    desc="使用已有的服务地址和 API Key"
                     onClick={() => setEmb((v) => ({ ...v, mode: 'llm' }))}
                   />
                   <ModeBtn
                     active={emb.mode === 'custom'}
                     title="独立端点"
-                    desc="为 Embedding 单独填写 base-url 与 api-key"
+                    desc="单独填写服务地址和 API Key"
                     onClick={() => setEmb((v) => ({ ...v, mode: 'custom' }))}
                   />
                 </div>
@@ -913,13 +928,13 @@ function SettingsContent() {
             <SettingsTabPanel id="settings-rerank" active={activeTab}>
               <kit.Panel title="Rerank">
                 <p className="text-sm leading-relaxed text-muted">
-                  检索召回后对「查询 + 文档」重新打分排序（cross-encoder 精排），端点独立于大模型配置。
+                  根据文档与查询的相关性重新排列检索结果。
                 </p>
                 <div className="sl-settings__toggle-row">
                   <div>
                     <p className="font-semibold" id="settings-rerank-toggle">启用精排</p>
                     <p className="mt-1 text-sm text-muted" id="settings-rerank-hint">
-                      关闭后检索结果保持 RRF 融合原序，不再调用精排端点。
+                      关闭时保留原有的融合排序，不调用精排端点。
                     </p>
                   </div>
                   <Switch
@@ -936,13 +951,13 @@ function SettingsContent() {
                       <ModeBtn
                         active={rnk.mode === 'llm'}
                         title="复用大模型端点"
-                        desc="使用所选模型的 base-url 与 api-key"
+                        desc="使用已有的服务地址和 API Key"
                         onClick={() => setRnk((v) => ({ ...v, mode: 'llm' }))}
                       />
                       <ModeBtn
                         active={rnk.mode === 'custom'}
                         title="独立端点"
-                        desc="为 Rerank 单独填写 base-url 与 api-key"
+                        desc="单独填写服务地址和 API Key"
                         onClick={() => setRnk((v) => ({ ...v, mode: 'custom' }))}
                       />
                     </div>

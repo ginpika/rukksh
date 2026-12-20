@@ -157,6 +157,7 @@ export type SessionItem = {
   /** 本会话所属项目（memory-v6）：项目决定记忆归属与跨项目隔离；null = 无项目（个人工作域） */
   projectId: string | null
   showCot: boolean | null
+  autoCompact?: boolean
   /** 思维链分段是否在右侧标轮次计数（「…」菜单开关，缺省不显示） */
   showRounds: boolean | null
   /** 潜意识子体往这个会话投过新消息且用户还没打开过（列表里打未读点）；打开会话即清零 */
@@ -707,6 +708,10 @@ export type ChatContextUsage = {
   overheadTokens: number
   reservedOutputTokens: number
   safetyTokens: number
+  compactedMessages?: number
+  retainedTurns?: number
+  compacting?: boolean
+  lastInputTokens?: number | null
 }
 
 export function sessionContextUsage(id: string, modelId: string | undefined, signal: AbortSignal) {
@@ -906,6 +911,7 @@ export type SessionConfig = {
   /** 跟哪位 Agent 对话（agent.id）；null / 空串 = 内置 Agent */
   agentId: string | null
   showCot: boolean | null
+  autoCompact?: boolean
   showRounds: boolean | null
 }
 
@@ -3342,6 +3348,12 @@ export function organizeSessionProject(sessionId: string, req: { name: string; k
 
 export function continueSessionProject(sessionId: string): Promise<{ id: string; projectId: string | null; agentId: string | null; sourceSessionId: string }> {
   return requestJson(`/api/projects/sessions/${encodeURIComponent(sessionId)}/continue`, { method: 'POST', body: '{}' })
+}
+
+export function confirmSessionSource(id: string, sourceSessionId: string, agentId: string, projectId: string | null): Promise<{ confirmed: boolean }> {
+  return requestJson(`/api/projects/sessions/${encodeURIComponent(id)}/continuation`, {
+    method: 'POST', body: JSON.stringify({ sourceSessionId, agentId, projectId }),
+  })
 }
 
 export function revokeSessionContinuation(sessionId: string): Promise<{ revoked: boolean }> {

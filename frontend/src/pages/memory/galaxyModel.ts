@@ -1,11 +1,11 @@
 import type { MaPeer, MemoryItem, WorkingItem } from '../../api/client'
 import type { KnowledgeVertex, MemoryTopology } from '../../api/memoryObservation'
-import { evidence, expiring, ownerNames, status } from './model'
+import { evidence, expiring, ownerNames, sessionBound, status } from './model'
 
-export const types = { long: '长期记忆', short: '短期记忆', entity: '知识实体' }
+export const types = { short: '短期记忆', conversation: '会话记忆', long: '长期记忆', entity: '知识实体' }
 export type Kind = keyof typeof types
 export const workKinds: Record<string, string> = {
-  progress: '任务进度', temp_conclusion: '临时结论', tool_result: '工具结果',
+  recent_input: '近期输入', progress: '任务进度', temp_conclusion: '临时结论', tool_result: '工具结果',
   decision_in_flight: '在途决策', todo: '待办', todo_snapshot: '待办快照',
 }
 export const workStates: Record<string, string> = {
@@ -18,7 +18,7 @@ export function workState(w: WorkingItem, now: number) {
 
 type Base = { id: string; title: string; subtitle: string; state: string; date: number; due: boolean }
 export type Entry = Base & (
-  | { kind: 'long'; item: MemoryItem }
+  | { kind: 'long' | 'conversation'; item: MemoryItem }
   | { kind: 'short'; work: WorkingItem }
   | { kind: 'entity'; entity: KnowledgeVertex }
 )
@@ -30,7 +30,7 @@ export type GalaxyData = { items: MemoryItem[]; work: WorkingItem[]; topology: M
 export type Filters = { agent: string; query: string; kind: Kind | ''; state: string; due: boolean }
 export const noFilters: Filters = { agent: '', query: '', kind: '', state: '', due: false }
 const week = 7 * 86400000
-const material = (n: Entry) => n.kind === 'long' ? n.item : n.kind === 'short' ? n.work : null
+const material = (n: Entry) => 'item' in n ? n.item : n.kind === 'short' ? n.work : null
 
 /** Preserve storage identities. A statement connects its subject and object as a node of its own. */
 export function buildGalaxy({ items, work, topology, peers, now }: GalaxyData) {
@@ -43,17 +43,25 @@ export function buildGalaxy({ items, work, topology, peers, now }: GalaxyData) {
   for (const item of items) {
     if (status(item, now) !== '有效') continue
     if (item.createdAt >= now - week) recent++
-    entries.push({ kind: 'long', id: 'm:' + item.id, item, title: item.title || item.body || '未命名记忆',
+    // 分类按默认使用范围划分。显式分享不改变来源条目的归属。
+    const local = sessionBound(item)
+    entries.push({ kind: local ? 'conversation' : 'long', id: 'm:' + item.id, item, title: item.title || item.body || '未命名记忆',
       subtitle: item.scopeLabel || ownerNames[item.owner ?? ''] || '记忆', state: '有效', date: item.createdAt, due: expiring(item, now) })
     for (const { ref } of evidence(item.sourceRefs)) {
       const match = /^memory_work:(\d+)$/.exec(ref)
       if (match) links.push({ from: 'w:' + match[1], to: 'm:' + item.id, label: '提炼来源', kind: 'evidence' })
+      const claim = /^graph_claim:(\d+)$/.exec(ref)
+      if (claim) links.push({ from: 'm:' + claim[1], to: 'm:' + item.id, label: item.scope === 'profile' ? '长期沉淀' : '来源条目', kind: 'evidence' })
     }
-    if (item.promotedFrom != null) links.push({ from: 'm:' + item.promotedFrom, to: 'm:' + item.id, label: '提升', kind: 'evidence' })
   }
-  const longCount = entries.length
+  let itemCount = entries.length
   for (const w of work) {
     const state = workState(w, now)
+    if (w.kind === 'recent_input' && state !== '进行中') continue
+    if (state === '进行中' || state === '蒸馏中') {
+      itemCount++
+      if (w.createdAt >= now - week) recent++
+    }
     entries.push({ kind: 'short', id: 'w:' + w.id, work: w, title: w.title || w.body || '工作项',
       subtitle: workKinds[w.kind] ?? w.kind, state, date: w.createdAt,
       due: state === '进行中' && w.expiresAt != null && w.expiresAt <= now + week })
@@ -87,14 +95,14 @@ export function buildGalaxy({ items, work, topology, peers, now }: GalaxyData) {
     if (record.taskId != null) bind(n, 'task', String(record.taskId), '任务 #' + record.taskId, '所属任务')
   }
   entries.sort((a, b) => b.date - a.date || a.id.localeCompare(b.id))
-  return { entries, hubs, links, lookup, agents, names, recent, longCount }
+  return { entries, hubs, links, lookup, agents, names, recent, itemCount }
 }
 export type Galaxy = ReturnType<typeof buildGalaxy>
 
 export function filterGalaxy(galaxy: Galaxy, filters: Filters) {
   const { entries, hubs, links, names } = galaxy
   const query = filters.query.toLowerCase().trim()
-  const counts = { long: 0, short: 0, entity: 0 }
+  const counts = { long: 0, conversation: 0, short: 0, entity: 0 }
   const scoped = new Set<string>()
   if (filters.agent) {
     for (const n of entries) {
@@ -110,7 +118,7 @@ export function filterGalaxy(galaxy: Galaxy, filters: Filters) {
     if (query) {
       const record = material(n)
       const text = [n.title, n.subtitle, n.state, record?.body, record?.agentId, record?.projectId, record?.sessionId, record?.taskId,
-        record && names.get(record.agentId || 'shared'), n.kind === 'long' ? ownerNames[n.item.owner ?? ''] : '',
+        record && names.get(record.agentId || 'shared'), 'item' in n ? ownerNames[n.item.owner ?? ''] : '',
         n.kind === 'entity' ? n.entity.namespace : ''].join(' ').toLowerCase()
       if (!text.includes(query)) return false
     }

@@ -159,17 +159,25 @@ public class MemoryLiveContext {
             }
             for (var old : initial.work()) {
                 var current = work.findById(old.id()).filter(w -> "open".equals(w.status())
-                        && Objects.equals(w.projectId(), exec.projectId())
-                        && ((w.sessionId() != null && w.sessionId().equals(exec.sessionId()))
-                            || (w.taskId() != null && w.taskId().equals(exec.taskId())))
+                        && w.inScope(exec)
                         && (w.expiresAt() == null || w.expiresAt() > System.currentTimeMillis())).orElse(null);
                 if (current != null && budget.accept(current)) liveWork.add(current);
             }
             if (progress != null && props.getContinuationTokens() > 0) {
+                var pins = initial.progress().stream().filter(ProjectProgressStore.Progress::reference)
+                        .flatMap(p -> p.messageIds().stream()).collect(Collectors.toSet());
+                if (!pins.isEmpty()) {
+                    for (var current : progress.references(exec)) {
+                        if (!pins.contains(current.messageIds().getFirst())) continue;
+                        var bounded = budget.fit(current);
+                        if (bounded != null) liveProgress.add(bounded);
+                    }
+                }
                 for (var old : initial.progress()) {
+                    if (old.reference()) continue;
                     if (!Objects.equals(old.projectId(), exec.projectId())
                             || !progress.allowed(exec, old.sourceSessionId())) { continue; }
-                    var bounded = budget.fit(progress.read(old.sourceSessionId()));
+                    var bounded = budget.fit(progress.read(exec, old.sourceSessionId()));
                     if (bounded != null) liveProgress.add(bounded);
                 }
             }

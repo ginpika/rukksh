@@ -84,7 +84,7 @@ export default function MemoryGalaxy({ graph, active, onPick }: Props) {
       } else previous = now
       ctx.clearRect(0, 0, width, height)
       const fg = token('--sl-fg'), muted = token('--sl-muted'), bg = token('--sl-bg')
-      const colors = { long: token('--mg-long'), short: token('--mg-short'), entity: token('--mg-entity'),
+      const colors = { conversation: token('--mg-conversation'), long: token('--mg-long'), short: token('--mg-short'), entity: token('--mg-entity'),
         agent: fg, session: muted, task: muted }
       const sy = Math.sin(c.yaw), cy = Math.cos(c.yaw), sx = Math.sin(c.pitch), cx = Math.cos(c.pitch)
       const scale = Math.max(50, Math.min(width - 92, height - 134)) * .5 * c.zoom / span

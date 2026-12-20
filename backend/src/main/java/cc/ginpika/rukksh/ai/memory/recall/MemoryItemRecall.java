@@ -366,6 +366,7 @@ public class MemoryItemRecall {
             case MemoryItemStore.SCOPE_PROFILE -> "画像";
             case MemoryItemStore.SCOPE_PROJECT -> "项目";
             case MemoryItemStore.SCOPE_EPISODE -> "情景";
+            case "session_preference" -> "会话偏好";
             case "fact" -> "事实";
             case "decision" -> "决策";
             case "method" -> "方法经验";

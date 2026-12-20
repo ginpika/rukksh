@@ -103,7 +103,7 @@ public class WorkingSetService {
                 }
             }
         }
-        return out.stream().filter(w -> java.util.Objects.equals(scope.projectId(), w.projectId()))
+        return out.stream().filter(w -> w.inScope(scope))
                 .limit(cap).toList();
     }
 
@@ -143,7 +143,7 @@ public class WorkingSetService {
         }
         long completedBefore = Math.min(createdBeforeMs, System.currentTimeMillis());
         List<MemoryWorkStore.WorkRow> open = open(exec, 100).stream()
-                .filter(w -> w.createdAt() < createdBeforeMs)
+                .filter(w -> !w.recentInput() && w.createdAt() < createdBeforeMs)
                 .toList();
         if (open.isEmpty()) {
             if (items != null) { items.archiveTask(exec, completedBefore); }
@@ -189,6 +189,7 @@ public class WorkingSetService {
                 .append("\",\"updatedAt\":").append(System.currentTimeMillis()).append(",\"work\":[");
         boolean first = true;
         for (MemoryWorkStore.WorkRow w : open) {
+            if (w.recentInput()) continue;
             if (!first) {
                 sb.append(',');
             }

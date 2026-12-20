@@ -101,6 +101,8 @@ try {
     return canvas.toDataURL('image/png').split(',')[1]
   }), 'base64')
   const panel = page.locator('#settings-comfyui')
+  const tab = page.getByRole('tab', { name: 'ComfyUI 绘图', exact: true })
+  await tab.click()
   await panel.getByRole('button', { name: '添加 ComfyUI 端点' }).click()
   let dialog = page.getByRole('dialog', { name: '添加 ComfyUI 端点' })
   await dialog.getByLabel('端点名称', { exact: true }).fill('远程 GPU')
@@ -196,6 +198,7 @@ try {
       state.themeId = themeId; localStorage.setItem('rukksh.theme.v4', JSON.stringify(state))
     }, theme)
     await page.reload()
+    await tab.click()
     await panel.getByRole('button', { name: '添加工作流档案' }).waitFor()
     await panel.scrollIntoViewIfNeeded()
     await noOverflow(theme + ' desktop')

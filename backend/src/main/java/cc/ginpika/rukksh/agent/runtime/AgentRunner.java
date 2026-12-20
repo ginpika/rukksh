@@ -189,6 +189,12 @@ public class AgentRunner {
             body.set("tools", req.toolSchemas());
         }
         AgentRuntime.RunState state = new AgentRuntime.RunState();
+        TurnControl heartbeat = new TurnControl(TurnControl.Mode.HEARTBEAT, java.util.Set.of());
+        if (ExecStore.KIND_HEARTBEAT.equals(req.kind())) {
+            if (body.has("tools")) body.set("tools", body.get("tools").deepCopy());
+            TurnControl.addSchema(body.withArray("tools"), TurnControl.Mode.HEARTBEAT);
+            state.enableControl(heartbeat);
+        }
 
         /* 逐轮把这一轮产出就地落库，并在运行中写入结构化 JSON checkpoint（供 WorkingSetRestorer 崩溃恢复解析） */
         boolean projectWork = ExecStore.KIND_WORK.equals(req.kind());
@@ -222,6 +228,10 @@ public class AgentRunner {
                         @Override
                         public String run(JsonNode call) {
                             requireActiveSource(execId);
+                            if (ExecStore.KIND_HEARTBEAT.equals(req.kind()) && !cc.ginpika.rukksh.ai.core.tool.ToolRegistry
+                                    .exposed(body, call.path("function").path("name").asText())) {
+                                return ToolResult.denied("当前心跳不可调用此工具");
+                            }
                             return dispatch(req.dispatch(), call, execId);
                         }
 
@@ -276,8 +286,10 @@ public class AgentRunner {
         }
         try {
             if (access != null && !access.traceAllowed()) return new Outcome(execId, "done", output, null);
-            memory.onExecDone(execId, req.kind(), req.title(), output);
-            if (!isNoopHeartbeat(req.kind(), output)) memoryIngest.tapExec(req.title(), output);
+            if (!heartbeat.silent()) {
+                memory.onExecDone(execId, req.kind(), req.title(), output);
+                memoryIngest.tapExec(req.title(), output);
+            }
         } catch (RuntimeException error) {
             org.slf4j.LoggerFactory.getLogger(AgentRunner.class).warn("执行 {} 已完成，记忆采集失败", execId, error);
             return new Outcome(execId, "done", output, null);
@@ -308,6 +320,7 @@ public class AgentRunner {
         if (workingSet != null && scope != null && (access == null || access.allowed(scope))) {
             try {
                 for (var item : workingSet.open(scope, 10)) {
+                    if (item.recentInput()) continue;
                     work.addObject()
                             .put("kind", item.kind() == null ? WorkingSetService.KIND_PROGRESS : item.kind())
                             .put("title", item.title() == null ? "" : item.title() + "：")
@@ -359,15 +372,6 @@ public class AgentRunner {
         if (tasks.retracted(execId)) {
             throw new java.util.concurrent.CancellationException("来源轮次已回退");
         }
-    }
-
-    private static boolean isNoopHeartbeat(String kind, String output) {
-        if (!ExecStore.KIND_HEARTBEAT.equals(kind) || output == null) {
-            return false;
-        }
-        String trimmed = output.strip();
-        return trimmed.length() <= 60 && (trimmed.contains("无需动作") || trimmed.contains("无需行动")
-                || trimmed.contains("无须动作") || trimmed.equalsIgnoreCase("[PASS]"));
     }
 
     private static String billingSourceOf(String kind) {

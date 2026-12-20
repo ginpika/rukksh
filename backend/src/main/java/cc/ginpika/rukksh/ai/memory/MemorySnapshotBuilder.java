@@ -81,6 +81,10 @@ public class MemorySnapshotBuilder {
         MemoryMetrics.budgetEvicted(open.size() - work.size());
         List<Progress> continuation = new ArrayList<>();
         if (progress != null && props.isEnabled() && props.getContinuationTokens() > 0) {
+            for (var row : progress.references(scope)) {
+                var excerpt = budgets.fit(row);
+                if (excerpt != null) continuation.add(excerpt);
+            }
             for (var row : progress.visible(scope)) {
                 var excerpt = budgets.fit(row);
                 if (excerpt != null) continuation.add(excerpt);
@@ -148,6 +152,7 @@ public class MemorySnapshotBuilder {
     /** 工作项类型 → 人话标签 */
     static String kindLabel(String kind) {
         return switch (kind == null ? "" : kind) {
+            case MemoryWorkStore.RECENT_INPUT -> "先前用户输入摘录，仅供参考";
             case WorkingSetService.KIND_PROGRESS -> "进度";
             case WorkingSetService.KIND_TEMP_CONCLUSION -> "临时结论";
             case WorkingSetService.KIND_TOOL_RESULT -> "工具结果";

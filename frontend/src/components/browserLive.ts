@@ -19,6 +19,7 @@ export type BrowserActionEntry = {
 }
 
 export type LiveBrowserSession = LiveBrowserView & {
+  muted: boolean
   /** Monotonic pulse counter bumped whenever an Agent performs an action on this tab. */
   agentPulse: number
   /** Recent operation history (newest first, capped at 30). */
@@ -80,6 +81,7 @@ export function upsertLiveBrowserView(view: LiveBrowserView): LiveBrowserSession
     : null
   const next: LiveBrowserSession = {
     ...view,
+    muted: prev?.muted ?? false,
     elements: view.elements?.length ? view.elements : (prev?.elements ?? []),
     screenshot: view.screenshot ?? prev?.screenshot ?? null,
     agentPulse: prev?.agentPulse ?? (view.lastActor === 'agent' ? 1 : 0),
@@ -91,6 +93,13 @@ export function upsertLiveBrowserView(view: LiveBrowserView): LiveBrowserSession
     lifecycleListeners.forEach(l => l.onOpened?.(next))
   }
   return next
+}
+
+export function muteLiveBrowser(browserId: string, muted: boolean): void {
+  const session = sessions.get(browserId)
+  if (!session) return
+  sessions.set(browserId, { ...session, muted })
+  emit()
 }
 
 export function removeLiveBrowser(browserId: string): void {
@@ -105,6 +114,12 @@ export function applyBrowserEvent(event: BrowserEvent): void {
     return
   }
   const prev = sessions.get(event.browserId)
+  if (event.kind === 'metadata') {
+    if (!prev || event.at < prev.updatedAt) return
+    sessions.set(event.browserId, { ...prev, url: event.url, title: event.title, blocked: event.blocked })
+    emit()
+    return
+  }
   const isNew = !prev
   const entry: BrowserActionEntry = {
     id: `ev-${event.seq}-${event.at}`,
@@ -118,6 +133,7 @@ export function applyBrowserEvent(event: BrowserEvent): void {
   }
   const next: LiveBrowserSession = {
     browserId: event.browserId,
+    muted: prev?.muted ?? false,
     chatSessionId: event.chatSessionId ?? prev?.chatSessionId ?? null,
     ownerKind: event.ownerKind ?? prev?.ownerKind ?? 'agent',
     agentId: event.agentId ?? prev?.agentId ?? null,

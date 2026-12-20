@@ -7,7 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * 锚点播种（幂等，启动时执行一次）：把 {@link GraphAnchors#ALL} 逐条落进 entities 表。
+ * 锚点播种（幂等，启动时执行一次）：预置锚点以名称作为 knowledge 命名空间内的稳定身份键。
  *
  * <p>不存在的建（主 type 即锚点标记 {@link GraphAnchors#TYPE}）；已存在的（如文档导入先建过
  * 「用户」）只并入锚点标记，不动其主类型 / 别名 / 摘要。重复启动与锚点已就位时均无副作用。
@@ -32,13 +32,14 @@ public class AnchorSeeder {
         int created = 0;
         int marked = 0;
         for (GraphAnchors.Anchor anchor : GraphAnchors.ALL) {
-            GraphStore.Entity exist = graph.byName(anchor.name());
+            GraphStore.Entity exist = graph.knowledgeEntityByKey(anchor.name());
             if (exist == null) {
-                graph.upsertEntity(GraphAnchors.TYPE, anchor.name(), anchor.aliases(), anchor.semantics());
-                graph.markSystemAnchor(anchor.name());
+                String id = graph.upsertEntity(GraphAnchors.TYPE, List.of(), anchor.name(),
+                        anchor.aliases(), anchor.semantics(), anchor.name());
+                graph.markSystemAnchor(id);
                 created++;
             } else if (!GraphAnchors.isAnchor(exist)) {
-                graph.mergeEntityTypes(anchor.name(), List.of(GraphAnchors.TYPE));
+                graph.mergeEntityTypes(exist.id(), List.of(GraphAnchors.TYPE));
                 marked++;
             }
         }

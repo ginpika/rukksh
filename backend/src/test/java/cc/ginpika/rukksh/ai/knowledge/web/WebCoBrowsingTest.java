@@ -15,6 +15,7 @@ import com.microsoft.playwright.*;
 import com.microsoft.playwright.options.BoundingBox;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -78,6 +79,45 @@ class WebCoBrowsingTest {
 
     @AfterEach void tearDown() { service.close(); }
 
+    @Test void onlyYouTubeContentReadsMayPostJsonFromTheirOwnOrigin() {
+        var policy = new WebUrlPolicy();
+        Request req = mock(Request.class);
+        Frame frame = mock(Frame.class);
+        String origin = "https://www.youtube.com";
+        String api = origin + "/youtubei/v1/";
+        when(req.frame()).thenReturn(frame);
+        when(frame.url()).thenReturn(origin + "/results?search_query=video");
+        when(req.method()).thenReturn("POST");
+        when(req.resourceType()).thenReturn("fetch");
+        when(req.headers()).thenReturn(Map.of("origin", origin, "content-type", "application/json; charset=UTF-8"));
+        for (String path : List.of("guide", "browse", "search", "player", "next", "navigation/resolve_url")) {
+            when(req.url()).thenReturn(api + path + "?prettyPrint=false");
+            assertTrue(policy.allowsRequest(req), path);
+        }
+        for (String url : List.of(api + "comment/create_comment", api + "account", api + "like/like",
+                api + "log_event", api + "search/other", api + "search%2Fother", "https://example.org/youtubei/v1/search",
+                "http://www.youtube.com/youtubei/v1/search", "https://www.youtube.com:8443/youtubei/v1/search")) {
+            when(req.url()).thenReturn(url);
+            assertFalse(policy.allowsRequest(req), url);
+        }
+        when(req.url()).thenReturn(api + "search");
+        when(frame.url()).thenReturn("https://example.org/");
+        assertFalse(policy.allowsRequest(req));
+        when(frame.url()).thenReturn(origin + "/");
+        when(req.headers()).thenReturn(Map.of("origin", "https://example.org", "content-type", "application/json"));
+        assertFalse(policy.allowsRequest(req));
+        when(req.headers()).thenReturn(Map.of("origin", origin, "content-type", "application/x-www-form-urlencoded"));
+        assertFalse(policy.allowsRequest(req));
+        when(req.headers()).thenReturn(Map.of("origin", origin, "content-type", "application/json"));
+        when(req.isNavigationRequest()).thenReturn(true);
+        assertFalse(policy.allowsRequest(req));
+        when(req.isNavigationRequest()).thenReturn(false);
+        when(req.method()).thenReturn("DELETE");
+        assertFalse(policy.allowsRequest(req));
+        when(req.method()).thenReturn("GET");
+        assertTrue(policy.allowsRequest(req));
+    }
+
     @Test void navigationRetriesObservationOnlyAndStillReportsActualInputErrors() {
         var tab = service.openForUser("human:dev",
                 new WebDtos.OpenBrowserRequest(null, "https://fixture.test/docs", null, true));
@@ -86,13 +126,14 @@ class WebCoBrowsingTest {
         when(page.context()).thenReturn(context);
         when(context.newCDPSession(page)).thenReturn(mock(CDPSession.class));
         doAnswer(call -> { Thread.sleep(5); return null; }).when(page).waitForTimeout(anyDouble());
+        // watch starts a worker calling page.waitForTimeout. Finish stubbing the shared page first.
+        var navigating = new PlaywrightException("Execution context was destroyed, most likely because of a navigation");
+        when(page.title()).thenThrow(navigating).thenReturn("Next page");
+        when(page.evaluate(anyString())).thenReturn("Next content");
         var click = new WebDtos.Command(null, "click", null, null, null, null, 50, 60);
         var events = new CopyOnWriteArrayList<WebDtos.BrowserEvent>();
         var unsubscribe = service.subscribe("human:dev", events::add);
         try (var reader = service.watch("human:dev", tab.browserId())) {
-            var navigating = new PlaywrightException("Execution context was destroyed, most likely because of a navigation");
-            when(page.title()).thenThrow(navigating).thenReturn("Next page");
-            when(page.evaluate(anyString())).thenReturn("Next content");
             var result = service.interactAsUser("human:dev", tab.browserId(), click, true);
             assertEquals("Next page", result.title());
             verify(page.mouse()).click(eq(50d), eq(60d), any());

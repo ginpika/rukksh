@@ -57,6 +57,8 @@ class SchemaColumnPatchesTest {
     void addsMissingColumnKeepsRowsAndIsIdempotent() throws Exception {
         try (Connection connection = DriverManager.getConnection("jdbc:sqlite::memory:");
                 Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE hub_session(id TEXT PRIMARY KEY, title TEXT)");
+            statement.execute("INSERT INTO hub_session VALUES('old', '已有对话')");
             statement.execute(LEGACY_DDL);
             statement.execute(LEGACY_TODO_DDL);
             statement.execute("CREATE TABLE term_target(id TEXT PRIMARY KEY, name TEXT)");
@@ -68,6 +70,8 @@ class SchemaColumnPatchesTest {
 
             patches.apply();
 
+            assertNull(jdbc.queryForObject("SELECT auto_compact FROM hub_session WHERE id='old'", Integer.class));
+            jdbc.update("UPDATE hub_session SET auto_compact=0 WHERE id='old'");
             assertTrue(columnsOf(connection, "term_target").contains("host_workdir"));
             assertEquals("已有工作空间", jdbc.queryForObject("SELECT name FROM term_target", String.class));
             assertNull(jdbc.queryForObject("SELECT host_workdir FROM term_target", String.class));
@@ -82,6 +86,7 @@ class SchemaColumnPatchesTest {
 
             /* 再跑一次：已存在就跳过，不得抛（每次启动都会执行） */
             patches.apply();
+            assertEquals(0, jdbc.queryForObject("SELECT auto_compact FROM hub_session WHERE id='old'", Integer.class));
             assertTrue(columnsOf(connection, "chat_message").contains("event_kind"));
         }
     }

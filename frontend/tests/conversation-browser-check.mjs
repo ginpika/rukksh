@@ -18,6 +18,7 @@ const now = Date.now()
 groups[0].updatedAt = now + 1000
 groups[0].lastInteractionAt = now - 3000
 groups[1].updatedAt = now - 1000
+const approvals = []
 const sessions = [
   { id:'home', title:'原会话', generating:false, updatedAt:new Date(now-2000).toISOString() },
   { id:'old', title:'改过设置的旧会话', agentId:'writer', lastInteractionAt:now-5000, updatedAt:new Date(now+2000).toISOString() },
@@ -120,6 +121,10 @@ await page.route('**/*', async route => {
     projects.push(created)
     sessions[0].projectId = created.id
     return json(created)
+  }
+  if (p === '/api/projects/sessions/home/continuation') {
+    approvals.push(req.method() === 'POST' ? req.postDataJSON() : req.method())
+    return json({ confirmed: true, revoked: true })
   }
   if (p === '/api/sessions/home/project') {
     const { projectId } = req.postDataJSON()
@@ -510,10 +515,28 @@ try {
   assert.ok(await page.locator('.sl-group').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
   await shot('s2-group')
   await page.evaluate(() => { localStorage.removeItem('rukksh.agent.lastGroup'); localStorage.setItem('rukksh.agent.lastSession', 'home') })
+  sessions.push({ id:'allowed', title:'来源对话样例', generating:false },
+    { id:'private', title:'临时来源', memoryOff:true }, { id:'cross', title:'异项目来源', projectId:'p' })
   await page.goto('http://conversation.test/?manage#/')
   await button('对话管理').click()
   const panel = page.getByRole('dialog',{name:'对话管理'})
   await panel.getByText('待办事项一').waitFor()
+  await panel.getByText('从其他对话续接').click()
+  await panel.getByRole('combobox',{ name:'来源对话' }).click()
+  const sourceOptions = page.getByRole('listbox',{ name:'来源对话' })
+  assert.doesNotMatch(await sourceOptions.innerText(),/临时来源|异项目来源|最近互动|原会话/)
+  await sourceOptions.getByRole('option',{name:/来源对话样例/}).click()
+  await button('授权续接').click()
+  await confirm.getByRole('button',{name:'取消'}).click()
+  assert.deepEqual(approvals,[])
+  await button('授权续接').click()
+  await confirm.getByRole('button',{name:'确认授权'}).click()
+  await panel.getByText(/已授权所选来源/).waitFor()
+  assert.deepEqual(approvals,[{sourceSessionId:'allowed',agentId:'builtin',projectId:null}])
+  await button('停止接收续接').click()
+  await panel.getByText(/已停止从其他会话/).waitFor()
+  assert.equal(approvals.at(-1),'DELETE')
+  assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
   await shot('session-mobile')
   await page.setViewportSize({ width:1516, height:982 })
   await shot('session-wide')

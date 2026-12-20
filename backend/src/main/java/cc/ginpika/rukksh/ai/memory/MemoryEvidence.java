@@ -99,6 +99,20 @@ public final class MemoryEvidence {
         return false;
     }
 
+    /** Explicit intent from a different message in an extraction batch cannot authorize this quote. */
+    public static boolean singleUserStatement(String refs, String quote) {
+        if (quote == null || quote.isBlank() || quote.length() > 100 || quote.contains("\n")) return false;
+        try {
+            int messages = 0;
+            for (JsonNode n : JSON.readTree(merge(null, refs))) {
+                if (!n.path("ref").asText().startsWith("chat_message:")) continue;
+                if (!userSource(n) || !n.path("text").asText().strip().equals(quote)) return false;
+                messages++;
+            }
+            return messages == 1;
+        } catch (Exception ignored) { return false; }
+    }
+
     private static boolean userSource(JsonNode ref) {
         return "user".equals(ref.path("role").asText())
                 && ref.path("ref").asText("").startsWith("chat_message:");

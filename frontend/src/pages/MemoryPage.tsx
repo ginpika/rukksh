@@ -42,7 +42,7 @@ function Preview({ node, galaxy, choose, inspect }: {
     </header>
     <h3>{node.title}</h3>
     {'state' in node && <small>{[node.subtitle, node.state, node.due && '即将到期'].filter(Boolean).join(' · ')}</small>}
-    {node.kind === 'long' && <>
+    {'item' in node && <>
       <p>{node.item.body}</p>
       <small>记住于 {time(node.date)}</small>
       <button className="mg-action" onClick={() => inspect(node.item.id)}>查看详情<AppIcon name="arrow-right" size={14} /></button>
@@ -101,7 +101,7 @@ export default function MemoryPage() {
   useEffect(() => {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)])
-    const titles = ['长期记忆', '短期记忆', '知识图谱', '智能体']
+    const titles = ['会话与长期记忆', '短期记忆', '知识图谱', '智能体']
     Promise.allSettled([
       memoryItems(undefined, signal), galaxyWork(signal), memoryTopology(signal).then(graph => {
         if (!Array.isArray(graph?.nodes) || !Array.isArray(graph?.edges)) throw new Error('未取得图谱数据，请检查后端版本')
@@ -164,7 +164,8 @@ export default function MemoryPage() {
   const rowMeta = (n: Entry) => {
     if (n.kind === 'entity') return n.subtitle
     if (n.kind === 'short') return n.subtitle + ' · ' + n.state
-    return galaxy.names.get(n.item.agentId ?? '') ?? ownerNames[n.item.owner ?? ''] ?? '未绑定 Agent'
+    const owner = galaxy.names.get(n.item.agentId ?? '') ?? ownerNames[n.item.owner ?? ''] ?? '未绑定 Agent'
+    return types[n.kind] + ' · ' + owner
   }
 
   useEffect(() => {
@@ -188,7 +189,7 @@ export default function MemoryPage() {
   return <main className="mem-galaxy-page">
     <header className="memory-heading">
       <div><h2>记忆星云</h2>
-        <small>{data.now ? `${galaxy.agents.size} 个星系 · ${galaxy.longCount} 条有效记忆 · 近 7 天新增 ${galaxy.recent} 条` : loading ? '正在读取记忆…' : '记忆暂不可用'}</small>
+        <small>{data.now ? `${galaxy.agents.size} 个星系 · ${galaxy.itemCount} 条有效记忆 · 近 7 天新增 ${galaxy.recent} 条` : loading ? '正在读取记忆…' : '记忆暂不可用'}</small>
       </div>
       <nav>
         <button onClick={refresh} disabled={loading} aria-label="刷新星云" title="刷新星云"><AppIcon name={loading ? 'loading' : 'refresh'} /></button>
@@ -237,8 +238,9 @@ export default function MemoryPage() {
           <summary aria-label="如何阅读星云" title="如何阅读星云"><AppIcon name="about" size={15} /></summary>
           <div>
             <strong>阅读星云</strong>
+            <p>短期记忆包含近期输入和工作项。会话记忆限来源会话或任务。长期记忆可在授权范围内跨会话使用。</p>
             <p>实线连接知识关系和记忆来源，虚线表示归属同一智能体、会话或任务。</p>
-            <p>空心蓝点表示已结束的工作项。橙色外圈表示 7 天内到期。</p>
+            <p>近期输入最多保留 3 条，最长 24 小时。空心蓝点是历史工作项，不计入有效记忆。橙色外圈表示 7 天内到期。</p>
             <p>点击节点查看关联，点击智能体筛选。拖动旋转，滚轮或双指缩放，放大后拖动平移。</p>
           </div>
         </details>
@@ -268,15 +270,15 @@ export default function MemoryPage() {
               <button className="mem-galaxy-result" data-kind={n.kind}
                 onPointerEnter={() => setHover(n.id)} onPointerLeave={() => setHover(null)}
                 onFocus={() => setHover(n.id)} onBlur={() => setHover(null)}
-                onClick={() => n.kind === 'long' ? setSelectedId(n.item.id) : choose(n)}>
+                onClick={() => 'item' in n ? setSelectedId(n.item.id) : choose(n)}>
                 <i data-kind={n.kind} /><div>
                   <strong title={n.title}>{n.title}</strong>
-                  {n.kind === 'long' && n.item.title && <p>{n.item.body}</p>}
-                  <div><span>{rowMeta(n)}</span>{n.kind === 'long' && n.item.pinned && <b>已固定</b>}{n.due && <em>即将到期</em>}
+                  {'item' in n && n.item.title && <p>{n.item.body}</p>}
+                  <div><span>{rowMeta(n)}</span>{'item' in n && n.item.pinned && <b>已固定</b>}{n.due && <em>即将到期</em>}
                     <time title={time(n.date)}>{n.date ? dateLabel.format(n.date) : ''}</time></div>
                 </div>
               </button>
-              {n.kind === 'long' && <button className="mg-locate" aria-label={'查看关联 · ' + n.title} title="查看关联" onClick={() => choose(n)}><AppIcon name="graph" size={14} /></button>}
+              {'item' in n && <button className="mg-locate" aria-label={'查看关联 · ' + n.title} title="查看关联" onClick={() => choose(n)}><AppIcon name="graph" size={14} /></button>}
               </div>)}
             {!visible.length && <p>{loading ? '读取中…' : filtering ? '没有匹配的条目' : '暂无条目'}</p>}
           </div>

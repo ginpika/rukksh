@@ -52,6 +52,9 @@ public class WebBrowserService {
         final BrowserContext context;
         final Page page;
         BrowserFrames frames;
+        long metadataDue;
+        String observedUrl;
+        String observedTitle;
         boolean blocked;
         int status;
         long touched = System.currentTimeMillis();
@@ -137,7 +140,8 @@ public class WebBrowserService {
         BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(headless)
                 .setTimeout(30_000).setChromiumSandbox(true)
                 .setIgnoreDefaultArgs(List.of("--enable-automation"))
-                .setArgs(List.of("--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled", "--window-size=1280,800"));
+                .setArgs(List.of("--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled",
+                        "--window-size=1280,800", "--mute-audio"));
         if (!proxyServer.isBlank()) options.setProxy(proxyServer);
         Path resolvedExecutable = null;
         if (!executable.isBlank()) {
@@ -183,18 +187,54 @@ public class WebBrowserService {
                 .setAcceptDownloads(false).setServiceWorkers(ServiceWorkerPolicy.BLOCK));
         context.route("**/*", route -> {
             try {
-                String method = route.request().method();
-                if (!Set.of("GET", "HEAD", "OPTIONS").contains(method)) { route.abort(); return; }
+                if (!policy.allowsRequest(route.request())) { route.abort(); return; }
                 policy.validate(route.request().url());
                 route.resume();
             } catch (Exception e) { route.abort(); }
         });
         context.routeWebSocket("**/*", socket ->
                 socket.close(new WebSocketRoute.CloseOptions().setCode(1008).setReason("Read-only browser")));
-        context.addInitScript("window.RTCPeerConnection = undefined;");
+        // One Dashboard tab owns one Page. A regular click must not disappear into
+        // a popup that the context immediately closes. Keep unsolicited popups blocked.
+        context.addInitScript("""
+                window.RTCPeerConnection = undefined;
+                if (window === window.top) {
+                  window.addEventListener('click', event => {
+                    if (!event.isTrusted || event.button !== 0) return;
+                    const link = event.composedPath().find(el => el instanceof HTMLAnchorElement);
+                    if (!link || link.hasAttribute('download') || !/^https?:$/.test(link.protocol)) return;
+                    if (link.target || document.querySelector('base[target]')?.target) link.target = '_self';
+                    // Let Chromium load the full watch document. YouTube's client router
+                    // can otherwise leave an empty player in a read-only session.
+                    if ((location.hostname === 'www.youtube.com' || location.hostname === 'm.youtube.com')
+                        && link.origin === location.origin && link.pathname === '/watch') {
+                      event.stopImmediatePropagation();
+                    }
+                  }, true);
+                  window.addEventListener('submit', event => {
+                    if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return;
+                    event.target.target = '_self';
+                    if (event.submitter?.hasAttribute('formtarget')) event.submitter.formTarget = '_self';
+                  }, true);
+                  const open = window.open;
+                  window.open = function(url, target, features) {
+                    if (['_self', '_parent', '_top'].includes(target)) return open.call(window, url, target, features);
+                    const event = window.event;
+                    if (url && event?.isTrusted && (event.type === 'click' || event.key === 'Enter')) {
+                      const dest = new URL(url, document.baseURI);
+                      if (/^https?:$/.test(dest.protocol) && !dest.username && !dest.password) location.assign(dest.href);
+                    }
+                    return null;
+                  };
+                }
+                """);
         context.setDefaultTimeout(8_000);
         context.setDefaultNavigationTimeout(25_000);
         Session session = new Session(owner, chat, shared, context);
+        session.page.onFrameNavigated(frame -> {
+            if (frame == session.page.mainFrame()) session.metadataDue = System.currentTimeMillis() + 300;
+        });
+        session.page.onLoad(page -> session.metadataDue = System.currentTimeMillis() + 1000);
         session.page.onResponse(response -> {
             if (response.request().isNavigationRequest() && response.request().frame() == session.page.mainFrame()) session.status = response.status();
         });
@@ -277,12 +317,17 @@ public class WebBrowserService {
     }
 
     public BrowserFrames.Reader watch(String userOwner, String browserId) {
+        return watch(userOwner, browserId, false);
+    }
+
+    public BrowserFrames.Reader watch(String userOwner, String browserId, boolean audio) {
         return execute(() -> {
             Session s = sessions.get(browserId);
             if (s == null || !isHumanAccessible(s, userOwner))
                 throw new IllegalArgumentException("浏览器会话不存在或不属于当前用户");
             if (s.frames == null) s.frames = new BrowserFrames(s.page);
-            BrowserFrames.Reader reader = s.frames.subscribe();
+            BrowserFrames.Reader reader = s.frames.subscribe(audio);
+            s.metadataDue = System.currentTimeMillis() + 1000;
             if (!pumping) {
                 pumping = true;
                 worker.execute(this::pumpFrames);
@@ -299,7 +344,10 @@ public class WebBrowserService {
             expire();
             for (Session s : sessions.values()) {
                 if (s.frames == null) continue;
-                if (s.frames.watching()) active = s;
+                if (s.frames.watching()) {
+                    active = s;
+                    if (s.metadataDue > 0 && System.currentTimeMillis() >= s.metadataDue) refreshMetadata(s);
+                }
                 else stopFrames(s);
             }
             if (active != null) active.page.waitForTimeout(8);
@@ -309,6 +357,27 @@ public class WebBrowserService {
         } finally {
             pumping = active != null && !worker.isShutdown();
             if (pumping) worker.execute(this::pumpFrames);
+        }
+    }
+
+    // A client-side route or a delayed video title can settle after the input response.
+    // Update the address and verification state without another screenshot or user action.
+    private void refreshMetadata(Session s) {
+        s.metadataDue = 0;
+        if (!hasListeners()) return;
+        try {
+            var view = inputView(s, "read");
+            if (Objects.equals(view.url(), s.observedUrl) && Objects.equals(view.title(), s.observedTitle)
+                    && s.blocked == view.blocked()) return;
+            policy.validate(view.url());
+            s.observedUrl = view.url();
+            s.observedTitle = view.title();
+            s.blocked = view.blocked();
+            publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "metadata", s.id, s.chat,
+                    s.ownerKind(), "system", s.agentId(), "metadata", "", null, null,
+                    view.url(), view.title(), s.shared, s.blocked, null, System.currentTimeMillis()));
+        } catch (PlaywrightException | IllegalArgumentException ignored) {
+            // A new navigation will schedule its own read. Never stop the live frames for this.
         }
     }
 
@@ -509,6 +578,8 @@ public class WebBrowserService {
             boolean needScreen = requestScreenshot || (!streaming && hasListeners());
             WebDtos.BrowserView view = observeAfterAction(s, command, streaming, needScreen);
             if (!view.url().equals(checkedUrl) && !view.url().equals("about:blank")) policy.validate(view.url());
+            s.observedUrl = view.url();
+            s.observedTitle = view.title();
             s.blocked = view.blocked();
             long now = System.currentTimeMillis();
             s.lastAction = command.action();
@@ -673,6 +744,8 @@ public class WebBrowserService {
         String start = body.substring(0, Math.min(1200, body.length())).toLowerCase();
         return url.contains("/sorry/") || title.toLowerCase().matches(".*(just a moment|access denied|security check|captcha).*" )
                 || start.contains("our systems have detected unusual traffic")
+                || start.contains("请登录，以便我们确认你不是聊天机器人")
+                || start.contains("sign in to confirm you’re not a bot") || start.contains("sign in to confirm you're not a bot")
                 || start.contains("verify you are human") || start.contains("checking your browser before accessing");
     }
 
@@ -814,7 +887,16 @@ public class WebBrowserService {
 
     @PreDestroy
     public void close() {
-        try { worker.submit(() -> { sessions.values().forEach(this::stopFrames); if (playwright != null) playwright.close(); }).get(10, TimeUnit.SECONDS); }
+        try {
+            worker.submit(() -> {
+                try {
+                    sessions.values().forEach(this::stopFrames);
+                    if (browser != null) browser.close();
+                } finally {
+                    if (playwright != null) playwright.close();
+                }
+            }).get(10, TimeUnit.SECONDS);
+        }
         catch (Exception ignored) { }
         worker.shutdownNow();
     }

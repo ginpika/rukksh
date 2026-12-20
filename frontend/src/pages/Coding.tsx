@@ -31,8 +31,9 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
   const [localKey] = useState(codingRequestKey)
   const chatSessionId = home?.chatSessionId || params.get('chat') || undefined
   const requestedAgent = homeAgent || params.get('agent') || CORE_AGENT_ID
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const closeProjectPicker = useCallback(() => setPickerOpen(false), [])
+  const [picker, setPicker] = useState<'closed' | 'loading' | 'ready' | { error: string }>('closed')
+  const pickerError = typeof picker === 'object' ? picker.error : ''
+  const closeProjectPicker = useCallback(() => setPicker('closed'), [])
   const [projects, setProjects] = useState<CodingProject[]>([])
   const [projectsLoaded, setProjectsLoaded] = useState(false)
   const [workspaces, setWorkspaces] = useState<CodingWorkspace[]>([])
@@ -66,6 +67,20 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
     setLoading(false)
   }, [homeAgent, boundProject])
   useEffect(() => { void load() }, [load])
+  // 工作空间设置可能已在另一个标签页修改。切换时只刷新目录相关信息，保留正在进行的编程会话。
+  useEffect(() => {
+    if (picker !== 'loading') return
+    let current = true
+    void Promise.all([codingProjects(), codingWorkspaces()]).then(([nextProjects, nextWorkspaces]) => {
+      if (!current) return
+      setProjects(nextProjects)
+      setWorkspaces(nextWorkspaces)
+      setPicker('ready')
+    }).catch(reason => {
+      if (current) setPicker({ error: `刷新项目和工作空间失败：${codingError(reason)}` })
+    })
+    return () => { current = false }
+  }, [picker])
   const runId = params.get('run') || ''
   const requestedGlobalProject = params.get('globalProject') || ''
   const selectingProject = params.has('start')
@@ -75,7 +90,7 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
   const projectId = useMemo(() => boundProject ? bound : resolveCodingProject(params, runs, homeAgent ? '' : readCodingProject()),
     [params, runs, bound, boundProject, homeAgent])
   const project = projects.find(item => item.id === projectId && (explicitProject || item.enabled))
-  useLayoutEffect(() => { setPickerOpen(false) }, [project?.id, selectingProject, workspaceId, directory])
+  useLayoutEffect(() => { setPicker('closed') }, [project?.id, selectingProject, workspaceId, directory])
   useEffect(() => {
     if (!homeAgent && !loading && project?.enabled && !project.recentHidden && caps) rememberCodingProject(project.id)
   }, [loading, project, caps, homeAgent])
@@ -86,7 +101,7 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
   }, [loading, projectsLoaded, projects])
   const open = (item: CodingProject) => {
     if (isCurrent && !isCurrent()) return
-    setPickerOpen(false)
+    setPicker('closed')
     setProjects(previous => [item, ...previous.filter(p => p.id !== item.id)])
     if (item.id === project?.id) return
     setDraft(null)
@@ -134,13 +149,13 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
     activeProjectId={project?.id}
     initialWorkspace={workspaceId}
     initialDirectory={directory}
-    loading={loading}
+    loading={loading || picker === 'loading'}
     menuHost={menuHost}
-    enabled={caps?.enabled === true}
-    error={error || projectError}
+    enabled={caps?.enabled === true && !pickerError}
+    error={pickerError || error || projectError}
     onOpen={open}
     onRemoveRecent={removeRecent}
-    onReload={load}
+    onReload={pickerError ? async () => setPicker('loading') : load}
   />
   return (
     <PortalAppearanceContext.Provider value="coding-popover rukksh-surface">
@@ -159,7 +174,7 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
         </header>}
         {project && caps ? <CodingStudio
           home={!!home}
-          draftKey={JSON.stringify(runId ? [project.id, runId] : [project.id, localKey, requestedAgent, chatSessionId])}
+          draftKey={JSON.stringify(runId ? [project.id, runId] : [project.id, localKey, homeAgent, chatSessionId])}
           paused={!!home?.paused}
           chatSessionId={chatSessionId}
           members={roster}
@@ -177,9 +192,9 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
           initialDraft={draft?.projectId === project.id ? draft : undefined}
           loadError={error}
           onReload={load}
-          onChooseProject={() => setPickerOpen(true)}
+          onChooseProject={() => { if (picker === 'closed') setPicker('loading') }}
           onCloseProjectPicker={closeProjectPicker}
-          projectPicker={pickerOpen ? renderProjectPicker : undefined}
+          projectPicker={picker !== 'closed' ? renderProjectPicker : undefined}
           onSelectRun={(id, seed, agentId) => {
             if (isCurrent && !isCurrent()) return
             setDraft(seed ? { ...seed, projectId: project.id } : null)

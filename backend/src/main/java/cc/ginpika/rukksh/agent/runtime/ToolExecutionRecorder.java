@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.agent.runtime;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
+
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEvent;
 import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventBus;
@@ -92,7 +94,8 @@ public class ToolExecutionRecorder {
                         name, softError);
             } else {
                 store.finish(id, ToolExecutionStore.STATUS_DONE,
-                        ClientEnvironmentTool.NAME.equals(name) ? ClientEnvironmentTool.REDACTED : summarize(result), null);
+                        ClientEnvironmentTool.NAME.equals(name) ? ClientEnvironmentTool.REDACTED :
+                                ConversationTools.handles(name) || "manage_project".equals(name) ? ConversationTools.REDACTED : summarize(result), null);
                 publish(sessionId, RuntimeEventType.TOOL_COMPLETED, name, idemKey, null);
                 recordCognitiveSignal(sessionId, taskId,
                         cc.ginpika.rukksh.ai.memory.evolution.CognitiveEvolutionStore.SIG_TOOL_RECOVERY,
@@ -112,7 +115,7 @@ public class ToolExecutionRecorder {
         }
     }
 
-    /** 识别工具以字符串/JSON 返回的软失败（而非未捕获异常），避免所有工具报错被误记为 STATUS_DONE。 */
+    /** Older JSON adapters still report structured status in their payload. Plain text is data. */
     static ToolResult.Status legacyStatus(String result) {
         if (result == null || result.isBlank()) {
             return ToolResult.Status.DONE;
@@ -122,21 +125,13 @@ public class ToolExecutionRecorder {
             try {
                 var value = JSON.readTree(trimmed);
                 String state = value.path("status").asText("").toLowerCase(java.util.Locale.ROOT);
-                if (value.path("status").asInt(0) >= 400 && value.has("error")) return ToolResult.Status.FAILED;
+                if (value.hasNonNull("error") && (state.isBlank() || value.path("status").asInt(0) >= 400)) return ToolResult.Status.FAILED;
                 if ("denied".equals(state)) return ToolResult.Status.DENIED;
                 if ("cancelled".equals(state)) return ToolResult.Status.CANCELLED;
                 if ("uncertain".equals(state)) return ToolResult.Status.UNCERTAIN;
                 if (java.util.Set.of("failed","denied","unavailable","error","cancelled","uncertain").contains(state)
                         || value.path("success").isBoolean() && !value.path("success").asBoolean()) return ToolResult.Status.FAILED;
             } catch (java.io.IOException ignored) { /* legacy plain text */ }
-        }
-        if (trimmed.startsWith("编程任务操作失败") || trimmed.startsWith("项目工具参数无效")
-                || trimmed.startsWith("当前会话未启用记忆") || trimmed.startsWith("当前身份或自主策略")
-                || trimmed.startsWith("未知工具:") || trimmed.startsWith("未知记忆工具:")
-                || trimmed.startsWith("工具执行失败：") || trimmed.startsWith("参数校验失败")
-                || trimmed.startsWith("参数无效") || trimmed.startsWith("工具参数必须")
-                || trimmed.startsWith("无权改写该条目") || trimmed.startsWith("无权遗忘该条目")) {
-            return ToolResult.Status.FAILED;
         }
         return ToolResult.Status.DONE;
     }

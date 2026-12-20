@@ -14,7 +14,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -24,22 +23,26 @@ import org.springframework.stereotype.Component;
  * <ol>
  *   <li>显式 {@code @成员名} 永远最高优先级——支持中文与英文名，按名字最长优先匹配防前缀误伤；</li>
  *   <li>无显式点名时按群聊策略（{@code auto} / {@code all} / {@code round_robin} / {@code mention}）调度：
- *       {@code auto} 使用一次极短的 JSON 路由调用从名册中挑出 1–2 位最相关成员（模型不可用时自动退回角色/关键词匹配）；</li>
- *   <li>成员发言后若显式 {@code @另一成员}，在 {@code maxHops} 护栏内自动接力，否则自然把话筒还给用户；</li>
- *   <li>任何被点到但认为无增量信息的成员可输出 {@code [PASS]} 静默让过，不污染共享时间线。</li>
+ *       {@code auto} 使用一次极短的 JSON 路由调用从名册中挑出 1–2 位最相关成员（模型不可用时按成员职责语义匹配，无法判断则轮询）；</li>
+ *   <li>成员请求交给指定成员，在 {@code maxHops} 护栏内自动接力，否则自然把话筒还给用户；</li>
+ *   <li>任何被点到但认为无增量信息的成员可通过 finish_turn 静默让过，不污染共享时间线。</li>
  * </ol>
  */
 @Component
 public class GroupFloorScheduler {
+    private cc.ginpika.rukksh.ai.core.util.SemanticRanker ranker =
+            cc.ginpika.rukksh.ai.core.util.SemanticRanker.DISABLED;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setRanker(cc.ginpika.rukksh.ai.core.util.SemanticRanker ranker) {
+        this.ranker = ranker;
+    }
+
 
     private static final Logger log = LoggerFactory.getLogger(GroupFloorScheduler.class);
     public static final int DEFAULT_MAX_HOPS = 4;
     public static final int MAX_HOPS_CEILING = 8;
     private static final int AUTO_MAX_SPEAKERS = 2;
-
-    private static final Pattern PASS_PATTERN = Pattern.compile(
-            "^(?:\\[PASS]|【PASS】|\\(PASS\\)|PASS)(?:[\\s。.!！:：\\-—].*)?$",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     private static final String ROUTER_SYSTEM = """
             你是多智能体群聊的轻量化发言调度器。
@@ -141,32 +144,12 @@ public class GroupFloorScheduler {
         };
     }
 
-    /**
-     * 某位成员发言结束后，判断是否通过显式 {@code @成员名} 把话筒接力给另一位成员。
-     */
-    public Optional<AgentRow> selectNextHandoff(String lastSpeakerId, String replyText, List<AgentRow> members,
-                                                Map<String, Integer> speakCounts, int hopsSoFar, int maxHops) {
-        if (hopsSoFar >= maxHops || replyText == null || replyText.isBlank()) {
+    /** Only a structured decision can transfer the floor. Recheck the roster and the hop budget. */
+    public Optional<AgentRow> selectNextHandoff(String speaker, String recipient, List<AgentRow> members,
+                                               Map<String,Integer> counts, int hops, int maxHops) {
+        if (recipient==null || recipient.equals(speaker) || hops>=maxHops || counts.getOrDefault(recipient,0)>=2)
             return Optional.empty();
-        }
-        List<AgentRow> mentioned = parseMentions(replyText, members, lastSpeakerId);
-        for (AgentRow candidate : mentioned) {
-            // 同一轮内单成员最多被接力 2 次，防止两个成员互相 @ 死循环
-            int spoken = speakCounts.getOrDefault(candidate.id(), 0);
-            if (spoken < 2) {
-                return Optional.of(candidate);
-            }
-        }
-        return Optional.empty();
-    }
-
-    /** 检测成员是否主动选择静默让过（[PASS]）。 */
-    public static boolean isPass(String replyText) {
-        if (replyText == null || replyText.isBlank()) {
-            return true;
-        }
-        String trimmed = replyText.strip();
-        return trimmed.length() <= 40 && PASS_PATTERN.matcher(trimmed).matches();
+        return members.stream().filter(m -> recipient.equals(m.id())).findFirst();
     }
 
     public static int clampMaxHops(Integer requested) {
@@ -261,27 +244,15 @@ public class GroupFloorScheduler {
         }
     }
 
-    /** 确定性回退：优先匹配输入中提及的成员名/角色关键词，否则轮询下一位。 */
+    /** No free-text member-name triggers. Only explicit mentions bypass automatic routing. */
     private List<AgentRow> deterministicFallback(String userInput, List<AgentRow> members,
                                                  List<GroupMessageRow> recentMessages) {
-        String lower = userInput == null ? "" : userInput.toLowerCase(Locale.ROOT);
-        List<AgentRow> matched = new ArrayList<>();
-        for (AgentRow m : members) {
-            boolean hitName = m.name() != null && !m.name().isBlank()
-                    && lower.contains(m.name().toLowerCase(Locale.ROOT));
-            boolean hitRole = m.role() != null && m.role().length() >= 2
-                    && lower.contains(m.role().toLowerCase(Locale.ROOT));
-            if (hitName || hitRole) {
-                matched.add(m);
-                if (matched.size() >= AUTO_MAX_SPEAKERS) {
-                    break;
-                }
-            }
-        }
-        if (!matched.isEmpty()) {
-            return matched;
-        }
-        return List.of(nextRoundRobin(members, recentMessages));
+        var scores = ranker.scores(userInput, members.stream().map(m ->
+                java.util.Objects.toString(m.role(), "") + " " + java.util.Objects.toString(m.note(), "")).toList());
+        return scores.entrySet().stream().sorted(Map.Entry.<Integer,Double>comparingByValue().reversed()
+                        .thenComparing(Map.Entry::getKey))
+                .findFirst().map(hit -> List.of(members.get(hit.getKey())))
+                .orElseGet(() -> List.of(nextRoundRobin(members, recentMessages)));
     }
 
     private static AgentRow nextRoundRobin(List<AgentRow> members, List<GroupMessageRow> recentMessages) {

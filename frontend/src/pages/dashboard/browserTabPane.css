@@ -423,6 +423,13 @@
   white-space: nowrap;
 }
 
+.cb-address__external {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-right: -7px;
+}
+
 .cb-copilot-badge {
   display: inline-flex;
   align-items: center;

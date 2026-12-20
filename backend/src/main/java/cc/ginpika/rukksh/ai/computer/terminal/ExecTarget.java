@@ -66,9 +66,10 @@ public interface ExecTarget {
      * 少数精简镜像没有 {@code timeout}，命令会以 127 失败并把原因如实回给模型。
      */
     static String wrap(String workdir, String command, long timeoutMs) {
+        // 目录消失时必须中止整个脚本，避免分号后的命令在登录目录继续执行。
         String body = blank(workdir)
                 ? command
-                : "cd -- " + quote(workdir) + " && " + command;
+                : "cd -- " + quote(workdir) + " || exit 72; " + command;
         long seconds = Math.max(1L, timeoutMs / 1000L);
         return "timeout -k 5 " + seconds + " sh -lc " + quote(body);
     }

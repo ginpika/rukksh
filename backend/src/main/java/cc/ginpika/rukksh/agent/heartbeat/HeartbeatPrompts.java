@@ -42,6 +42,6 @@ public final class HeartbeatPrompts {
             - 想看某次执行之前做过什么，用 read_subagent_run 按执行 id 翻它的过程。
             - 你自己不写知识库：写库要有依据，那是有依据的执行的事。
 
-            这一拍什么也不值得做，就直说「本轮无需动作」，不要为了忙而忙。
+            这一拍什么也不值得做，就单独调用 finish_turn(action=no_action)，不要为了忙而忙。
             """;
 }

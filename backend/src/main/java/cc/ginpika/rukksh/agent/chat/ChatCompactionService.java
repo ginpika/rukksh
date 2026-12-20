@@ -9,12 +9,13 @@ import cc.ginpika.rukksh.ai.runtime.ContextCompactor;
 import cc.ginpika.rukksh.config.ContextProps;
 import cc.ginpika.rukksh.config.SettingsService;
 import cc.ginpika.rukksh.shared.error.DomainException;
+import cc.ginpika.rukksh.stats.TokenUsageService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.annotation.PreDestroy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -40,7 +41,6 @@ import org.springframework.stereotype.Service;
 public class ChatCompactionService {
 
     private static final Logger log = LoggerFactory.getLogger(ChatCompactionService.class);
-    private static final int SUMMARY_MAX_TOKENS = 1_600;
     private static final int AUTO_COMPACT_MIN_HISTORY_TURNS = 6;
 
     public record Checkpoint(long cutoffMessageId, String summary, int compactedCount, long updatedAt) {}
@@ -120,13 +120,16 @@ public class ChatCompactionService {
         if (cp == null || cp.cutoffMessageId() <= 0 || cp.summary().isBlank()) {
             return null;
         }
-        ContextFragment fragment = ContextFragment.reminder(
+        return new ContextPlan.Stage(currentTurnId, cp.cutoffMessageId(), currentTurnId,
+                cp.cutoffMessageId(), handoff(cp), Math.max(2, props.getCompressKeepTurns()), currentTurnId);
+    }
+
+    private static ContextFragment handoff(Checkpoint cp) {
+        return ContextFragment.reminder(
                 ContextFragment.Layer.TASK,
                 ContextPlan.CONTINUATION_SOURCE,
                 ContextFragment.Trust.DATA,
                 ContextCompactor.formatHandoff(cp.summary(), cp.compactedCount()));
-        return new ContextPlan.Stage(currentTurnId, cp.cutoffMessageId(), currentTurnId,
-                cp.cutoffMessageId(), fragment, Math.max(2, props.getCompressKeepTurns()), currentTurnId);
     }
 
     /**
@@ -136,6 +139,11 @@ public class ChatCompactionService {
      * <p>三段式无锁设计：短读收集待压缩消息 → 事务外调用 LLM 生成摘要 → 短写落库检查点。
      */
     public Checkpoint compact(String sessionId, int keepTurns) {
+        return compact(sessionId, keepTurns, null);
+    }
+
+    private Checkpoint compact(String sessionId, int keepTurns, ContextPlan.ReplayBudget budget) {
+        boolean automatic = budget != null;
         CompactionScope scope = captureScope(sessionId);
         HubSessionStore.HubRow row = sessions.findById(sessionId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + sessionId));
@@ -147,82 +155,84 @@ public class ChatCompactionService {
         Checkpoint existing = checkpoint(scope.stage(), sceneId == null ? scope.boundary() : 0);
         long prevCutoff = existing == null ? 0L : existing.cutoffMessageId();
 
+        if (automatic && (!row.autoCompact() || !Objects.equals(budget.sceneId(), sceneId)
+                || budget.revision() != scope.revision() || budget.cutoff() != prevCutoff)) return null;
+
         String agentId = ChatSessionService.ownerOf(row.agentId());
-        Set<Long> visible = null;
-        if (sources != null) {
-            visible = sources.segmentMessageIds(sessionId, agentId, row.projectId(), sceneId, scope.boundary());
-        }
-        Set<Long> visibleFinal = visible;
+        Set<Long> visible = sources == null ? null
+                : sources.segmentMessageIds(sessionId, agentId, row.projectId(), sceneId, scope.boundary());
 
         List<TurnStore.TurnRow> completed = turnStore.turns(sessionId).stream()
                 .filter(t -> t.triggerMessageId() != null && t.replyMessageId() != null)
                 .filter(t -> sceneId == null ? t.sceneId() == null : sceneId.equals(t.sceneId()))
                 .filter(t -> t.triggerMessageId() > prevCutoff && t.replyMessageId() > prevCutoff)
                 .filter(t -> sceneId != null || t.triggerMessageId() > scope.boundary())
-                .filter(t -> visibleFinal == null
-                        || (visibleFinal.contains(t.triggerMessageId()) && visibleFinal.contains(t.replyMessageId())))
+                .filter(t -> visible == null
+                        || (visible.contains(t.triggerMessageId()) && visible.contains(t.replyMessageId())))
                 .toList();
 
         int keep = Math.max(1, keepTurns);
-        if (completed.size() <= keep) {
-            return existing;
+        if (completed.size() <= keep) return null;
+        long after = sceneId == null ? Math.max(prevCutoff, scope.boundary()) : prevCutoff;
+        var rows = messages.listBySessionAfter(sessionId, after).stream()
+                .filter(m -> visible == null || visible.contains(m.id())).toList();
+        if (automatic) {
+            long threshold = props.compactThreshold(budget.availableTokens());
+            if (completed.size() < AUTO_COMPACT_MIN_HISTORY_TURNS
+                    && budget.historyTokens() < threshold * 115 / 100) return null;
+            // 按整轮保留约三成历史正文，至少两轮。避免短问答被压到只剩两句。
+            long tail = 0;
+            int cursor = rows.size() - 1;
+            while (keep < completed.size() - 1) {
+                long start = completed.get(completed.size() - keep - 1).triggerMessageId();
+                while (cursor >= 0 && rows.get(cursor).id() >= start) {
+                    tail += replayCost(rows.get(cursor--), row.contextTrace());
+                }
+                if (tail > budget.historyTokens() * 3 / 10) break;
+                keep++;
+            }
         }
         List<TurnStore.TurnRow> toCompact = completed.subList(0, completed.size() - keep);
-        // cutoff 取被压缩末轮的 replyMessageId（整轮结束边界），彻底修复旧版用 triggerMessageId 导致助手回复重复压缩的 off-by-one Bug
-        TurnStore.TurnRow lastCompacted = toCompact.getLast();
-        long newCutoff = Math.max(lastCompacted.triggerMessageId(), lastCompacted.replyMessageId());
+        long newCutoff = toCompact.getLast().replyMessageId();
+        if (completed.get(toCompact.size()).triggerMessageId() <= newCutoff) return null;
 
-        // 仅收录属于本批待压缩 Turn 且仍可见（未撤回、同场景、同分支）的消息，附带精简 tool_rounds 摘要
-        Set<Long> compactTurnMessageIds = new java.util.HashSet<>();
-        for (TurnStore.TurnRow t : toCompact) {
-            compactTurnMessageIds.add(t.triggerMessageId());
-            compactTurnMessageIds.add(t.replyMessageId());
-        }
-        long after = sceneId == null ? Math.max(prevCutoff, scope.boundary()) : prevCutoff;
-        List<ChatMessageStore.MessageRow> allMsgs = messages.listBySessionAfter(sessionId, after);
-        Set<String> compactTurnKeys = new java.util.HashSet<>();
-        List<JsonNode> oldNodes = new ArrayList<>();
-        for (ChatMessageStore.MessageRow m : allMsgs) {
-            if (m.id() <= prevCutoff) continue;
+        // 按回复边界分组，将可回放的旁路消息、分支复制的旧问答、轮内插话也纳入摘要。
+        List<String> batches = new ArrayList<>();
+        StringBuilder turn = new StringBuilder();
+        int count = 0;
+        long replaced = existing == null ? 0 : handoffCost(existing);
+        for (var m : rows) {
             if (m.id() > newCutoff) break;
-            if (visibleFinal != null && !visibleFinal.contains(m.id())) continue;
-            boolean inTurn = compactTurnMessageIds.contains(m.id());
-            if (inTurn && "user".equals(m.role()) && m.meta() != null
-                    && m.meta().startsWith(ChatMessageStore.STEER_TURN_PREFIX)) {
-                compactTurnKeys.add(m.meta());
+            String content = messageText(m);
+            String digest = summarizeToolRounds(m.toolRounds());
+            turn.append("\n[message:").append(m.id()).append(" ").append(m.role()).append("] ")
+                    .append(content).append('\n');
+            if (!digest.isBlank()) turn.append(digest).append('\n');
+            count++;
+            replaced += replayCost(m, row.contextTrace());
+            if (m.id().equals(toCompact.get(batches.size()).replyMessageId())) {
+                batches.add(turn.toString());
+                turn.setLength(0);
             }
-            boolean interjection = (ChatMessageStore.KIND_STEER.equals(m.kind())
-                    || ChatMessageStore.KIND_STEER_REPLY.equals(m.kind())) && compactTurnKeys.contains(m.meta());
-            boolean inSceneTurn = inTurn || interjection
-                    || (sceneId == null && ("scene_summary".equals(m.kind())
-                        || ChatMessageStore.KIND_SUBAGENT.equals(m.kind())
-                        || ChatMessageStore.KIND_SUBAGENT_BATCH.equals(m.kind())));
-            if (!inSceneTurn) continue;
-            String content = m.content() == null ? "" : m.content();
-            String toolDigest = summarizeToolRounds(m.toolRounds());
-            if (!toolDigest.isEmpty()) {
-                content = content.isEmpty() ? toolDigest : toolDigest + "\n" + content;
-            }
-            ObjectNode node = om.createObjectNode()
-                    .put("role", m.role())
-                    .put("content", content);
-            oldNodes.add(node);
         }
-        if (!scope.equals(captureScope(sessionId))) { return null; }
-        if (oldNodes.isEmpty()) { return existing; }
-        String effectiveModelId = resolveModelId(row);
-        var resolved = SettingsService.ResolvedModel.resolve(settings, effectiveModelId);
-        String summary = compactor.compact(resolved.target(), oldNodes,
-                existing == null ? null : existing.summary(), SUMMARY_MAX_TOKENS);
-        if (summary.isBlank()) {
-            return existing;
-        }
-        int totalCompacted = (existing == null ? 0 : existing.compactedCount()) + oldNodes.size();
+        if (batches.size() != toCompact.size() || !turn.isEmpty()) return null;
+        if (automatic && replaced < 1024) return null;
+        var resolved = SettingsService.ResolvedModel.resolve(settings, resolveModelId(row));
+        int window = resolved.contextWindow();
+        int summaryTokens = ContextCompactor.historySummaryBudget(replaced, window);
+        int inputBudget = ContextCompactor.historyInputBudget(window, props.outputReserve(resolved.target()), summaryTokens);
+        String summary = compactor.compactHistory(resolved.target(), batches,
+                existing == null ? null : existing.summary(), inputBudget, summaryTokens,
+                () -> scope.equals(captureScope(sessionId)) && (!automatic || autoEnabled(sessionId)));
+        if (summary.isBlank()) return null;
+        int totalCompacted = (existing == null ? 0 : existing.compactedCount()) + count;
         Checkpoint next = new Checkpoint(newCutoff, summary, totalCompacted, System.currentTimeMillis());
-        if (!save(sessionId, scope, next)) { return null; }
+        long replacement = handoffCost(next);
+        if (automatic && !ContextCompactor.worthSaving(replaced, replacement)) return null;
+        if (!save(sessionId, scope, next, automatic)) return null;
         distillOnCompaction(row, sessionId);
-        log.info("[ctx] compacted session={} scene={} cutoff={} compacted={} summaryChars={}",
-                sessionId, sceneId == null ? 0 : sceneId, newCutoff, totalCompacted, summary.length());
+        log.info("[ctx] compacted session={} scene={} cutoff={} compacted={} summaryChars={} automatic={} before={} after={}",
+                sessionId, sceneId == null ? 0 : sceneId, newCutoff, totalCompacted, summary.length(), automatic, replaced, replacement);
         return next;
     }
 
@@ -242,38 +252,45 @@ public class ChatCompactionService {
         }
     }
 
-    /**
-     * 轮末轻量检查：当真实/估算输入 token 达到高水位时，在后台虚拟线程单飞异步推进一次压缩，
-     * 绝不阻塞当前已完成 Turn 的 SSE 响应返回。
-     */
-    public void compactIfNeeded(String sessionId, long observedTokens, int contextWindow) {
-        if (!props.isCompressHistory() || contextWindow <= 0 || sessionId == null || sessionId.isBlank()) {
-            return;
+    private String messageText(ChatMessageStore.MessageRow m) {
+        String text = Objects.requireNonNullElse(m.content(), "");
+        if (m.attachments() == null) return text;
+        StringBuilder result = new StringBuilder(text);
+        for (var file : ChatAttachments.read(om, m.attachments())) {
+            result.append("\n[附件：").append(file.name()).append("] ");
+            if (!file.image()) result.append(file.value());
         }
-        long percentThreshold = contextWindow * (long) props.getCompactHighWaterPercent() / 100L;
-        long capThreshold = props.getCompactHighWaterTokens();
-        long triggerThreshold = capThreshold > 0 ? Math.min(percentThreshold, capThreshold) : percentThreshold;
-        if (observedTokens < triggerThreshold) {
-            return;
-        }
-        if (!inflight.add(sessionId)) {
-            return; // 该会话已有后台压缩在跑，跳过重复触发
-        }
+        return result.toString();
+    }
+
+    private long replayCost(ChatMessageStore.MessageRow m, boolean trace) {
+        long cost = 4 + TokenUsageService.estimateTokens(messageText(m));
+        if (trace) cost += TokenUsageService.estimateTokens(m.reasoning())
+                + TokenUsageService.estimateTokens(m.toolRounds());
+        return cost;
+    }
+
+    private static long handoffCost(Checkpoint cp) {
+        return 4 + TokenUsageService.estimateTokens(handoff(cp).messages().getFirst().path("content").asText());
+    }
+
+    private boolean autoEnabled(String sessionId) {
+        return Boolean.TRUE.equals(jdbc.query("SELECT COALESCE(auto_compact, 1) FROM hub_session WHERE id = ?",
+                rs -> rs.next() && rs.getBoolean(1), sessionId));
+    }
+
+    public boolean running(String sessionId) {
+        return inflight.contains(sessionId);
+    }
+
+    /** 仅当可回放的历史达到阈值才调度。临时工具结果和动态召回不参与判断。 */
+    public void compactIfNeeded(String sessionId, ContextPlan.ReplayBudget budget) {
+        long threshold = props.compactThreshold(budget.availableTokens());
+        if (!props.isCompressHistory() || threshold <= 0 || budget.historyTokens() < threshold
+                || !inflight.add(sessionId)) return;
         asyncPool.execute(() -> {
             try {
-                Long sceneId = scenes == null ? null : scenes.activeSceneId(sessionId);
-                Checkpoint existing = load(sessionId, sceneId);
-                long prevCutoff = existing == null ? 0L : existing.cutoffMessageId();
-                long uncompacted = turnStore.turns(sessionId).stream()
-                        .filter(t -> t.triggerMessageId() != null && t.replyMessageId() != null)
-                        .filter(t -> sceneId == null ? t.sceneId() == null : sceneId.equals(t.sceneId()))
-                        .filter(t -> t.triggerMessageId() > prevCutoff && t.replyMessageId() > prevCutoff)
-                        .count();
-                int keep = Math.max(2, props.getCompressKeepTurns());
-                if (uncompacted >= Math.max(keep + 1, AUTO_COMPACT_MIN_HISTORY_TURNS)
-                        || (uncompacted > keep && observedTokens >= triggerThreshold * 115L / 100L)) {
-                    compact(sessionId, keep);
-                }
+                compact(sessionId, Math.max(2, props.getCompressKeepTurns()), budget);
             } catch (RuntimeException e) {
                 log.warn("[ctx] async auto-compact skipped for session={}: {}", sessionId, e.getMessage());
             } finally {
@@ -351,7 +368,7 @@ public class ChatCompactionService {
                 }, sessionId);
     }
 
-    private boolean save(String sessionId, CompactionScope scope, Checkpoint checkpoint) {
+    private boolean save(String sessionId, CompactionScope scope, Checkpoint checkpoint, boolean automatic) {
         try {
             String json = om.writeValueAsString(checkpoint);
             if (scope.sceneId() != null) {
@@ -361,15 +378,15 @@ public class ChatCompactionService {
                         AND EXISTS (SELECT 1 FROM hub_session h
                             WHERE h.id = chat_scene.session_id AND h.active_scene_id = chat_scene.id
                             AND COALESCE(h.context_scope_revision, 0) = ?
-                            AND COALESCE(h.context_segment_message_id, 0) = ?)
+                            AND COALESCE(h.context_segment_message_id, 0) = ? AND (? = 0 OR COALESCE(h.auto_compact, 1) = 1))
                         """, json, checkpoint.updatedAt(), scope.sceneId(), sessionId, scope.sceneUpdatedAt(),
-                        scope.stage(), scope.revision(), scope.boundary()) == 1;
+                        scope.stage(), scope.revision(), scope.boundary(), automatic ? 1 : 0) == 1;
             }
             return jdbc.update("""
                     UPDATE hub_session SET context_stage = ?, updated_at = ?
                     WHERE id = ? AND active_scene_id IS NULL AND COALESCE(context_scope_revision, 0) = ?
-                    AND COALESCE(context_segment_message_id, 0) = ? AND context_stage IS ?
-                    """, json, checkpoint.updatedAt(), sessionId, scope.revision(), scope.boundary(), scope.stage()) == 1;
+                    AND COALESCE(context_segment_message_id, 0) = ? AND context_stage IS ? AND (? = 0 OR COALESCE(auto_compact, 1) = 1)
+                    """, json, checkpoint.updatedAt(), sessionId, scope.revision(), scope.boundary(), scope.stage(), automatic ? 1 : 0) == 1;
         } catch (Exception e) {
             throw new IllegalStateException("保存结构化压缩快照失败", e);
         }

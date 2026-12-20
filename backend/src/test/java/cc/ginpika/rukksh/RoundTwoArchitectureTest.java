@@ -217,7 +217,7 @@ class RoundTwoArchitectureTest {
     }
 
     @Test
-    void unifiedGraphMemoryConnectsAcrossSessionsAndSemanticallySupersedesContradictions() {
+    void unifiedGraphIsolatesSessionsAndSemanticallySupersedesLocalContradictions() {
         var ds = TestSqliteDb.dataSource();
         try {
             JdbcTemplate jdbc = new JdbcTemplate(ds);
@@ -234,7 +234,7 @@ class RoundTwoArchitectureTest {
             MemoryExtractor extractor = new MemoryExtractor(new MemoryProps(), settings, chat, om, items,
                     embedWriter, profiles, revocations, new MemoryRetractionStore(jdbc, items, candidates));
 
-            // 1) 会话 s1 提取项目事实（含图谱三元组）→ 落跨会话 L1，且不产生 CONTEXT/STATEMENT 冗余节点
+            // 1) 会话 s1 提取项目事实（含图谱三元组）→ 落会话 L2，且不产生 CONTEXT/STATEMENT 冗余节点
             when(chat.chat(any(), anyList(), eq("memory-extract"))).thenReturn(
                     new OpenAiChatClient.Completion(
                             "[{\"scope\":\"fact\",\"title\":\"数据库选型\",\"body\":\"后端服务主库使用 PostgreSQL\",\"confidence\":0.95,"
@@ -258,20 +258,20 @@ class RoundTwoArchitectureTest {
                     MemoryExec.chat("a1", "p1", "s2", null, "t2", MemoryIdentity.REAL),
                     "PostgreSQL 配合 PgBouncer", true, MemoryEvidence.ref("chat_message", 2, "PostgreSQL 配合 PgBouncer")).join());
 
-            // 实体仍统一。共享项目事实可跨会话，私有方法只在 s2 内连通。
+            // 实体仍统一。共享图实体不扩大可见范围。
             assertEquals(1, jdbc.queryForObject(
                     "SELECT COUNT(*) FROM graph_entity WHERE name='PostgreSQL' AND namespace='project:p1'", Integer.class));
             MemoryExec s3 = MemoryExec.chat("a1", "p1", "s3", null, "t3", MemoryIdentity.REAL);
             var s3Visible = items.visible(s3, null, 20);
-            assertEquals(1, s3Visible.size(), "新会话 s3 只应看到 s1 的共享事实");
+            assertTrue(s3Visible.isEmpty());
+            MemoryExec s1 = MemoryExec.chat("a1","p1","s1",null,"t1b",MemoryIdentity.REAL);
             MemoryExec s2 = MemoryExec.chat("a1", "p1", "s2", null, "t4", MemoryIdentity.REAL);
             var s2Visible = items.visible(s2, null, 20);
-            assertEquals(2, s2Visible.size());
-            long factId = s3Visible.stream().filter(it -> it.body().contains("主库使用 PostgreSQL")).findFirst().orElseThrow().id();
+            assertEquals(1, s2Visible.size());
+            long factId = items.visible(s1,null,20).stream().filter(it -> it.body().contains("主库使用 PostgreSQL")).findFirst().orElseThrow().id();
             long methodId = s2Visible.stream().filter(it -> it.body().contains("PgBouncer")).findFirst().orElseThrow().id();
             assertFalse(graph.related(s3, List.of(factId), 10).contains(methodId));
-            assertTrue(graph.related(s2, List.of(factId), 10).contains(methodId),
-                    "统一 Graph Memory 应经共享实体 PostgreSQL 将 s1 事实与 s2 方法连通");
+            assertFalse(graph.related(s2, List.of(factId), 10).contains(methodId));
 
             // 3) 语义矛盾更新：用户改换数据库为 MySQL → 裁决器输出 SUPERSEDE，自动关闭旧事实并形成双时态链
             when(chat.chat(any(), anyList(), eq("memory-extract"))).thenReturn(
@@ -280,14 +280,15 @@ class RoundTwoArchitectureTest {
             when(chat.chat(any(), anyList(), eq("memory-consolidate"))).thenReturn(
                     new OpenAiChatClient.Completion(
                             "{\"action\":\"SUPERSEDE\",\"target_id\":" + factId + ",\"merged_body\":null}", null, null));
-            assertTrue(extractor.extractConversationAsync(s3, "主库改用 MySQL", true,
+            assertTrue(extractor.extractConversationAsync(s1, "主库改用 MySQL", true,
                     MemoryEvidence.ref("chat_message", 3, "主库改用 MySQL")).join());
 
             var oldFact = items.findById(factId).orElseThrow();
             assertEquals("superseded", oldFact.status());
             assertNotNull(oldFact.supersededBy());
             assertNotNull(oldFact.invalidAt(), "被取代的旧事实必须关闭双时态 invalid_at");
-            var latestVisible = items.visible(s3, null, 20);
+            var latestVisible = items.visible(s1, null, 20);
+            assertTrue(items.visible(s3,null,20).isEmpty());
             assertTrue(latestVisible.stream().noneMatch(it -> it.id() == factId));
             assertTrue(latestVisible.stream().anyMatch(it -> it.body().contains("改用 MySQL")));
             assertEquals(2, items.history(oldFact.supersededBy()).size(), "取代链应完整串联旧事实与新事实");

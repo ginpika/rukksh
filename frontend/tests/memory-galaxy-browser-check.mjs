@@ -96,6 +96,11 @@ try {
   const canvas = page.locator('.mg-map canvas')
   assert.equal(await canvas.getAttribute('data-nodes'), '30')
   await shot('light')
+  const local = page.locator('.mg-legend button').filter({ hasText: '会话记忆' })
+  assert.equal(await local.innerText().then(t => t.replace(/\s/g, '')), '会话记忆3')
+  await local.click()
+  assert.equal(await page.locator('.mem-galaxy-result[data-kind=conversation]').count(), 3)
+  await local.click()
   await page.getByLabel('搜索记忆').fill('知识索引')
   await page.locator('canvas[data-nodes="1"]').waitFor()
   await page.waitForFunction(() => {

@@ -72,6 +72,9 @@ flowchart TD
 - **临时对话**。创建时设置 `memory_off`，分支继承。临时对话关闭个人记忆、经验、图谱与跨任务委派。历史消息、附件、会话内工具证据和执行记录仍保留。
 
 ### 3. Context Engine v4（`agent/context` + `agent/chat` + `agent/group`）
+- **单聊自动压缩**。输入框齿轮控制当前会话的 `autoCompact`，旧会话默认开启，分支继承设置。关闭后沿用已有摘要，停止新的后台压缩和可选固定滑窗。手动整理、发送前限长和原文回读仍可用。服务端 `CONTEXT_COMPRESS_HISTORY=false` 优先禁用自动压缩。
+- **压缩预算**。单聊和群聊按可回放历史的估算量判断，默认阈值为扣除输出预留、安全余量、系统提示和工具定义后预算的 65%。`CONTEXT_COMPACT_HIGH_WATER_TOKENS` 默认为 0，显式设为正数时取更低的阈值。临时工具结果和动态提醒不累计进历史。单聊自动保留约三成近期正文，至少两轮。群聊保留最近六条有效消息。
+- **持久摘要**。单聊与群聊先按时间顺序分批，超长内容分段，各批携带前序摘要。只有全批成功且范围仍有效才更新检查点。自动写入要求估算至少节省 512 Token 且达到原替换部分的 20%。手动整理保留用户指定的范围，不受收益门槛限制。详见[压缩评估和整改验证](../docs/reviews/context-compression-2026-12-19.md)。
 - **Tier-1 微压缩与逐次发送**。单聊与群聊在工具往返与重试时通过 `ContextPlan` 重建出站副本：超预算时优先对陈旧在途工具结果做 Tier-1 原地微压缩（归档并收束为紧凑指针，保留 `tool_calls/tool_call_id` 配对），保护历史对话与本轮记忆/RAG；`read_context_source` 支持 `pattern` 正则行筛选与 `start_line/end_line` 行读；没有归档回调的场景（如群聊）会裁剪工具正文。必选输入仍超窗时在本地拒绝发送。详见[第七轮评审](../docs/reviews/agent-architecture-review-round7-2026-12-13.md)。
 - **稳定缓存前缀与线格式校准**。
   - `tools` 顺序恒定为 `[core..., read_context_source, sticky_deferred...]`，粘性延迟工具持久化在 `hub_session.loaded_tools_json` 中；

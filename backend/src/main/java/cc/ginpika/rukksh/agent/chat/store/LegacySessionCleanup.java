@@ -9,6 +9,7 @@ public final class LegacySessionCleanup {
     }
 
     public static void deleteForSession(JdbcTemplate jdbc, String sessionId) {
+        jdbc.update("DELETE FROM memory_work WHERE session_id=? AND kind='recent_input'", sessionId);
         jdbc.update("""
                 DELETE FROM roundtable_topic_event
                 WHERE topic_id IN (SELECT id FROM roundtable_topic WHERE session_id = ?)

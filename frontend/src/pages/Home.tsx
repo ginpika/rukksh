@@ -1708,7 +1708,7 @@ export default function Home({ connErr }: Props) {
     setProjectSaving(true)
     try {
       await revokeSessionContinuation(sessionId)
-      setToast('本会话已停止读取其他会话的进度；重新绑定项目或明确续接可恢复')
+      setToast('本会话已停止读取其他会话的进度；需要时请重新选择来源')
       setMenuOpen(false)
     } catch (e) {
       const message = errorText(e)
@@ -2281,7 +2281,7 @@ export default function Home({ connErr }: Props) {
                                 })),
                               ]}
                             />
-                          <p className="mt-1 text-2xs text-faint">绑定后，同一 Agent 可续接项目内其他会话的最近进度。</p>
+                          <p className="mt-1 text-2xs text-faint">绑定项目不会自动授权读取其他会话。</p>
                             <div className="mt-3 flex flex-col gap-2">
                               <button type="button" disabled={busy || projectSaving} className={`${projectActionBtn} border-accent bg-accent text-accent-fg hover:border-accent-hover hover:bg-accent-hover`} onClick={() => { setMenuOpen(false); setProjectDialog('create') }}>
                                 <AppIcon name="plus" className="h-4 w-4 shrink-0" />

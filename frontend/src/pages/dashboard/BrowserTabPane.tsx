@@ -9,7 +9,9 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
+import { Volume2, VolumeX } from 'lucide-react'
 import { createSession, loginUrlOf } from '../../api/client'
+import { isDesktopShell, openExternalUrl } from '../../api/desktop'
 import { normalizeBrowserUrl, readableUrl } from '../../api/readableUrl'
 import {
   captureBrowser,
@@ -25,6 +27,7 @@ import { AppIcon } from '../../components/AppIcon'
 import ChatMarkdown from '../../components/ChatMarkdown'
 import Toast from '../../components/Toast'
 import {
+  muteLiveBrowser,
   removeLiveBrowser,
   upsertLiveBrowserView,
   useLiveBrowser,
@@ -33,6 +36,7 @@ import {
 } from '../../components/browserLive'
 import { bindBrowserWheel } from '../../components/browserWheel'
 import { bindBrowserFrames } from '../../components/browserFrames'
+import { BrowserAudio } from '../../components/browserAudio'
 import { getActiveChatSession, startChat, stopChat, useLiveChat } from '../../components/chatLive'
 import { useDashboardTabTitle, useDashboardWindow } from './dashboardContext'
 import { DASHBOARD_TOOLS } from './dashboardTabs'
@@ -105,7 +109,7 @@ function formatTime(ts: number): string {
 function AccessNotice() {
   const [dismissed, setDismissed] = useState(false)
   return dismissed ? null : (
-    <Toast kind="error" message="目标网站要求人机验证或限制了访问，请查看网页或切换网址。"
+    <Toast kind="error" message="目标网站要求人机验证或限制了访问。可点击地址栏右侧的「在外部浏览器打开」。"
       onClose={() => setDismissed(true)} />
   )
 }
@@ -255,6 +259,11 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
   }, [browserId, draftShared, handleFailure, isDraft, live, onBoundBrowser])
 
   const liveBrowserId = live?.browserId ?? null
+  const [audioBlocked, setAudioBlocked] = useState(false)
+  const [audio] = useState(() => new BrowserAudio(setAudioBlocked))
+  const soundOff = live?.muted || audioBlocked
+  useEffect(() => { audio.setMuted(!!live?.muted) }, [audio, live?.muted])
+  useEffect(() => () => audio.close(), [audio])
   const sendInteract = useCallback((command: BrowserInput, label = '') => {
     if (!liveBrowserId || workingRef.current) return Promise.resolve()
     const generation = inputGeneration.current
@@ -285,7 +294,7 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
   useEffect(() => {
     const image = imageRef.current, canvas = canvasRef.current
     if (!liveBrowserId || !image || !canvas) return
-    const stop = bindBrowserFrames(liveBrowserId, canvas, active => { streaming.current = active })
+    const stop = bindBrowserFrames(liveBrowserId, canvas, audio, active => { streaming.current = active })
     const unbind = bindBrowserWheel(image, movement => sendInteract({ action: 'scroll', ...movement }), 0)
     let latest: globalThis.MouseEvent | null = null
     let timer = 0, pending = false
@@ -313,7 +322,7 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
       unbind()
       stop?.()
     }
-  }, [liveBrowserId, hasImage, sendInteract])
+  }, [audio, liveBrowserId, hasImage, sendInteract])
 
   const handleToggleSharing = useCallback(async () => {
     if (!live) {
@@ -668,6 +677,23 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
             placeholder="输入网址并按 Enter…"
           />
           {busy && <span className="cb-address__busy" role="status">{busy}</span>}
+          {!urlEditing && /^https?:\/\//i.test(live.url) && (
+            <a
+              className="cb-icon-btn cb-address__external"
+              href={live.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="在外部浏览器打开，使用本机登录状态和音频"
+              aria-label="在外部浏览器打开"
+              onClick={event => {
+                if (!isDesktopShell()) return
+                event.preventDefault()
+                void openExternalUrl(live.url).catch(handleFailure)
+              }}
+            >
+              <AppIcon name="external" size={14} />
+            </a>
+          )}
         </form>
 
         <div className="cb-toolbar__right">
@@ -689,6 +715,20 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
               <span>{live.shared ? 'AI 随行' : '仅自己可见'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            className="cb-icon-btn"
+            aria-label={soundOff ? '开启网页声音' : '静音网页'}
+            title={soundOff ? '开启网页声音' : '静音网页'}
+            onClick={() => {
+              audio.setMuted(!soundOff)
+              muteLiveBrowser(live.browserId, !soundOff)
+              if (soundOff) audio.unlock()
+            }}
+          >
+            {soundOff ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          </button>
 
           <button
             type="button"
@@ -727,6 +767,8 @@ export default function BrowserTabPane({ browserId, onBoundBrowser }: Props) {
           tabIndex={0}
           role="application"
           aria-label="实时 Playwright 网页画面，点击或滚动可直接操作"
+          onPointerDownCapture={audio.unlock}
+          onKeyDownCapture={audio.unlock}
           onKeyDown={handleCanvasKeyDown}
           onPaste={handleCanvasPaste}
         >

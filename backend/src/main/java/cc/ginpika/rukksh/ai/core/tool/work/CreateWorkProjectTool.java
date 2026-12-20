@@ -13,7 +13,7 @@ public class CreateWorkProjectTool extends WorkProjectTool {
     @Override public ToolRisk risk() { return ToolRisk.WRITE; }
     @Override public String description() {
         return "按当前用户的明确要求创建全局项目。兼容同名项目时返回已有项目。此操作只管理项目目录，"
-                + "当前会话的绑定与续接由 manage_project 管理。";
+                + "绑定会话或授权续接需用户在对话管理中确认。manage_project 仅提供建议及授权范围内的读取。";
     }
 
     @Override public String validate(JsonNode args) {

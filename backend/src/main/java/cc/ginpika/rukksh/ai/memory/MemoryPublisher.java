@@ -228,12 +228,23 @@ public class MemoryPublisher {
     @Transactional
     public long[] publishNew(MemoryExec exec, String content, String title, String toKind,
                              String toRef, String note, boolean handoff) {
+        // Sharing a chat with another audience requires the human publication path.
+        if (!exec.human() && exec.sessionId()!=null
+                && (!"session".equals(toKind) || !exec.sessionId().equals(toRef))) {
+            throw new IllegalArgumentException("仅可发布至当前会话，跨范围共享请用户在记忆管理中确认");
+        }
+        if (!exec.human() && exec.sessionId()==null && "session".equals(toKind)) {
+            throw new IllegalArgumentException("后台任务不能指定会话写入");
+        }
         String owner = exec.projectId() == null ? "AGENT" : "PROJECT";
         String domain = owner.equals("AGENT") ? "AGENT" : "PROJECT";
         String agent = exec.agentOrBuiltin();
-        String fp = MemoryVocabulary.fingerprint(owner, exec.projectId(), agent, domain, "knowledge", content);
+        String fp = MemoryVocabulary.fingerprint(owner, exec.projectId(), agent, domain, "knowledge", content, "L4", exec.sessionId(), exec.taskId());
         if (items.relearnBlocked(fp)) { throw new IllegalStateException("用户已要求遗忘该内容"); }
-        Long id = items.findByFingerprint(fp).map(MemoryItemStore.ItemRow::id).orElse(null);
+        Long id = items.findByFingerprint(fp)
+                .filter(it -> "L4".equals(it.layer()) && java.util.Objects.equals(it.sessionId(), exec.sessionId())
+                        && java.util.Objects.equals(it.identity(), exec.identityOrInferred().name()))
+                .map(MemoryItemStore.ItemRow::id).orElse(null);
         if (id == null) {
             id = items.insert(new MemoryItemStore.Ownership(exec.userId(), owner, domain, "L4",
                     exec.projectId(), exec.sessionId(), exec.taskId(), agent),

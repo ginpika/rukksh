@@ -177,7 +177,7 @@ try {
   })
   await check('project opening, file preview and tab closing', async () => {
     await page.locator('.coding-picker-project').filter({ hasText: 'personal-assistant-with-a-long-project-name' }).click()
-    await page.getByRole('heading', { name: '一起完成这个项目' }).waitFor(); await no404()
+    await page.locator('.coding-agent-empty h3').waitFor(); await no404()
     await page.getByRole('button', { name: '最大化窗口' }).click()
     await openFile(); await page.getByRole('button', { name: '关闭 src/App.tsx' }).click()
     assert.equal(await page.locator('.coding-file-tab').count(), 0)
@@ -205,7 +205,7 @@ try {
     const measurements = await page.evaluate(() => {
       const size = selector => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize)
       const icon = document.querySelector('[aria-label="运行设置"] svg').getBoundingClientRect(), button = document.querySelector('[aria-label="运行设置"]').getBoundingClientRect()
-      const actionIcon = document.querySelector('.coding-task-actions button svg').getBoundingClientRect(), action = document.querySelector('.coding-task-actions button').getBoundingClientRect()
+      const actionIcon = document.querySelector('.coding-task-actions button[aria-label="新任务"] svg').getBoundingClientRect(), action = document.querySelector('.coding-task-actions button[aria-label="新任务"]').getBoundingClientRect()
       return { input: size('.coding-composer textarea'), tree: size('.coding-tree-row'), model: size('.coding-model-select button'), scrollbar: getComputedStyle(document.querySelector('.coding-editor-content')).scrollbarWidth, dx: Math.abs(icon.x + icon.width / 2 - button.x - button.width / 2), dy: Math.abs(icon.y + icon.height / 2 - button.y - button.height / 2), actionContainsIcon: actionIcon.x >= action.x && actionIcon.right <= action.right, actionDy: Math.abs(actionIcon.y + actionIcon.height / 2 - action.y - action.height / 2) }
     })
     assert.equal(measurements.input, 16); assert.ok(measurements.tree >= 14); assert.ok(measurements.model >= 14); assert.equal(measurements.scrollbar, 'thin'); assert.ok(measurements.dx <= 1 && measurements.dy <= 1, JSON.stringify(measurements))
@@ -265,7 +265,7 @@ try {
     await page.getByRole('button', { name: '新建项目', exact: true }).click()
     await page.getByPlaceholder('例如 my-next-app').fill('new-app')
     await page.getByRole('button', { name: '创建并打开' }).click()
-    await page.getByRole('heading', { name: '一起完成这个项目' }).waitFor()
+    await page.locator('.coding-agent-empty h3').waitFor()
     assert.equal(createBody.workspaceId, 'w1'); assert.equal(createBody.directory, '.'); assert.equal(createBody.create, true)
   })
   await check('unknown routes retain 404 after coding navigation', async () => {
@@ -275,7 +275,7 @@ try {
   await check('a settings outage preserves the project and can recover in place', async () => {
     settingsFails = true
     await page.goto('http://coding.test/#/coding?project=p1')
-    await page.getByRole('heading', { name: '一起完成这个项目' }).waitFor()
+    await page.locator('.coding-agent-empty h3').waitFor()
     await page.getByText('模型设置加载失败：模型设置暂时不可用', { exact: false }).waitFor()
     settingsFails = false; await page.getByRole('button', { name: '重新加载项目配置' }).click()
     await page.getByRole('combobox', { name: '编程模型' }).click()
@@ -293,7 +293,7 @@ try {
     await check(`${theme} shell contains the coding page at desktop and narrow widths`, async () => {
       await page.evaluate(theme => { localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: theme, schemeMode: 'dark', override: { seed: {} }, mono: { sidebar: true, hideChrome: false } })); location.hash = '/coding?project=p1' }, theme)
       await page.setViewportSize({ width: 1280, height: 900 }); await page.reload()
-      await page.getByRole('heading', { name: '一起完成这个项目' }).waitFor(); await no404()
+      await page.locator('.coding-agent-empty h3').waitFor(); await no404()
       await page.screenshot({ path: path.join(output, `project-${theme}.png`) })
       for (const width of [900, 390]) {
         await page.setViewportSize({ width, height: 844 })
@@ -340,7 +340,7 @@ try {
     await page.getByRole('button', { name: '切换项目' }).click()
     await page.getByRole('link', { name: '项目编码员 ↗', exact: true }).waitFor()
     await page.locator('.coding-picker-project').filter({ hasText: 'personal-assistant-with-a-long-project-name' }).click()
-    await page.getByRole('heading', { name: '一起完成这个项目' }).waitFor()
+    await page.locator('.coding-agent-empty h3').waitFor()
     assert.equal(await page.getByRole('combobox', { name: '编程模型' }).textContent(), '推理模型')
     await page.screenshot({ path: path.join(output, 'coding-agent-linked-studio.png') })
   })

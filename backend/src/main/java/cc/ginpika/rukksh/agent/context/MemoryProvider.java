@@ -99,7 +99,9 @@ public class MemoryProvider implements ContextProvider {
             String suffix = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.START + "\n"
                     + header(surface, exec) + text + "\n" + cc.ginpika.rukksh.ai.memory.MemoryLiveContext.END;
             if (!req.preview()) {
-                ragRecalls.recordMemoryInject(query == null ? "" : query, suffix,
+                ragRecalls.recordMemoryInject(query == null ? "" : query,
+                    snapshot.progress().stream().anyMatch(p -> p.reference())
+                            ? cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools.REDACTED : suffix,
                         surface.name().toLowerCase(), exec.agentOrBuiltin());
             }
             out.add(new ContextFragment(ContextFragment.Layer.EVIDENCE, MemoryLiveContext.EVIDENCE,
@@ -150,7 +152,9 @@ public class MemoryProvider implements ContextProvider {
                 + header(surface, exec) + text + "\n" + cc.ginpika.rukksh.ai.memory.MemoryLiveContext.END;
         /* 预览（rawContext）保持纯只读，不产生 rag_recall 假留痕 */
         if (!req.preview()) {
-            ragRecalls.recordMemoryInject(query == null ? "" : query, suffix,
+            ragRecalls.recordMemoryInject(query == null ? "" : query,
+                    snapshot.progress().stream().anyMatch(p -> p.reference())
+                            ? cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools.REDACTED : suffix,
                     surface.name().toLowerCase(), exec.agentOrBuiltin());
         }
         return new Suffix(suffix, req.preview() ? null : snapshot);

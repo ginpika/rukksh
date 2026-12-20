@@ -161,7 +161,7 @@ body:has(.coding-studio.is-fullscreen) { overflow: hidden; }
 .coding-agent { border-left: 1px solid var(--c-line); display: flex; flex-direction: column; min-height: 0; min-width: 0; container: coding-agent / inline-size; }
 .coding-agent-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem; }
 .coding-agent-empty { display: grid; align-content: center; min-height: 100%; text-align: center; gap: .375rem; overflow-wrap: anywhere; }
-.coding-agent-empty h3 { font-size: 1rem; font-weight: 600; }
+.coding-agent-empty h3 { font-size: 1rem; font-weight: 600; text-wrap: balance; }
 .coding-agent-empty p { color: var(--sl-muted); font-size: var(--coding-ui); }
 .coding-user-message { background: var(--sl-bubble); border-radius: 12px; padding: .75rem .875rem; margin-bottom: .625rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .coding-user-message > span { font-size: var(--coding-meta); color: var(--c-faint); display: block; margin-bottom: 5px; }
@@ -251,6 +251,10 @@ body:has(.coding-studio.is-fullscreen) { overflow: hidden; }
 .coding-composer-controls :disabled .sl-select__chevron,
 .coding-model-select :disabled .sl-select__icon { display: none; }
 .coding-task-actions { flex: none; gap: .125rem; }
+.coding-agent-picker .sl-select__trigger { width: 2rem; border: 0; border-radius: 50%; }
+.coding-agent-picker .sl-select__value { justify-content: center; }
+.coding-agent-picker .sl-select__value:not(.is-placeholder) .sl-select__text,
+.coding-agent-picker .sl-select__chevron { display: none; }
 .coding-agent-profile, .coding-composer-icon {
   display: inline-flex;
   align-items: center;
@@ -481,7 +485,6 @@ body:has(.coding-studio.is-fullscreen) { overflow: hidden; }
 .home-code-studio .coding-agent { width: min(100%, 50rem); border: 0; }
 .home-code-studio .coding-agent[hidden] { display: none; }
 .home-code-diff { display: flex; flex-direction: column; width: min(100%, 64rem); }
-.coding-agent-empty .sl-select { margin: .75rem auto; width: min(12rem, 100%); }
 @container home-code (max-width: 38rem) {
   .home-code-header { padding: .5rem; gap: .25rem; }
   .home-code-header strong { display: none; }

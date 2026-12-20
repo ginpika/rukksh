@@ -101,7 +101,7 @@ class MemoryLiveContextRefreshTest {
         when(items.protectedVisible(any())).thenReturn(List.of());
         when(items.visibleById(any(MemoryExec.class), anyLong())).thenReturn(Optional.empty());
         when(progress.allowed(any(), any())).thenReturn(true);
-        when(progress.read("source-session")).thenReturn(new ProjectProgressStore.Progress(
+        when(progress.read(exec,"source-session")).thenReturn(new ProjectProgressStore.Progress(
                 "source-session", "来源会话", null, "builtin", List.of(9L), "最新进度正文", 2L));
 
         var messages = messagesWithMemoryTag(new MemorySnapshot("turn-2", exec, 7L, List.of(), List.of(), 1L, 0L,

@@ -49,7 +49,7 @@ import org.springframework.jdbc.datasource.init.ScriptUtils;
 
 /**
  * 统一 Grok 风格多智能体群聊引擎集成测试（真实 SQLite Schema）：
- * 验证 @点名与接力、maxHops 防死循环、[PASS] 静默跳过、Prefix-Cache 只追加视角映射、
+ * 验证 @点名与接力、maxHops 防死循环、finish_turn 静默跳过、Prefix-Cache 只追加视角映射、
  * Epoch 上下文压缩、跨成员共享项目记忆以及人类即时打断。
  */
 class GroupChatServiceTest {
@@ -112,6 +112,15 @@ class GroupChatServiceTest {
             service.setMemoryIngest(memoryIngest);
         }
 
+        OpenAiChatClient.RawResult control(String member, String text) {
+            ObjectNode msg = om.createObjectNode().put("role", "assistant");
+            var args = om.createObjectNode().put("action",member==null?"pass":"handoff");
+            if (member!=null) args.put("member_id", member).put("message",text);
+            msg.putArray("tool_calls").addObject().put("type","function").put("id","control")
+                .putObject("function").put("name","finish_turn").put("arguments",args.toString());
+            return new OpenAiChatClient.RawResult(msg, "{}");
+        }
+
         OpenAiChatClient.RawResult textReply(String content) {
             ObjectNode msg = om.createObjectNode().put("role", "assistant").put("content", content);
             return new OpenAiChatClient.RawResult(msg, "{\"choices\":[]}");
@@ -164,8 +173,8 @@ class GroupChatServiceTest {
                 ObjectNode body = inv.getArgument(1);
                 f.capturedBodies.add(body.deepCopy());
                 return switch (turn.getAndIncrement()) {
-                    case 0 -> f.textReply("建议用 PostgreSQL 存储图谱索引，请 @测试工程师 复核压测风险。");
-                    case 1 -> f.textReply("同意 PG，但需要注意连接池上限，@架构师 请确认并发配额。");
+                    case 0 -> f.control("qa","建议用 PostgreSQL 存储图谱索引，请 @测试工程师 复核压测风险。");
+                    case 1 -> f.control("arch","同意 PG，但需要注意连接池上限，@架构师 请确认并发配额。");
                     default -> f.textReply("已确认连接池配额为 16。");
                 };
             });
@@ -187,6 +196,28 @@ class GroupChatServiceTest {
         }
     }
 
+    @Test void fallbackUsesRolesSemanticallyThenRotatesWithoutNameSubstringTriggers() throws Exception {
+        try (var f = new Fixture()) {
+            var members = List.of(f.architect,f.qa);
+            assertEquals(List.of(f.architect),f.scheduler.selectInitialSpeakers("auto","测试工程师无关", members,List.of(),null,null));
+            f.scheduler.setRanker((q,candidates) -> java.util.Map.of(1,0.93));
+            assertEquals(List.of(f.qa),f.scheduler.selectInitialSpeakers("auto","排查边缘场景",members,List.of(),null,null));
+            assertEquals(List.of(f.architect),f.scheduler.selectInitialSpeakers("auto","@架构师",members,List.of(),null,null));
+        }
+    }
+
+    @Test
+    void ordinaryReplyDoesNotControlTheFloor() throws Exception {
+        try (var f = new Fixture()) {
+            var group = f.service.createGroup(new GroupDtos.CreateGroupRequest(
+                    "讨论", List.of("arch","qa"), null,null,"auto"));
+            when(f.llm.chatRaw(any(),any(),any(),anyString(),any())).thenReturn(f.textReply("[PASS] 只是文本 @测试工程师"));
+            var result=f.service.sendMessage(group.id(),new GroupDtos.SendRequest("@架构师 说明",null,"auto",3),null);
+            assertEquals(List.of("arch"),result.speakers());
+            assertEquals("[PASS] 只是文本 @测试工程师",f.service.listMessages(group.id()).getLast().content());
+        }
+    }
+
     @Test
     void passReplySkipsPersistenceWithoutPollutingTimeline() throws Exception {
         try (var f = new Fixture()) {
@@ -197,7 +228,7 @@ class GroupChatServiceTest {
             when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv ->
                     turn.getAndIncrement() == 0
                             ? f.textReply("这个接口幂等键已经覆盖了全部并发路径。")
-                            : f.textReply("[PASS]"));
+                            : f.control(null,null));
 
             List<String> passed = new ArrayList<>();
             var result = f.service.sendMessage(group.id(),
@@ -213,7 +244,7 @@ class GroupChatServiceTest {
             assertEquals(1, result.speeches());
             assertEquals(List.of("qa"), passed);
             var msgs = f.service.listMessages(group.id());
-            assertEquals(2, msgs.size(), "[PASS] 成员不应写入 chat_message 污染共享时间线");
+            assertEquals(2, msgs.size(), "主动让过的成员不应写入 chat_message 污染共享时间线");
         }
     }
 

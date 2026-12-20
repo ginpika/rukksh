@@ -12,6 +12,7 @@ import cc.ginpika.rukksh.agent.group.GroupSessionStore.GroupRow;
 import cc.ginpika.rukksh.agent.member.AgentDirectory;
 import cc.ginpika.rukksh.agent.member.AgentStore.AgentRow;
 import cc.ginpika.rukksh.agent.runtime.AgentRuntime;
+import cc.ginpika.rukksh.agent.runtime.TurnControl;
 import cc.ginpika.rukksh.agent.runtime.TaskStore;
 import cc.ginpika.rukksh.ai.computer.terminal.TerminalService;
 import cc.ginpika.rukksh.ai.core.AgentScope;
@@ -28,6 +29,7 @@ import cc.ginpika.rukksh.config.SettingsService;
 import cc.ginpika.rukksh.project.ProjectWorkspaceService;
 import cc.ginpika.rukksh.shared.error.DomainException;
 import cc.ginpika.rukksh.stats.TokenUsageService;
+import cc.ginpika.rukksh.agent.context.ContextPlan;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -56,7 +58,7 @@ import org.springframework.stereotype.Service;
  * <ul>
  *   <li>直接复用 {@link AgentRuntime}（唯一 {@code ModelLoop} + 并行只读 {@code ToolBatch} + 32K 工具输出截断）；</li>
  *   <li>直接复用 {@link ChatToolDispatcher} 与统一记忆管道（{@link MemoryIngest}），群聊结论自然沉淀进共享项目 Graph Memory；</li>
- *   <li>支持 {@code @成员名} 显式点名 + {@code auto} 动态选人 + 成员间接力（受 {@code maxHops} 护栏保护）+ {@code [PASS]} 静默让过；</li>
+ *   <li>支持 {@code @成员名} 显式点名 + {@code auto} 动态选人 + 成员间接力（受 {@code maxHops} 护栏保护）+ finish_turn 静默让过；</li>
  *   <li>支持人类随时打断（{@link #stop(String)}）与自动异步 Epoch 上下文压缩。</li>
  * </ul>
  */
@@ -79,7 +81,6 @@ public class GroupChatService implements AgentActivitySource {
         default void onError(String message) {}
     }
 
-    private static final int PASS_BUFFER_CHARS = 12;
 
     private static final class ActiveRun {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -265,11 +266,17 @@ public class GroupChatService implements AgentActivitySource {
     }
 
     public GroupDtos.CompactResult compact(String sessionId, String modelOverride) {
+        return compact(sessionId, modelOverride, false);
+    }
+
+    private GroupDtos.CompactResult compact(String sessionId, String modelOverride, boolean automatic) {
         GroupRow group = requireGroup(sessionId);
         CompactionStage prev = store.readStage(group.contextStage());
         List<GroupMessageRow> history = store.timeline(sessionId, prev == null ? 0 : prev.cutoffMessageId());
         var resolved = resolveModel(modelOverride != null && !modelOverride.isBlank() ? modelOverride : group.modelId());
-        CompactionStage next = assembler.compactMessages(history, prev, resolved.target(), resolved.contextWindow());
+        CompactionStage next = assembler.compactMessages(history, prev, resolved.target(), resolved.contextWindow(),
+                automatic, () -> store.findById(sessionId).filter(now -> now.revision() == group.revision()
+                        && java.util.Objects.equals(now.contextStage(), group.contextStage())).isPresent());
         if (next == null) {
             return new GroupDtos.CompactResult(sessionId, false, 0,
                     prev == null ? 0L : prev.cutoffMessageId());
@@ -361,8 +368,7 @@ public class GroupChatService implements AgentActivitySource {
             List<String> spokenOrder = new ArrayList<>();
             int speeches = 0;
             int hops = 0;
-            int lastEstimatedTokens = 0;
-            int lastWindow = routerModel.contextWindow();
+            ContextPlan.ReplayBudget replay = null;
 
             // 3. 逐位上麦，共用唯一 AgentRuntime 内核
             while (!queue.isEmpty() && !active.cancelled.get()) {
@@ -383,14 +389,12 @@ public class GroupChatService implements AgentActivitySource {
                 String effectiveModelId = (speaker.modelId() != null && !speaker.modelId().isBlank())
                         ? speaker.modelId() : fallbackModelId;
                 var resolved = resolveModel(effectiveModelId);
-                lastWindow = resolved.contextWindow();
 
                 String turnId = "group:" + sessionId + ":" + userMsgId + ":" + speaker.id() + ":" + UUID.randomUUID();
                 store.linkTurn(sessionId, userMsgId, turnId);
                 AssembledTurn assembled = assembler.assemble(
                         latestGroup, speaker, roster, history, stage, resolved.target(), input, turnId,
                         resolved.contextWindow());
-                lastEstimatedTokens = assembled.estimatedTokens();
 
                 sink.onSpeakerStart(speaker.id(), speaker.name(), speaker.avatar(), speaker.role());
 
@@ -403,9 +407,9 @@ public class GroupChatService implements AgentActivitySource {
                 }
 
                 StringBuilder partialContent = new StringBuilder();
-                // 缓冲前若干字符以识别 [PASS]，避免静默让过指令闪现泄露到 SSE 前端
-                StringBuilder passBuffer = new StringBuilder();
-                boolean[] passConfirmedNotPass = {false};
+                TurnControl decision = new TurnControl(TurnControl.Mode.GROUP, roster.stream().map(AgentRow::id)
+                        .filter(id -> !id.equals(speaker.id())).collect(java.util.stream.Collectors.toSet()));
+                runState.enableControl(decision);
                 AgentRuntime.ToolDispatch dispatch = buildToolDispatch(speaker, latestGroup, assembled, input, environment);
                 AgentRuntime.Listener rtListener = new AgentRuntime.Listener() {
                     @Override
@@ -414,15 +418,11 @@ public class GroupChatService implements AgentActivitySource {
                             throw new CancellationException("用户已停止群聊发言");
                         }
                         partialContent.setLength(0);
-                        passBuffer.setLength(0);
-                        passConfirmedNotPass[0] = false;
                     }
 
                     @Override
                     public void retrying(int round, int retry, int max, long delayMs, RuntimeException error) {
                         partialContent.setLength(0);
-                        passBuffer.setLength(0);
-                        passConfirmedNotPass[0] = false;
                         log.warn("群聊成员 {} 第 {} 轮重试（{}/{}）：{}", speaker.name(), round, retry, max, error.getMessage());
                     }
 
@@ -437,17 +437,7 @@ public class GroupChatService implements AgentActivitySource {
                             }
                             if (content != null && !content.isEmpty()) {
                                 partialContent.append(content);
-                                if (passConfirmedNotPass[0]) {
-                                    sink.onContent(speaker.id(), content);
-                                } else {
-                                    passBuffer.append(content);
-                                    String probe = passBuffer.toString().stripLeading();
-                                    if (!mightBePassPrefix(probe)) {
-                                        passConfirmedNotPass[0] = true;
-                                        sink.onContent(speaker.id(), passBuffer.toString());
-                                        passBuffer.setLength(0);
-                                    }
-                                }
+                                sink.onContent(speaker.id(), content);
                             }
                         };
                     }
@@ -474,16 +464,11 @@ public class GroupChatService implements AgentActivitySource {
                     active.currentSpeaker = null;
                 }
 
-                // 静默让过（[PASS]）：不落库、不推流、不污染时间线
-                if (!cancelledMidTurn && GroupFloorScheduler.isPass(replyText)) {
+                if (!cancelledMidTurn && decision.silent()) {
                     sink.onPass(speaker.id(), speaker.name());
                     continue;
                 }
-                // 非 PASS 但内容很短、仍留在 passBuffer 中的文本在此冲刷给前端
-                if (!passConfirmedNotPass[0] && !passBuffer.isEmpty() && !active.cancelled.get()) {
-                    sink.onContent(speaker.id(), passBuffer.toString());
-                    passBuffer.setLength(0);
-                }
+                if (!cancelledMidTurn && decision.recipient()!=null) sink.onContent(speaker.id(), replyText);
                 if (replyText == null || replyText.isBlank()) {
                     if (cancelledMidTurn) {
                         break;
@@ -502,6 +487,7 @@ public class GroupChatService implements AgentActivitySource {
                         speaker.name(), cleanReply, runState.reasoning(), traceJson, roundsJson,
                         null, callsJson, System.currentTimeMillis());
                 history.add(savedRow);
+                replay = assembled.plan().replayBudget(cleanReply);
                 speakCounts.merge(speaker.id(), 1, Integer::sum);
                 spokenOrder.add(speaker.id());
                 speeches++;
@@ -526,15 +512,17 @@ public class GroupChatService implements AgentActivitySource {
                     break;
                 }
 
-                // 若当前成员在回复中显式 @了其他成员且队列为空，则在 maxHops 内接力
+                // 若当前成员明确请求接力且队列为空，则在 maxHops 内接力
                 if (queue.isEmpty()) {
-                    scheduler.selectNextHandoff(speaker.id(), cleanReply, roster, speakCounts, hops, maxHops)
+                    scheduler.selectNextHandoff(speaker.id(), decision.recipient(), roster, speakCounts, hops, maxHops)
                             .ifPresent(queue::add);
                 }
             }
 
             // 4. 异步非阻塞 Epoch 压缩检查（避免阻塞本次群聊收尾）
-            scheduleAutoCompactionIfNeeded(sessionId, history, lastEstimatedTokens, lastWindow, fallbackModelId);
+            if (replay != null && !active.cancelled.get()) {
+                scheduleAutoCompactionIfNeeded(sessionId, history, replay, fallbackModelId);
+            }
 
             if (sessionEvents != null) {
                 sessionEvents.publish(new SessionEventBus.Event(sessionId,
@@ -554,21 +542,6 @@ public class GroupChatService implements AgentActivitySource {
         }
     }
 
-    private static boolean mightBePassPrefix(String probe) {
-        if (probe.isEmpty()) {
-            return true;
-        }
-        if (probe.length() > PASS_BUFFER_CHARS) {
-            return false;
-        }
-        String upper = probe.toUpperCase(java.util.Locale.ROOT);
-        return "[PASS]".startsWith(upper)
-                || "【PASS】".startsWith(upper)
-                || "(PASS)".startsWith(upper)
-                || "PASS".startsWith(upper)
-                || GroupFloorScheduler.isPass(probe);
-    }
-
     private AgentRuntime.ToolDispatch buildToolDispatch(AgentRow speaker, GroupRow group,
                                                         AssembledTurn assembled, String userInput,
                                                         ClientEnvironmentTool.Snapshot environment) {
@@ -578,6 +551,7 @@ public class GroupChatService implements AgentActivitySource {
             @Override
             public String run(JsonNode call) {
                 String name = call.path("function").path("name").asText("");
+                if (!ToolRegistry.exposed(assembled.body(),name)) return ToolResult.denied("工具未加载或当前群聊不可用");
                 if (ChatToolDispatcher.handlesWorkTool(name) && !group.memoryOff()) {
                     Supplier<ToolResult> work = () -> toolDispatcher.workResult(call, actorId, environment.zone(),
                             basis -> userInput != null && userInput.contains(basis));
@@ -649,12 +623,12 @@ public class GroupChatService implements AgentActivitySource {
     }
 
     private void scheduleAutoCompactionIfNeeded(String sessionId, List<GroupMessageRow> history,
-                                                int estimatedTokens, int contextWindow, String modelId) {
+                                                ContextPlan.ReplayBudget replay, String modelId) {
         CompactionStage stage = store.findById(sessionId)
                 .map(r -> store.readStage(r.contextStage())).orElse(null);
         long cutoff = stage == null ? 0L : stage.cutoffMessageId();
         int activeCount = (int) history.stream().filter(m -> m.id() > cutoff && !"event".equals(m.role())).count();
-        if (!assembler.shouldAutoCompact(estimatedTokens, contextWindow, activeCount)) {
+        if (!assembler.shouldAutoCompact(replay, activeCount)) {
             return;
         }
         if (!compacting.add(sessionId)) {
@@ -662,7 +636,7 @@ public class GroupChatService implements AgentActivitySource {
         }
         asyncPool.submit(() -> {
             try {
-                compact(sessionId, modelId);
+                compact(sessionId, modelId, true);
             } catch (Exception e) {
                 log.warn("群聊 {} 自动上下文压缩失败：{}", sessionId, e.getMessage());
             } finally {

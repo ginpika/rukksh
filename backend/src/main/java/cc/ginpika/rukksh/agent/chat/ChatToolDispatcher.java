@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
+
 import cc.ginpika.rukksh.agent.runtime.AgentToolRouter;
 import cc.ginpika.rukksh.ai.computer.terminal.TerminalService;
 import cc.ginpika.rukksh.agent.member.AgentDirectory;
@@ -28,6 +30,10 @@ import org.springframework.stereotype.Service;
 @Service
 public class ChatToolDispatcher {
     private final ObjectMapper om;
+    private ConversationToolExecutor conversations;
+
+    @Autowired
+    public void setConversations(ConversationToolExecutor conversations) { this.conversations = conversations; }
     private final ToolValidator validator;
     private final SessionTodoService todo;
     private final HeartbeatToolPort heartbeat;
@@ -119,7 +125,7 @@ public class ChatToolDispatcher {
         String invalid = validator.validate(name,
                 call.path("function").path("arguments").asText(""));
         if (invalid != null) {
-            return invalid;
+            return ToolResult.denied(invalid);
         }
         if (RequestUserInputTool.NAME.equals(name)) {
             try {
@@ -128,26 +134,35 @@ public class ChatToolDispatcher {
                 question.put("status", "waiting_for_user");
                 return question.toString();
             } catch (IllegalArgumentException error) {
-                return "询问参数无效：" + error.getMessage();
+                return ToolResult.denied("询问参数无效：" + error.getMessage());
             }
         }
         if (cc.ginpika.rukksh.ai.computer.integration.ComputerTools.handles(name)) {
-            if (computer == null) return "computer 能力未就绪";
+            if (computer == null) return ToolResult.failed("computer 能力未就绪");
             try {
                 JsonNode args = om.readTree(call.path("function").path("arguments").asText("{}"));
-                if (args == null || !args.isObject()) return "computer 工具参数必须是 JSON 对象";
+                if (args == null || !args.isObject()) return ToolResult.denied("computer 工具参数必须是 JSON 对象");
                 return computer.run(name, args, hubId);
-            } catch (java.io.IOException error) { return "computer 工具参数不是有效 JSON"; }
+            } catch (java.io.IOException error) { return ToolResult.denied("computer 工具参数不是有效 JSON"); }
         }
         if (cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME.equals(name)) {
             return dispatch(call,batchRunId,hubId).content();
+        }
+        if (ConversationTools.handles(name)) {
+            try {
+                return conversations.run(hubId, name, om.readTree(call.path("function").path("arguments").asText("{}")));
+            } catch (cc.ginpika.rukksh.shared.error.DomainException e) {
+                return ToolResult.denied(e.getMessage());
+            } catch (JsonProcessingException e) {
+                return ToolResult.denied("跨会话查阅参数无效");
+            }
         }
         if (ManageProjectTool.NAME.equals(name)) {
             try {
                 JsonNode args = om.readTree(call.path("function").path("arguments").asText("{}"));
                 return projectWorkflows.runTool(hubId, args);
             } catch (Exception e) {
-                return "项目工具参数无效：" + e.getMessage();
+                return ToolResult.denied("项目工具参数无效：" + e.getMessage());
             }
         }
         if (SessionTodoService.TOOLS.contains(name)) {

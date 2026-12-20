@@ -90,7 +90,7 @@ final class MemoryBudget {
             int length = body.length() * 3 / 4;
             int head = Math.min(100, length / 3);
             body = body.substring(0, head) + "\n[…续接摘录省略…]\n" + body.substring(body.length() - length + head);
-            p = new Progress(p.sourceSessionId(), p.title(), p.projectId(), p.agentId(), p.messageIds(), body, p.observedAt());
+            p = new Progress(p.sourceSessionId(), p.title(), p.projectId(), p.agentId(), p.messageIds(), body, p.observedAt(), p.reference());
             cost = tokens(ProjectProgressStore.render(p));
         }
         if (cost > progressLeft) return null;

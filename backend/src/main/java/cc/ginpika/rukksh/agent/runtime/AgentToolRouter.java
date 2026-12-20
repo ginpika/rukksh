@@ -58,7 +58,7 @@ public class AgentToolRouter {
         JsonNode args = LlmJson.readTree(argsJson);
         if (access != null && !access.traceAllowed() && tools.find(name)
                 .filter(t -> t.domain() == cc.ginpika.rukksh.ai.core.tool.ToolDomain.GRAPH).isPresent()) {
-            return new ToolResult(name, argsJson, "当前会话未启用记忆，图谱操作不可用。", false);
+            return new ToolResult(name, argsJson, "当前会话未启用记忆，图谱操作不可用。", false, ToolResult.Status.DENIED);
         }
         if (GenerateImageTool.NAME.equals(name)) {
             return new ToolResult(name, argsJson, imageTool.execute(args), false);

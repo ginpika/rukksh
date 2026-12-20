@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.ai.memory;
 
 import cc.ginpika.rukksh.ai.core.MemoryExec;
+import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.ai.core.tool.memory.BackfillMemoryVectorsTool;
 import cc.ginpika.rukksh.ai.core.tool.memory.ForgetMemoryTool;
 import cc.ginpika.rukksh.ai.core.tool.memory.NoteWorkingTool;
@@ -91,7 +92,7 @@ public class MemoryToolExecutor {
     public String run(String name, JsonNode args) {
         if ((memoryProps != null && !memoryProps.isEnabled())
                 || (access != null && !access.allowed(ScopeGuard.resolve(null)))) {
-            return "当前会话未启用记忆，已拒绝本次操作。";
+            return ToolResult.denied("当前会话未启用记忆，已拒绝本次操作。");
         }
         return switch (name) {
             case RecallMemoryTool.NAME -> recallMemoryTool(args);
@@ -102,14 +103,14 @@ public class MemoryToolExecutor {
             case ForgetMemoryTool.NAME -> forgetMemoryTool(args);
             case BackfillMemoryVectorsTool.NAME -> backfillMemoryVectorsTool(args);
             case ReflectLearnTool.NAME -> reflectLearnTool(args);
-            default -> "未知记忆工具: " + name;
+            default -> ToolResult.denied("未知记忆工具: " + name);
         };
     }
 
     private String recallMemoryTool(JsonNode args) {
         if ("evidence".equals(args.path("mode").asText())) {
             if (!args.path("id").canConvertToLong()) {
-                return "mode=evidence 需要事实 id";
+                return ToolResult.denied("mode=evidence 需要事实 id");
             }
             String evidence = MemoryGraphStore.encode(memoryItems.evidence(
                     ScopeGuard.resolveRead(null),
@@ -125,7 +126,7 @@ public class MemoryToolExecutor {
                 || args.hasNonNull("occurred_to")
                 || args.hasNonNull("temporal_kind");
         if (query.isEmpty() && !timed) {
-            return "参数缺少 query";
+            return ToolResult.denied("参数缺少 query");
         }
         if ("event".equalsIgnoreCase(args.path("mode").asText("").trim())) {
             return recallMemoryEvents(args, query);
@@ -138,17 +139,17 @@ public class MemoryToolExecutor {
         Long to;
         String temporalKind = blankToNull(args.path("temporal_kind").asText(null));
         if (temporalKind != null && !List.of("event", "state", "timeless", "unknown").contains(temporalKind)) {
-            return "temporal_kind 无效";
+            return ToolResult.denied("temporal_kind 无效");
         }
         try {
             zone = ZoneId.of(args.path("time_zone").asText(memoryProps.getTimeZone()));
             from = MemoryTime.instant(args.path("occurred_from").asText(null), zone);
             to = MemoryTime.instant(args.path("occurred_to").asText(null), zone);
             if (from != null && to != null && from >= to) {
-                return "时间区间必须满足 occurred_from < occurred_to";
+                return ToolResult.denied("时间区间必须满足 occurred_from < occurred_to");
             }
         } catch (DateTimeException e) {
-            return "时间或时区格式无效，请使用 ISO 日期/时间和 IANA 时区";
+            return ToolResult.denied("时间或时区格式无效，请使用 ISO 日期/时间和 IANA 时区");
         }
         String text = MemoryItemRecall.hitsText(memoryItems.recall(exec, query, scope, limit, from, to, temporalKind));
         return text.isEmpty() ? "（没有相关的记忆）" : text;
@@ -157,18 +158,18 @@ public class MemoryToolExecutor {
     private String noteWorkingTool(JsonNode args) {
         String body = args.path("body").asText("").trim();
         if (body.isEmpty()) {
-            return "参数缺少 body";
+            return ToolResult.denied("参数缺少 body");
         }
         String kind = args.path("kind").asText("").trim();
         String title = args.path("title").asText("").trim();
         MemoryExec exec = ScopeGuard.resolve(null);
         if (exec == null) {
-            return "当前执行没有记忆作用域，无法记录工作状态（memory-v6 I1）";
+            return ToolResult.denied("当前执行没有记忆作用域，无法记录工作状态（memory-v6 I1）");
         }
         long id = workingSet.record(exec, kind, title, body, null, null);
         return id > 0
                 ? "已记入本会话工作集（work=" + id + "）"
-                : "未记录：当前执行没有会话 / 任务绑定（工作状态必须可归属）";
+                : ToolResult.denied("未记录：当前执行没有会话 / 任务绑定（工作状态必须可归属）");
     }
 
     private String updateMemoryTool(JsonNode args) {
@@ -178,9 +179,10 @@ public class MemoryToolExecutor {
         String title = blankToNull(args.path("title").asText(null));
         MemoryExec exec = ScopeGuard.resolve(null);
         if (exec == null) {
-            return "当前执行没有记忆作用域，无法改写（memory-v6 I1）";
+            return ToolResult.denied("当前执行没有记忆作用域，无法改写（memory-v6 I1）");
         }
-        return memoryEdit.update(exec, itemId, match, title, body).message();
+        var outcome = memoryEdit.update(exec, itemId, match, title, body);
+        return outcome.ok() ? outcome.message() : ToolResult.denied(outcome.message());
     }
 
     private String forgetMemoryTool(JsonNode args) {
@@ -189,31 +191,32 @@ public class MemoryToolExecutor {
         String reason = blankToNull(args.path("reason").asText(null));
         MemoryExec exec = ScopeGuard.resolve(null);
         if (exec == null) {
-            return "当前执行没有记忆作用域，无法遗忘（memory-v6 I1）";
+            return ToolResult.denied("当前执行没有记忆作用域，无法遗忘（memory-v6 I1）");
         }
-        return memoryEdit.forget(exec, itemId, match, reason).message();
+        var outcome = memoryEdit.forget(exec, itemId, match, reason);
+        return outcome.ok() ? outcome.message() : ToolResult.denied(outcome.message());
     }
 
     private String publishKnowledgeTool(JsonNode args) {
         String content = args.path("content").asText("").trim();
         if (content.isEmpty()) {
-            return "参数缺少 content";
+            return ToolResult.denied("参数缺少 content");
         }
         String toKind = args.path("to_kind").asText("").trim().toLowerCase();
         switch (toKind) {
             case "agent", "project", "session", "user" -> {
             }
             default -> {
-                return "参数 to_kind 非法（agent|project|session|user）：" + toKind;
+                return ToolResult.denied("参数 to_kind 非法（agent|project|session|user）：" + toKind);
             }
         }
         MemoryExec exec = ScopeGuard.resolve(null);
         if (exec == null) {
-            return "当前执行没有记忆作用域，无法发布（memory-v6 I1）";
+            return ToolResult.denied("当前执行没有记忆作用域，无法发布（memory-v6 I1）");
         }
         String toRef = publishTarget(toKind, args.path("to_ref").asText("").trim(), exec);
         if (toRef == null && !"user".equals(toKind)) {
-            return "缺少接收方：" + toKind + "（当前执行也没有可用的默认目标）";
+            return ToolResult.denied("缺少接收方：" + toKind + "（当前执行也没有可用的默认目标）");
         }
         String title = args.path("title").asText("").trim();
         String note = args.path("note").asText("");
@@ -222,7 +225,7 @@ public class MemoryToolExecutor {
             long[] ids = memoryPublisher.publishNew(exec, content, title, toKind, toRef, note, handoff);
             return "已发布到 " + toKind + ":" + (toRef == null ? "all" : toRef) + "（share=" + ids[0] + "）";
         } catch (IllegalArgumentException | IllegalStateException e) {
-            return "发布失败：" + e.getMessage();
+            return ToolResult.denied("发布失败：" + e.getMessage());
         }
     }
 
@@ -241,7 +244,7 @@ public class MemoryToolExecutor {
     private String manageHandoff(JsonNode args) {
         MemoryExec exec = ScopeGuard.resolve(null);
         if (exec == null) {
-            return "无记忆执行作用域";
+            return ToolResult.denied("无记忆执行作用域");
         }
         String action = args.path("action").asText("list");
         if ("list".equals(action)) {
@@ -268,54 +271,54 @@ public class MemoryToolExecutor {
 
     private String reflectLearnTool(JsonNode args) {
         if (memoryProps != null && !memoryProps.isEnabled()) {
-            return "记忆与自我演化总开关已关闭，跳过反思操作。";
+            return ToolResult.denied("记忆与自我演化总开关已关闭，跳过反思操作。");
         }
         if (evolution == null) {
-            return "自我演化存储未就绪。";
+            return ToolResult.denied("自我演化存储未就绪。");
         }
         String action = args.path("action").asText("").trim().toLowerCase(java.util.Locale.ROOT);
         MemoryExec exec = "list_lessons".equals(action) || "list_signals".equals(action)
                 ? ScopeGuard.resolveRead(null)
                 : ScopeGuard.resolve(null);
         if (exec == null) {
-            return "当前执行缺少有效记忆作用域，无法执行反思。";
+            return ToolResult.denied("当前执行缺少有效记忆作用域，无法执行反思。");
         }
-        if (!evolution.allowed(exec)) return "当前身份或自主策略不允许读取或修改经验。";
+        if (!evolution.allowed(exec)) return ToolResult.denied("当前身份或自主策略不允许读取或修改经验。");
         String agentId = exec.agentOrBuiltin();
         int limit = clamp(args.path("limit").asInt(10), 1, 30);
         return switch (action) {
             case "record_lesson" -> {
                 if (exec.narrative() || exec.identityOrInferred() == cc.ginpika.rukksh.ai.core.MemoryIdentity.FICTION) {
-                    yield "创作/角色扮演上下文中禁止写入现实自我演化经验。";
+                    yield ToolResult.denied("创作/角色扮演上下文中禁止写入现实自我演化经验。");
                 }
                 String kind = args.path("kind").asText(CognitiveEvolutionStore.KIND_PLAYBOOK);
                 String trigger = args.path("trigger_hint").asText("");
                 String principle = args.path("principle").asText("");
                 String verification = args.path("verification_hint").asText("");
                 if (principle.isBlank()) {
-                    yield "缺少 principle：请用一句可执行、可证伪的话总结经验。";
+                    yield ToolResult.denied("缺少 principle：请用一句可执行、可证伪的话总结经验。");
                 }
                 String refs = CognitiveEvolutionStore.evidence(evolution.source(exec));
                 Long id = evolution.recordLesson(exec, kind, trigger, principle, verification, refs);
                 yield id == null
-                        ? "记录经验失败（可能处于虚构上下文或正文为空）。"
+                        ? ToolResult.denied("记录经验失败（可能处于虚构上下文或正文为空）。")
                         : "已沉淀自我演化经验 lesson=" + id + "（状态：hypothesis 待验证；须由用户确认后生效）。";
             }
             case "feedback" -> {
                 if (!args.path("lesson_id").canConvertToLong()) {
-                    yield "feedback 需要提供整数 lesson_id。";
+                    yield ToolResult.denied("feedback 需要提供整数 lesson_id。");
                 }
                 long lessonId = args.path("lesson_id").asLong();
                 String outcome = args.path("outcome").asText("").trim().toLowerCase(java.util.Locale.ROOT);
                 if (!"helped".equals(outcome) && !"harmed".equals(outcome)) {
-                    yield "outcome 必须为 helped 或 harmed。";
+                    yield ToolResult.denied("outcome 必须为 helped 或 harmed。");
                 }
                 var updated = evolution.recordFeedback(exec, lessonId, "helped".equals(outcome));
                 yield updated.map(row -> "已更新 lesson=" + row.id()
                                 + "：status=" + row.status()
                                 + " helped=" + row.helpedCount()
                                 + " harmed=" + row.harmedCount())
-                        .orElse("经验不可用或本次任务已反馈 lesson=" + lessonId);
+                        .orElseGet(() -> ToolResult.denied("经验不可用或本次任务已反馈 lesson=" + lessonId));
             }
             case "list_lessons" -> {
                 var list = evolution.approved(agentId, exec.projectId(), limit);
@@ -334,7 +337,8 @@ public class MemoryToolExecutor {
                 yield sb.toString().stripTrailing();
             }
             case "list_signals" -> {
-                var list = evolution.pending(agentId, exec.projectId(), limit);
+                var list = evolution.pending(agentId, exec.projectId(), 50).stream()
+                        .filter(signal -> java.util.Objects.equals(exec.sessionId(),signal.sessionId())).limit(limit).toList();
                 if (list.isEmpty()) {
                     yield "（近期没有未消化的认知摩擦信号）";
                 }
@@ -355,7 +359,7 @@ public class MemoryToolExecutor {
 
     private String backfillMemoryVectorsTool(JsonNode args) {
         if (!embedding.configured()) {
-            return "embedding 未配置，无法补齐记忆向量（请先在设置页配置 embedding 端点）";
+            return ToolResult.denied("embedding 未配置，无法补齐记忆向量（请先在设置页配置 embedding 端点）");
         }
         int done = memoryVectors.backfill(clamp(args.path("limit").asInt(16), 1,
                 MemoryEmbeddingWriter.BACKFILL_MAX));

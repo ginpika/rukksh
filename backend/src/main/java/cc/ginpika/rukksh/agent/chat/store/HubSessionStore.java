@@ -26,17 +26,17 @@ public class HubSessionStore {
     public record HubRow(String id, String title, String mode, String modelId, String promptId,
                          String agentId, String projectId, boolean showCot, boolean contextTrace,
                          int maxRounds, boolean showRounds, boolean unread, Long createdAt,
-                         Long updatedAt, boolean memoryOff) {
+                         Long updatedAt, boolean memoryOff, boolean autoCompact) {
         public HubRow(String id, String title, String mode, String modelId, String promptId, String agentId,
                       String projectId, boolean showCot, boolean trace, int rounds, boolean showRounds,
                       boolean unread, Long createdAt, Long updatedAt) {
-            this(id,title,mode,modelId,promptId,agentId,projectId,showCot,trace,rounds,showRounds,unread,createdAt,updatedAt,false);
+            this(id,title,mode,modelId,promptId,agentId,projectId,showCot,trace,rounds,showRounds,unread,createdAt,updatedAt,false,true);
         }
     }
 
     private static final String COLS =
             "id, title, mode, model_id, prompt_id, agent_id, project_id, show_cot, context_trace, "
-                    + "max_rounds, show_rounds, unread, created_at, updated_at, memory_off";
+                    + "max_rounds, show_rounds, unread, created_at, updated_at, memory_off, COALESCE(auto_compact, 1) AS auto_compact";
 
     private final JdbcTemplate jdbc;
 
@@ -142,6 +142,12 @@ public class HubSessionStore {
     @Transactional
     public void updateConfig(String hubId, String modelId, String promptId, String agentId, Boolean showCot,
                              Boolean contextTrace, Integer maxRounds, Boolean showRounds) {
+        updateConfig(hubId, modelId, promptId, agentId, showCot, contextTrace, maxRounds, showRounds, null);
+    }
+
+    @Transactional
+    public void updateConfig(String hubId, String modelId, String promptId, String agentId, Boolean showCot,
+                             Boolean contextTrace, Integer maxRounds, Boolean showRounds, Boolean autoCompact) {
         long revision = agentId == null ? 0 : contextScopeRevision(hubId);
         List<String> sets = new ArrayList<>();
         List<Object> args = new ArrayList<>();
@@ -176,6 +182,10 @@ public class HubSessionStore {
             sets.add("show_cot = ?");
             args.add(showCot ? 1 : 0);
         }
+        if (autoCompact != null) {
+            sets.add("auto_compact = ?");
+            args.add(autoCompact ? 1 : 0);
+        }
         if (contextTrace != null) {
             sets.add("context_trace = ?");
             args.add(contextTrace ? 1 : 0);
@@ -200,6 +210,7 @@ public class HubSessionStore {
     }
 
     private void closeScenesAfterRebinding(String hubId, long revision) {
+        if (revision != contextScopeRevision(hubId)) clearLinks(hubId);
         jdbc.update("""
                 UPDATE chat_scene SET stage = NULL,
                     updated_at = CASE WHEN status = 'active' THEN ? ELSE updated_at END,
@@ -251,6 +262,8 @@ public class HubSessionStore {
     @Transactional
     public int delete(String hubId) {
         LegacySessionCleanup.deleteForSession(jdbc, hubId);
+        clearLinks(hubId);
+        jdbc.update("DELETE FROM conversation_history_block WHERE session_id=?", hubId);
         return jdbc.update("DELETE FROM hub_session WHERE id = ?", hubId);
     }
 
@@ -292,8 +305,21 @@ public class HubSessionStore {
         return v != null && v != 0;
     }
 
+    private void clearLinks(String hubId) {
+        cc.ginpika.rukksh.project.ConversationHistory.clearLinks(jdbc, hubId);
+        jdbc.update("DELETE FROM session_continuation WHERE target_session_id=? OR source_session_id=?", hubId, hubId);
+    }
+
     /** 运行时切换「本次不记入记忆」（会话「…」菜单） */
+    @Transactional
     public void setMemoryOff(String hubId, boolean off) {
+        if (off) clearLinks(hubId);
+        // Freeze the previous mode on turns from that interval, including pre-migration sessions.
+        jdbc.update("""
+                UPDATE chat_turn SET history_private=(SELECT memory_off FROM hub_session WHERE id=?)
+                WHERE session_id=? AND history_private IS NULL
+                  AND EXISTS (SELECT 1 FROM hub_session WHERE id=? AND memory_off<>?)
+                """, hubId, hubId, hubId, off ? 1 : 0);
         jdbc.update("UPDATE hub_session SET memory_off = ? WHERE id = ?", off ? 1 : 0, hubId);
     }
 
@@ -327,6 +353,7 @@ public class HubSessionStore {
                 rs.getInt("show_rounds") != 0,
                 rs.getInt("unread") != 0,
                 rs.getLong("created_at"),
-                rs.getObject("updated_at") == null ? null : rs.getLong("updated_at"), rs.getInt("memory_off") != 0);
+                rs.getObject("updated_at") == null ? null : rs.getLong("updated_at"), rs.getInt("memory_off") != 0,
+                rs.getInt("auto_compact") != 0);
     }
 }

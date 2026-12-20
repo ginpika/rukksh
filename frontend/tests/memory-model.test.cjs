@@ -56,7 +56,7 @@ const sample = () => ({
 })
 test('星云按存储类型及 ID 区分条目，保留孤立实体及同名不同实体，连通三元组和提炼来源', () => {
   const { graph, counts } = filterGalaxy(buildGalaxy(sample()), noFilters)
-  assert.deepEqual(counts, { long: 2, short: 2, entity: 3 })
+  assert.deepEqual(counts, { long: 1, conversation: 1, short: 2, entity: 3 })
   const ids = new Set(graph.nodes.map(n => n.id))
   for (const id of ['m:1', 'w:1', 'e:1', 'e:other', 'e:isolated', 'session:s']) assert.ok(ids.has(id))
   for (const id of ['m:2', 'm:3', 'session:s2']) assert.ok(!ids.has(id))
@@ -66,7 +66,7 @@ test('星云按存储类型及 ID 区分条目，保留孤立实体及同名不�
 test('智能体筛选只保留归属条目和直接相关实体，搜索与到期状态不留下悬空边', () => {
   const model = buildGalaxy(sample())
   const filter = opts => filterGalaxy(model, { ...noFilters, ...opts })
-  assert.deepEqual(filter({ agent: 'a' }).counts, { long: 1, short: 1, entity: 2 })
+  assert.deepEqual(filter({ agent: 'a' }).counts, { long: 0, conversation: 1, short: 1, entity: 2 })
   assert.equal(filter({ agent: 'shared' }).visible[0].title, '用户偏好')
   assert.deepEqual(filter({ due: true }).visible.map(n => n.id), ['m:1'])
   assert.deepEqual(filter({ state: '已过期' }).visible.map(n => n.id), ['w:2'])
@@ -84,4 +84,22 @@ test('星云绘制所有有效条目，搜索可以找到同一智能体第 40 �
   const model = buildGalaxy({ ...sample(), items })
   assert.equal(filterGalaxy(model, noFilters).graph.nodes.filter(n => n.kind === 'long').length, 250)
   assert.equal(filterGalaxy(model, { ...noFilters, query: '记忆 0' }).visible[0].id, 'm:0')
+})
+
+test('星云按使用范围分层，保留会话私有条目与任务，自动摘录过期即退出', () => {
+  const items = [
+    item({ id: 1, layer: 'L2', sessionId: 's' }),
+    item({ id: 2, layer: 'L3', taskId: 3 }),
+    item({ id: 3, layer: 'L1', owner: 'USER', domain: 'USER_PROFILE', scope: 'profile', sourceRefs: '[{"ref":"graph_claim:1"}]' }),
+    item({ id: 4, layer: 'L2', sourceRefs: '[{"ref":"chat_message:2"}]' }),
+    item({ id: 5, layer: 'L2', sessionId: null }),
+  ]
+  const work = [99, 101].map(id => ({ id, expiresAt: id, sessionId: 's', status: 'open', kind: 'recent_input' }))
+  const model = buildGalaxy({ ...sample(), items, work })
+  assert.equal(scopeKind(items[0], []), 'bound')
+  assert.deepEqual(filterGalaxy(model, noFilters).counts, { short: 1, conversation: 3, long: 2, entity: 3 })
+  assert.ok(model.links.some(l => l.from === 'm:1' && l.to === 'm:3' && l.label === '长期沉淀'))
+  assert.equal(model.itemCount, 6)
+  assert.equal(model.lookup.has('w:99'), false)
+  assert.deepEqual(filterGalaxy(model, { ...noFilters, kind: 'conversation' }).visible.map(n => n.id), ['m:1','m:2','m:4'])
 })

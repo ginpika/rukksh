@@ -3,7 +3,6 @@ import { useState, type ReactNode } from 'react'
 import { listProjects } from '../api/client'
 import { getTodoOverview, type TodoItem, type TodoOverview } from '../api/todo'
 import { AppIcon, type AppIconName } from '../components/AppIcon'
-import { codingPickerHref } from './coding/navigation'
 import { dayLabel, isOpen } from './todo/format'
 import { projectKind, projectStatus } from './todo/projectModel'
 import { useTodoResource } from './todo/useTodoResource'
@@ -16,7 +15,6 @@ const loadTodos = (signal: AbortSignal) => getTodoOverview('', signal)
 const shortcuts: { label: string; icon: AppIconName; href: string }[] = [
   { label: '项目', icon: 'folder-open', href: workProjectsHref() },
   { label: '待办', icon: 'todo', href: workTasksHref() },
-  { label: 'IDE', icon: 'code', href: codingPickerHref },
 ]
 
 function taskPriority(item: TodoItem, overview: TodoOverview) {

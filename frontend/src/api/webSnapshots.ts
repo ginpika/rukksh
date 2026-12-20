@@ -32,7 +32,7 @@ export type LiveBrowserView = {
 }
 export type BrowserEvent = {
   seq: number
-  kind: 'opened' | 'action' | 'sharing' | 'closed'
+  kind: 'opened' | 'action' | 'sharing' | 'closed' | 'metadata'
   browserId: string
   chatSessionId: string | null
   ownerKind: 'user' | 'agent'

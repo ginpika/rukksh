@@ -107,8 +107,8 @@ rukksh:
     working-window-turns: ${CONTEXT_WORKING_WINDOW_TURNS:8}         # 仅 sliding-working-window=true 时生效的回放 Turn 上限
     working-window-token-cap: ${CONTEXT_WORKING_WINDOW_TOKEN_CAP:8192} # 历史正文预算下限/基准；大窗口按 窗口/32 放宽（1M≈31K），仍受 25% 占比约束
     working-window-share-percent: ${CONTEXT_WORKING_WINDOW_SHARE_PERCENT:25} # 历史正文最多占可用输入预算的百分比
-    compact-high-water-percent: ${CONTEXT_COMPACT_HIGH_WATER_PERCENT:65} # 自动异步压缩触发窗口占比高水位
-    compact-high-water-tokens: ${CONTEXT_COMPACT_HIGH_WATER_TOKENS:48000} # 自动异步压缩绝对 token 高水位上限
+    compact-high-water-percent: ${CONTEXT_COMPACT_HIGH_WATER_PERCENT:65} # 单聊按可供回放的预算计算自动压缩阈值
+    compact-high-water-tokens: ${CONTEXT_COMPACT_HIGH_WATER_TOKENS:0} # 可选绝对上限，默认只按比例判断
     compress-history: ${CONTEXT_COMPRESS_HISTORY:true}   # 启用高水位异步结构化压缩与超窗保护
     reserve-output-tokens: ${CONTEXT_RESERVE_OUTPUT_TOKENS:8192} # 给模型输出留的 token（输入输出共用窗口）
     compress-keep-turns: ${CONTEXT_COMPRESS_KEEP_TURNS:2} # 压缩时至少保留最近几轮原文
@@ -120,7 +120,6 @@ rukksh:
     extract-model: ${MEMORY_EXTRACT_MODEL:}           # 提炼与巩固用模型（llm_model.id）；空 = 沿用聊天默认
     top-k: ${MEMORY_TOP_K:6}                          # 默认注入的条目上限
     min-score: ${MEMORY_MIN_SCORE:0.35}               # 相关性门控阈值：低于它不注入
-    noise-min-chars: ${MEMORY_NOISE_MIN_CHARS:6}      # 信息量门槛：短于此且不含「记住」的输入不作素材
     batch-turns: ${MEMORY_BATCH_TURNS:4}              # 攒批：同一会话攒够这么多轮就合并提炼一次（降调用次数）
     idle-ms: ${MEMORY_IDLE_MS:300000}                 # 空闲阈值（毫秒）：会话静默这么久后合并提炼一次
     episode-max: ${MEMORY_EPISODE_MAX:50}             # 情景层（episode）保留条数上限

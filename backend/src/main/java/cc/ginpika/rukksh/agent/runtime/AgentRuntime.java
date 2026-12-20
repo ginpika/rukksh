@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.agent.runtime;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
+
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.agent.chat.ChatTrace;
 import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
@@ -159,6 +161,8 @@ public class AgentRuntime {
         /** 本 Turn 每一次 LLM 调用的完整留痕（请求体 + 响应体），按轮次升序 */
         private final List<ChatDtos.LlmCall> llmCalls = new ArrayList<>();
         private String lastRawResponse;
+        private TurnControl control;
+        public void enableControl(TurnControl value) { control = value; }
 
         /** 累计思考链（空则为 null），分隔线与逐轮拼接规则与落库一致 */
         public String reasoning() {
@@ -248,19 +252,27 @@ public class AgentRuntime {
                 : (contextProps != null ? Math.max(0, contextProps.getMaxToolRounds()) : 0);
         int resolvedRetries = contextProps != null ? Math.max(0, contextProps.getMaxModelRetries()) : DEFAULT_MAX_RETRIES;
         var hooks = new ModelLoop.Hooks() {
-            private final java.util.Set<String> privateCalls = new java.util.HashSet<>();
+            private final java.util.Map<String,String> privateCalls = new java.util.HashMap<>();
 
             // Keep live tool results in the model loop only. Both chat modes persist these traces.
+            private boolean hasHistoryReferences() {
+                var snapshot = MemoryLiveContext.current();
+                return snapshot != null && snapshot.progress().stream().anyMatch(p -> p.reference());
+            }
+
             private JsonNode forTrace(JsonNode message) {
+                if (hasHistoryReferences() && message.path("content").asText().contains(MemoryLiveContext.START)) {
+                    return ((ObjectNode) message).deepCopy().put("content", ConversationTools.REDACTED);
+                }
                 if ("tool".equals(message.path("role").asText())
-                        && privateCalls.contains(message.path("tool_call_id").asText())) {
-                    return ((ObjectNode) message).deepCopy().put("content", ClientEnvironmentTool.REDACTED);
+                        && privateCalls.containsKey(message.path("tool_call_id").asText())) {
+                    return ((ObjectNode) message).deepCopy().put("content", privateCalls.get(message.path("tool_call_id").asText()));
                 }
                 return message;
             }
 
             private String boundTraceBody(ObjectNode body) {
-                if (privateCalls.isEmpty()) return truncateTrace(body);
+                if (privateCalls.isEmpty() && !hasHistoryReferences()) return truncateTrace(body);
                 ObjectNode trace = body.objectNode().setAll(body);
                 ArrayNode messages = trace.putArray("messages");
                 body.path("messages").forEach(message -> messages.add(forTrace(message)));
@@ -308,14 +320,15 @@ public class AgentRuntime {
             @Override public void requested(int round, JsonNode call) {
                 String name = call.path("function").path("name").asText("");
                 String args = call.path("function").path("arguments").asText("");
-                if (ClientEnvironmentTool.NAME.equals(name)) privateCalls.add(call.path("id").asText(""));
+                if (ClientEnvironmentTool.NAME.equals(name)) privateCalls.put(call.path("id").asText(""),ClientEnvironmentTool.REDACTED);
+                if (ConversationTools.handles(name) || "manage_project".equals(name))
+                    privateCalls.put(call.path("id").asText(""),ConversationTools.REDACTED);
                 spec.runState().trace.add(new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, round));
                 if (spec.listener() != null) { spec.listener().tool(call, name, args); }
             }
             @Override public void toolResult(JsonNode call, String text) {
                 if (spec.listener() != null) {
-                    spec.listener().toolResult(call, privateCalls.contains(call.path("id").asText(""))
-                            ? ClientEnvironmentTool.REDACTED : text);
+                    spec.listener().toolResult(call, privateCalls.getOrDefault(call.path("id").asText(""),text));
                 }
             }
             @Override public void message(JsonNode message) { spec.runState().toolRounds.add(forTrace(message)); }
@@ -324,6 +337,8 @@ public class AgentRuntime {
             }
             @Override public void progress() { if (spec.listener() != null) { spec.listener().progress(); } }
             @Override public String answerAfterTools(int round, List<JsonNode> calls, List<String> results) {
+                var control = spec.runState().control;
+                if (control != null && control.answer()!=null) return control.answer();
                 return spec.dispatch().answerAfterTools(round, calls, results);
             }
             @Override public void fallback(int round, String text, String raw) {
@@ -333,7 +348,9 @@ public class AgentRuntime {
         var result = modelLoop.run(
                 new ModelLoop.Spec(spec.target(), spec.source(), spec.body(),
                         true,
-                        calls -> ToolBatch.run(calls, spec.dispatch()::parallelizable, call -> {
+                        calls -> spec.runState().control != null && calls.stream().anyMatch(TurnControl::handles)
+                                ? spec.runState().control.accept(calls)
+                                : ToolBatch.run(calls, spec.dispatch()::parallelizable, call -> {
                             if (spec.steering() != null && spec.steering().hasPending()) {
                                 return "收到用户的新消息，本次工具调用尚未执行。请先处理新消息，再判断是否仍需调用。";
                             }

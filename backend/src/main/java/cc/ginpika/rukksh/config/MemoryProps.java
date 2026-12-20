@@ -92,9 +92,6 @@ public class MemoryProps {
         this.legacyEventStore = legacyEventStore;
     }
 
-    /** 信息量门槛：用户输入短于此且不含「记住」类指令时，不作为提炼素材 */
-    private int noiseMinChars = 6;
-
     /** 攒批阈值：同一会话攒够这么多轮对话，就合并提炼一次（大幅降低调用次数） */
     private int batchTurns = 4;
     /** Explicit continuation context has its own bounded token allowance. */
@@ -376,14 +373,6 @@ public class MemoryProps {
 
     public void setMinScore(double minScore) {
         this.minScore = minScore;
-    }
-
-    public int getNoiseMinChars() {
-        return noiseMinChars;
-    }
-
-    public void setNoiseMinChars(int noiseMinChars) {
-        this.noiseMinChars = noiseMinChars;
     }
 
     public int getBatchTurns() {

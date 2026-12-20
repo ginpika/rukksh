@@ -50,6 +50,63 @@ class WorkspaceProjectsTest {
         assertEquals(1,projects.projects("alice").size());assertTrue(projects.projects("bob").isEmpty());assertThrows(Exception.class,()->projects.project("bob",first.id()));
         assertEquals("workspace://w1/app",store.repository(first.id(),"alice").path());
     }
+    @Test void reopeningAfterWorkdirChangeUsesNewRootWithoutMovingHistory(@TempDir Path temp) throws Exception {
+        Path opt = Files.createDirectory(temp.resolve("opt")).toRealPath();
+        Path old = Files.createDirectory(opt.resolve("workspace"));
+        var row = (com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(target(true));
+        row.put("name", "doro").put("workdir", old.toString());
+        when(terminals.targetById("w1")).thenReturn(Optional.of(json.treeToValue(row, TerminalStore.TargetRow.class)));
+        when(exec.run(any(), anyString(), any())).thenAnswer(call -> {
+            ExecTarget.ExecOptions options = call.getArgument(2);
+            // Exercise the SSH/Docker workdir wrapper, using HostCommands for the timeout.
+            String script = "timeout() { shift 3; \"$@\"; }\n"
+                    + ExecTarget.wrap(options.workdir(), call.getArgument(1), options.timeoutMs());
+            var result = cc.ginpika.rukksh.coding.runner.HostCommands.run(
+                    List.of("sh", "-c", script), temp, 8, 4096);
+            return new ExecTarget.ExecOutcome(result.exitCode(), result.stdout(), result.stderr(), 1, false, false);
+        });
+        var first = projects.open("alice", new OpenProject("w1", ".", null, false, "old-command"));
+        var other = projects.open("bob", new OpenProject("w1", ".", null, false, null));
+        Files.delete(old);
+        var request = new OpenProject("w1", ".", null, false, null);
+        assertThrows(DomainException.class, () -> projects.open("alice", request));
+        assertFalse(projects.project("alice", first.id()).recentHidden());
+        row.put("workdir", opt.toString());
+        when(terminals.targetById("w1")).thenReturn(Optional.of(json.treeToValue(row, TerminalStore.TargetRow.class)));
+        var current = projects.open("alice", request);
+        assertEquals(opt.toString(), current.rootPath());
+        assertTrue(current.enabled());
+        assertNotEquals(first.id(), current.id());
+        assertNull(current.validationCommand());
+        assertEquals("NONE", projects.git("alice", current.id()).state());
+        assertEquals(current.id(), projects.open("alice", request).id());
+        assertEquals(old.toString(), projects.binding(first.id()).root());
+        assertFalse(projects.project("alice", first.id()).enabled());
+        assertThrows(DomainException.class, () -> projects.git("alice", first.id()));
+        assertTrue(projects.project("alice", first.id()).recentHidden());
+        assertFalse(projects.project("bob", other.id()).recentHidden());
+        assertEquals(2, projects.projects("alice").size());
+    }
+
+    @Test void changedPhysicalRootAndConnectionAreIndependentEvenForTheSameRelativePath() throws Exception {
+        var request = new OpenProject("w1", "app", null, false, null);
+        var original = projects.open("alice", request);
+        when(exec.run(any(), anyString(), any())).thenReturn(new ExecTarget.ExecOutcome(0, "/workspace/other\n", "", 1, false, false));
+        var moved = projects.open("alice", request);
+        assertNotEquals(original.id(), moved.id());
+        assertEquals("/workspace/other", moved.rootPath());
+        var changed = (com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(target(true));
+        changed.put("hostWorkdir", "/srv/rebound");
+        when(terminals.targetById("w1")).thenReturn(Optional.of(json.treeToValue(changed, TerminalStore.TargetRow.class)));
+        var rebound = projects.open("alice", request);
+        assertNotEquals(moved.id(), rebound.id());
+        assertTrue(rebound.enabled());
+        when(terminals.targetById("w1")).thenReturn(Optional.of(target(true)));
+        assertEquals(moved.id(), projects.open("alice", request).id());
+        assertFalse(projects.project("alice", moved.id()).recentHidden());
+        assertTrue(projects.project("alice", rebound.id()).recentHidden());
+    }
+
     @Test void projectGitChecksOwnerAndBindingBeforeExecution() {
         var project = projects.open("alice", new OpenProject("w1", "app", null, false, null));
         assertEquals("/workspace/app", project.rootPath());

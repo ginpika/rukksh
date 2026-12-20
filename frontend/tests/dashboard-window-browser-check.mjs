@@ -130,8 +130,11 @@ try {
           screenshot: agentPageJpeg, lastAction: 'click', lastDetail: clickEv.detail,
           lastActor: 'agent', lastX: clickEv.x, lastY: clickEv.y, updatedAt: clickEv.at,
         })
+        const metadata = { ...clickEv, seq: 13, kind: 'metadata', action: 'metadata', actor: 'system',
+          detail: '', url: 'https://docs.rukksh.test/watch?v=public', at: clickEv.at + 1000, screenshot: null }
         const sseBody = `id: 11\nevent: browser\ndata: ${JSON.stringify(openEv)}\n\n`
           + `id: 12\nevent: browser\ndata: ${JSON.stringify(clickEv)}\n\n`
+          + `id: 13\nevent: browser\ndata: ${JSON.stringify(metadata)}\n\n`
         return route.fulfill({ contentType: 'text/event-stream', body: sseBody })
       }
       return route.fulfill({ contentType: 'text/event-stream', body: ': keepalive\n\n' })
@@ -331,6 +334,10 @@ try {
   assert.equal(recorded.opens.length, 1)
   assert.equal(recorded.opens[0].url, 'https://example.com/docs')
   assert.equal(recorded.opens[0].shared, true)
+  const externalLink = win.getByRole('link', { name: '在外部浏览器打开' })
+  assert.equal(await externalLink.getAttribute('href'), recorded.opens[0].url)
+  assert.equal(await externalLink.getAttribute('target'), '_blank')
+  assert.match(await externalLink.getAttribute('rel'), /noreferrer/)
 
   // Click live viewport image -> forwards mapped Playwright coordinates.
   const liveImg = win.locator('.cb-viewport__img')
@@ -400,11 +407,18 @@ try {
   const initialTabs = await tabGeometry()
   const docsTab = tabRegion.getByRole('button', { name: 'Example Docs', exact: true })
   const settingsTab = tabRegion.getByRole('button', { name: '系统设置', exact: true })
-  // Reopen this tab with a streaming backend. Split both header and JPEG across chunks.
+  // Reopen with a mixed stream. Split both audio and image packets across HTTP chunks.
   await page.evaluate(jpeg => {
     const original = window.fetch
+    const start = AudioBufferSourceNode.prototype.start
+    window.audioSamples = []
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      window.audioOutput = this.context
+      window.audioSamples.push([this.buffer.sampleRate, this.buffer.getChannelData(0)[0], this.buffer.getChannelData(1)[0]])
+      return start.apply(this, args)
+    }
     window.fetch = (input, init) => {
-      if (!String(input).endsWith('/user-tab-1/frames')) return original(input, init)
+      if (!String(input).endsWith('/user-tab-1/frames?audio=true')) return original(input, init)
       window.fetch = original
       const frame = Uint8Array.from(atob(jpeg), ch => ch.charCodeAt(0))
       const packet = new Uint8Array(8 + frame.length) // heartbeat then image
@@ -412,6 +426,18 @@ try {
       packet.set(frame, 8)
       return Promise.resolve(new Response(new ReadableStream({
         start(controller) {
+          window.sendAudio = () => {
+            const pcm = new Uint8Array(12 + 480 * 4)
+            const data = new DataView(pcm.buffer)
+            data.setUint32(0, 0x80000000 | (pcm.length - 4))
+            data.setUint32(4, 48000, true)
+            data.setUint32(8, 2, true)
+            data.setInt16(12, 16384, true)
+            data.setInt16(14, -8192, true)
+            controller.enqueue(pcm.slice(0, 2))
+            controller.enqueue(pcm.slice(2, 13))
+            controller.enqueue(pcm.slice(13))
+          }
           controller.enqueue(packet.slice(0, 6))
           controller.enqueue(packet.slice(6, 15))
           controller.enqueue(packet.slice(15))
@@ -436,6 +462,15 @@ try {
   await page.keyboard.type('abc')
   await page.keyboard.press('Enter')
   await enter
+  await page.evaluate(() => window.sendAudio())
+  await page.waitForFunction(() => window.audioSamples.length === 1)
+  assert.deepEqual(await page.evaluate(() => window.audioSamples[0]), [48000, 0.5, -0.25])
+  await win.getByRole('button', { name: '静音网页' }).click()
+  await page.evaluate(() => window.sendAudio())
+  await win.getByRole('button', { name: '开启网页声音' }).click()
+  assert.equal(await page.evaluate(() => window.audioSamples.length), 1)
+  await page.evaluate(() => window.sendAudio())
+  await page.waitForFunction(() => window.audioSamples.length === 2)
   assert.equal(recorded.interacts.filter(i => i.action === 'type' && i.streaming).map(i => i.text).join(''), 'abc')
   assert.equal(recorded.interacts.at(-1).text, 'Enter')
   assert.deepEqual(await tabGeometry(), initialTabs, 'activating the first tab must not move the tab controls')
@@ -445,6 +480,7 @@ try {
   await settingsTab.click()
   await win.getByRole('tabpanel', { name: '大模型' }).waitFor()
   assert.equal(await page.evaluate(() => window.framesStopped), true)
+  await page.waitForFunction(() => window.audioOutput.state === 'closed')
   assert.deepEqual(await tabGeometry(), initialTabs, 'activating the hovered tab must preserve all positions')
   await tabRegion.getByRole('button', { name: 'IDE', exact: true }).click()
   await win.locator('[data-page="coding"]').waitFor()
@@ -469,6 +505,7 @@ try {
   await win.waitFor()
   await win.locator('[data-ai-cursor="true"]').waitFor()
   await win.getByText('AI 动作：点击「查看架构文档」').waitFor()
+  assert.equal(await externalLink.getAttribute('href'), 'https://docs.rukksh.test/watch?v=public')
   await page.screenshot({ path: path.join(output, '05-browser-agent-live-light.png'), animations: 'disabled' })
 
   // Switch to Dark mode and capture live Agent browser tab screenshot.

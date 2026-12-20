@@ -27,17 +27,17 @@ class ChatToolDispatcherTest {
         var call = om.createObjectNode();
         call.putObject("function").put("name", ManageProjectTool.NAME).put("arguments", "{}");
         when(validator.validate(ManageProjectTool.NAME, "{}")).thenReturn("rejected");
-        assertEquals("rejected", dispatcher.runTool(call, "batch", "session"));
+        assertEquals(cc.ginpika.rukksh.ai.core.tool.ToolResult.denied("rejected"), dispatcher.runTool(call, "batch", "session"));
         verifyNoInteractions(projects, knowledge, terminal, todo, heartbeat, subagents);
     }
 
     @Test void projectToolPreservesSessionAndSharesUserWorkflow() throws Exception {
         var call = om.createObjectNode();
         call.putObject("function").put("name", ManageProjectTool.NAME)
-                .put("arguments", "{\"action\":\"continue\"}");
+                .put("arguments", "{\"action\":\"progress\"}");
         when(projects.runTool(eq("session"), any())).thenReturn("accepted");
         assertEquals("accepted", dispatcher.runTool(call, "batch", "session"));
-        verify(projects).runTool("session", om.readTree("{\"action\":\"continue\"}"));
+        verify(projects).runTool("session", om.readTree("{\"action\":\"progress\"}"));
         verifyNoInteractions(knowledge, terminal, todo, heartbeat, subagents);
     }
     @Test void computerToolsUseTheirOwnCapabilityAndPreserveTheConversationBoundary() throws Exception {

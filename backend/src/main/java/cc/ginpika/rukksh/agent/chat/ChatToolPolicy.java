@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
+
 import cc.ginpika.rukksh.agent.peer.AgentMessageService;
 import cc.ginpika.rukksh.ai.core.tool.ToolDomain;
 import cc.ginpika.rukksh.ai.core.tool.memory.ManageProjectTool;
@@ -22,7 +24,7 @@ public final class ChatToolPolicy {
             DelegateSubagentTool.NAME, ReadSubagentRunTool.NAME);
 
     public static boolean requiresMemory(String name) {
-        return PersonalTodoTools.handles(name) || cc.ginpika.rukksh.ai.memory.MemoryToolExecutor.handles(name)
+        return ConversationTools.handles(name) || PersonalTodoTools.handles(name) || cc.ginpika.rukksh.ai.memory.MemoryToolExecutor.handles(name)
                 || ManageProjectTool.NAME.equals(name) || AgentMessageService.handles(name)
                 || PLAN_TOOLS.contains(name) || SUBAGENT_TOOLS.contains(name)
                 || cc.ginpika.rukksh.coding.integration.CodingTaskTool.NAME.equals(name);

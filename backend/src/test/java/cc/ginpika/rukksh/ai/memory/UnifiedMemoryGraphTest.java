@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import cc.ginpika.rukksh.ai.core.*;
 import cc.ginpika.rukksh.ai.core.util.VectorMath;
+import cc.ginpika.rukksh.ai.knowledge.anchor.AnchorSeeder;
+import cc.ginpika.rukksh.ai.knowledge.anchor.GraphAnchors;
 import cc.ginpika.rukksh.ai.knowledge.store.GraphStore;
 import cc.ginpika.rukksh.ai.llm.EmbeddingClient;
 import cc.ginpika.rukksh.ai.memory.graph.MemoryGraphStore;
@@ -83,6 +85,52 @@ class UnifiedMemoryGraphTest {
             var own = MemoryExtractor.ownershipFor(fictional,"fact");
             assertEquals("L2",own.layer());
             assertEquals("origin",own.sessionId());
+        }
+    }
+
+    @Test void restartingWithVisibleProfileNamesakePreservesBothEntities() throws Exception {
+        try (var f = new Fixture()) {
+            new AnchorSeeder(f.view);
+            var anchor = f.view.byName("用户");
+            long claim = f.items.insert(
+                    new MemoryItemStore.Ownership(null, "USER", "USER_PROFILE", "L1", null, null, null, null),
+                    new MemoryItemStore.Governance(null, "manual", "explicit", "long", MemoryIdentity.REAL),
+                    "profile", "偏好", "用户喜欢茶", 1, "manual", null, null);
+            f.items.attachTriples(claim, new ObjectMapper().readTree(
+                    "[{\"subject\":\"用户\",\"predicate\":\"喜欢\",\"object\":\"茶\"}]"));
+            var before = f.view.lookup(List.of("用户"), 10);
+            assertEquals(2, before.size());
+            new AnchorSeeder(f.view);
+            assertEquals(List.of(anchor), f.view.entitiesByType(GraphAnchors.TYPE, 10));
+            assertEquals(new HashSet<>(before), new HashSet<>(f.view.lookup(List.of("用户"), 10)));
+            assertThrows(IllegalArgumentException.class, () -> f.view.byName("用户"));
+        }
+    }
+
+    @Test void missingAnchorIsCreatedSeparatelyFromExplicitNamesake() throws Exception {
+        try (var f = new Fixture()) {
+            f.view.upsertEntity("PERSON", List.of(), "用户", List.of(), "同名人物", "person:1");
+            var other = f.view.byName("用户");
+            new AnchorSeeder(f.view).seed();
+            assertEquals(other, f.view.byName(other.id()));
+            var anchors = f.view.entitiesByType(GraphAnchors.TYPE, 10);
+            assertEquals(1, anchors.size());
+            assertNotEquals(other.id(), anchors.getFirst().id());
+            assertEquals("用户", anchors.getFirst().name());
+        }
+    }
+
+    @Test void importedDefaultIdentityGetsOnlyTheAnchorTag() throws Exception {
+        try (var f = new Fixture()) {
+            f.view.upsertEntity("PERSON", "用户", List.of("原别名"), "原摘要");
+            var imported = f.view.byName("用户");
+            f.view.upsertEntity("PERSON", List.of(), "用户", List.of(), null, "person:2");
+            new AnchorSeeder(f.view);
+            var updated = f.view.byName(imported.id());
+            assertEquals(List.of(updated), f.view.entitiesByType(GraphAnchors.TYPE, 10));
+            assertEquals(imported.type(), updated.type());
+            assertEquals(imported.aliases(), updated.aliases());
+            assertEquals(imported.summary(), updated.summary());
         }
     }
 

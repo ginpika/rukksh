@@ -33,11 +33,16 @@ public class ContextProps {
     /** 当前任务段默认回放的已完成 Turn 上限（仅当 slidingWorkingWindow=true 时生效） */
     private int workingWindowTurns = 8;
 
-    /** 自动结构化压缩触发高水位占比（相对模型上下文窗口，默认 65%） */
+    /** 自动压缩触发占比（单聊按可用于历史的预算计算，默认 65%） */
     private int compactHighWaterPercent = 65;
 
-    /** 自动结构化压缩触发绝对 token 上限（默认 48K；避免 256K/1M 大窗口拖到 180K+ 才压缩） */
-    private long compactHighWaterTokens = 48_000L;
+    /** 可选的绝对触发上限，0 表示只按比例判断 */
+    private long compactHighWaterTokens;
+
+    public long compactThreshold(long available) {
+        long byShare = Math.max(0, available) * compactHighWaterPercent / 100;
+        return compactHighWaterTokens > 0 ? Math.min(byShare, compactHighWaterTokens) : byShare;
+    }
 
     /**
      * 历史正文预算的下限与基准（tokens）。小窗口按它兜底；大窗口按「窗口 / 32」自动放宽

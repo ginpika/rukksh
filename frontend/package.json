@@ -16,6 +16,7 @@
     "test:graph:ui:browser": "node tests/knowledge-graph-browser-check.mjs",
     "bench:graph": "node tests/graph-layout-benchmark.mjs",
     "test:chat": "node --test tests/settled-chat.test.cjs tests/user-question.test.cjs tests/chat-markdown-format.test.mjs",
+    "test:conversation-history:browser": "node tests/conversation-history-browser-check.mjs",
     "test:conversation:browser": "node tests/conversation-browser-check.mjs",
     "test:chat:questions:browser": "node tests/user-question-browser-check.mjs",
     "test:chat:browser": "node tests/chat-markdown-browser-check.mjs",

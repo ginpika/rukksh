@@ -55,6 +55,7 @@ try {
         return json({
           windowTokens: url.searchParams.get('modelId') === 'neon' ? 50000 : 100000,
           systemTokens: 4390, dialogueTokens: 24800, contextTokens: 3260, toolTokens: 7330,
+          retainedTurns: 6, compactedMessages: 24, lastInputTokens: 37129,
           overheadTokens: 220, reservedOutputTokens: 4096, safetyTokens: 5000,
         })
       }
@@ -222,9 +223,13 @@ try {
 
     const controls = page.getByRole('button', { name: '对话设置', exact: true })
     const advanced = page.getByRole('switch', { name: '高级模式' })
+    const autoCompact = page.getByRole('switch', { name: '自动压缩上下文' })
     assert.equal(await controls.textContent(), '')
     await controls.click()
     assert.equal(await advanced.isChecked(), false)
+    assert.equal(await autoCompact.isChecked(), true)
+    await autoCompact.click()
+    assert.equal(await autoCompact.isChecked(), false)
     await advanced.click()
     assert.equal(await advanced.isChecked(), true)
     await page.keyboard.press('Escape')
@@ -234,6 +239,7 @@ try {
     await page.getByText('收到', { exact: true }).waitFor()
     assert.equal(submissions.length, 1)
     assert.equal(submissions[0].reasoningEffort, 'max')
+    assert.equal(sessions[0].autoCompact, false)
     assert.equal(sessions[0].showCot, true)
     assert.equal(await page.locator('.sl-emoji__trigger').count(), 1)
     await page.getByRole('button', { name: '上下文占用 40%', exact: true }).waitFor()
@@ -248,7 +254,7 @@ try {
     assert.deepEqual(await trigger.boundingBox(), beforeHover)
     assert.match(await detail.innerText(), /40,000 \/ 100,000 Token/)
     assert.deepEqual(await detail.locator('dd').allTextContents(),
-      ['24,800', '4,390', '7,330', '3,260', '220', '4,096', '5,000', '50,904'])
+      ['24,800', '4,390', '7,330', '3,260', '220', '4,096', '5,000', '50,904', '37,129', '6 轮', '已覆盖 24 条消息'])
     if (process.env.RUKKSH_CONTEXT_SHOTS) {
       await page.waitForTimeout(250)
       await page.screenshot({ path: path.join(process.env.RUKKSH_CONTEXT_SHOTS, width + scheme + '.png'),
@@ -290,6 +296,12 @@ try {
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
     const progress = page.locator('.sl-progress').last()
     await progress.getByText('正在整理', { exact: true }).waitFor()
+    const primary = page.locator('.sl-agents__primary')
+    const badge = primary.locator('.sl-agents__primary-picture .sl-agents__primary-badge')
+    if (width === 1440) {
+      assert.doesNotMatch(await primary.innerText(), /正在回复/)
+      assert.equal(await badge.locator('svg').evaluate(el => getComputedStyle(el).animationName), 'spin')
+    }
     await emit('reasoning', { delta: '项目记录。' })
     await progress.getByText('正在整理项目记录。', { exact: true }).waitFor()
     await controls.click()
@@ -353,6 +365,7 @@ try {
     await emit('done', { sessionId: 'fixture-session', messageId: 12, message: messages[1].content, success: true })
     await answer.locator('strong').waitFor()
     await page.getByRole('button', { name: '从这里分支' }).last().waitFor()
+    if (width === 1440) await badge.locator('.lucide-star').waitFor()
     assert.equal(await summary.getAttribute('aria-expanded'), 'true')
     assert.deepEqual(await progress.locator('.sl-progress__steps > div').allInnerTexts(),
       ['正在整理项目记录。', '读取项目资料', '读取项目资料', '已核对项目里程碑。'])
@@ -374,7 +387,12 @@ try {
     if (process.env.RUKKSH_CONTEXT_SHOTS) await page.screenshot({ path: path.join(process.env.RUKKSH_CONTEXT_SHOTS, 'control-' + width + scheme + '.png') })
     const settingsBox = await page.locator('.sl-controls__panel').boundingBox()
     assert.ok(settingsBox.y + settingsBox.height < (await composer.boundingBox()).y)
+    assert.equal(await autoCompact.isChecked(), false)
+    assert.ok(settingsBox.y >= 0 && settingsBox.x >= 0 && settingsBox.x + settingsBox.width <= width)
     rejectSetting = true
+    await autoCompact.click()
+    await page.getByText('自动压缩保存失败，请重试').waitFor()
+    assert.equal(await autoCompact.isChecked(), false)
     await advanced.click()
     await page.getByText('高级模式保存失败，请重试').waitFor()
     assert.equal(await advanced.isChecked(), true)
@@ -382,6 +400,10 @@ try {
     await advanced.click()
     await progress.waitFor({ state: 'detached' })
     await page.waitForFunction(() => !document.querySelector('.sl-controls input')?.disabled)
+    assert.equal(sessions[0].showCot, false)
+    await autoCompact.click()
+    await page.waitForFunction(() => !document.querySelector('.sl-controls input')?.disabled)
+    assert.equal(sessions[0].autoCompact, true)
     assert.equal(sessions[0].showCot, false)
     assert.equal(sessions[0].modelId, 'neon')
     await answer.locator('strong').waitFor()
@@ -392,6 +414,7 @@ try {
     await page.getByText('历史结论').waitFor()
     assert.equal(await progress.count(), 0)
     await controls.click()
+    assert.equal(await autoCompact.isChecked(), true)
     await advanced.click()
     const replay = page.getByRole('button', { name: '用时 6 分钟 54 秒' })
     await replay.waitFor()

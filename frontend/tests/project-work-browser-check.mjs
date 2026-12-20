@@ -121,6 +121,12 @@ try {
     assert.equal(board.goal.reportSession, 's')
     await section.getByText('下一步是否评估自动提醒？').waitFor()
     await page.goto('http://work.test/#/todos')
+    const shortcuts = page.getByRole('navigation', { name: '工作入口' })
+    await shortcuts.waitFor()
+    assert.deepEqual(await shortcuts.getByRole('link').evaluateAll(links =>
+      links.map(a => [a.innerText, a.getAttribute('href')])), [['项目', '#/todos/projects'], ['待办', '#/todos/tasks']])
+    await page.locator('.pw-inbox a').waitFor()
+    await page.screenshot({ path: path.join(output, 'work-home-' + width + '.png'), animations: 'disabled' })
     await page.locator('.pw-inbox a').click()
     await section.getByText('验收通过').waitFor()
     assert.ok(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1))

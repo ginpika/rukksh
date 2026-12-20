@@ -39,7 +39,7 @@ class ChatDependencyRetractionTest {
     private final TaskStore taskStore = new TaskStore(jdbc);
     private final ChatTaskRunner chatTasks = new ChatTaskRunner(taskStore);
     private final ChatContextSources sources = new ChatContextSources(jdbc, om);
-    private final ProjectProgressStore progress = new ProjectProgressStore(jdbc);
+    private final ProjectProgressStore progress = new ProjectProgressStore(jdbc, new cc.ginpika.rukksh.config.MemoryProps());
 
     private long user1;
     private long childExec;
@@ -98,7 +98,9 @@ class ChatDependencyRetractionTest {
         // 项目续接是模型材料：被撤回的助手正文不得进入摘录
         jdbc.update("INSERT INTO memory_retracted_source(ref, retracted_at) VALUES(?, 1)",
                 "chat_message:" + reply2);
-        var read = progress.read(SESSION);
+        jdbc.update("INSERT INTO hub_session(id, mode, created_at) VALUES('target', 'ai', 1)");
+        progress.grant("target", SESSION, AGENT);
+        var read = progress.read(cc.ginpika.rukksh.ai.core.MemoryExec.chat(AGENT,null,"target",null,false),SESSION);
         assertTrue(read == null || read.messageIds().stream().noneMatch(id -> id == reply2));
     }
 

@@ -25,6 +25,14 @@ import org.springframework.transaction.annotation.Transactional;
 /** Scoped procedural knowledge. Only an explicit human review grants authority. */
 @Repository
 public class CognitiveEvolutionStore {
+    private cc.ginpika.rukksh.ai.core.util.SemanticRanker ranker =
+            cc.ginpika.rukksh.ai.core.util.SemanticRanker.DISABLED;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setRanker(cc.ginpika.rukksh.ai.core.util.SemanticRanker ranker) {
+        this.ranker = ranker;
+    }
+
 
     public static final String KIND_PLAYBOOK = "playbook";
     public static final String KIND_ANTI_PATTERN = "anti_pattern";
@@ -313,12 +321,16 @@ public class CognitiveEvolutionStore {
         List<LessonRow> cores = new ArrayList<>();
         record Scored(LessonRow row, double score) {}
         List<Scored> dynamic = new ArrayList<>();
+        var candidates = pool.stream().filter(row -> !row.isCore()).toList();
+        var semantic = ranker.scores(q, candidates.stream().map(row ->
+                java.util.Objects.toString(row.triggerHint(), "") + " " + row.principle()).toList());
+        int candidate = 0;
         for (LessonRow row : pool) {
             if (row.isCore()) {
                 cores.add(row);
                 continue;
             }
-            double triggerScore = triggerRelevance(row, q, terms);
+            double triggerScore = triggerRelevance(row, q, terms) + semantic.getOrDefault(candidate++, 0d);
             if (q.isBlank() || triggerScore <= 0.0d) continue;
             double statusBoost = STATUS_VALIDATED.equals(row.status()) ? 0.35d : 0.10d;
             double projectBoost = (projectId != null && projectId.equals(row.projectId())) ? 0.15d : 0.0d;

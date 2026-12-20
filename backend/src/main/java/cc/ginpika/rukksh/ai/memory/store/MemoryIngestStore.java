@@ -31,7 +31,7 @@ public class MemoryIngestStore {
                 return "";
             }
         }
-        String group=MemoryGraphStore.digest(MemoryGraphStore.encode(Arrays.asList(exec.userId(),exec.agentOrBuiltin(),exec.projectId(),exec.sessionId(),exec.identityOrInferred())));
+        String group=MemoryGraphStore.digest(MemoryGraphStore.encode(Arrays.asList(exec.userId(),exec.agentOrBuiltin(),exec.projectId(),exec.sessionId(),exec.identityOrInferred(),exec.surface(),exec.sessionId()==null?exec.taskId():null)));
         String source="ingest:"+MemoryGraphStore.digest(group+MemoryEvidence.references(refs).stream().sorted().toList()+text);
         String episode=graph.episode(source,text,exec,System.currentTimeMillis());
         String evidence=MemoryEvidence.merge(refs,"[{\"ref\":\"graph_episode:"+episode+"\"}]");

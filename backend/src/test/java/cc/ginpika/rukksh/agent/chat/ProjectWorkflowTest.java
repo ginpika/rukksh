@@ -27,7 +27,8 @@ class ProjectWorkflowTest {
         final HubSessionStore sessions=new HubSessionStore(jdbc);
         final ChatMessageStore messages=new ChatMessageStore(jdbc);
         final ProjectStore projects=new ProjectStore(jdbc);
-        final ProjectProgressStore progress=new ProjectProgressStore(jdbc);
+        final cc.ginpika.rukksh.config.MemoryProps props=new cc.ginpika.rukksh.config.MemoryProps();
+        final ProjectProgressStore progress=new ProjectProgressStore(jdbc,props);
         final ProjectWorkflowService service=new ProjectWorkflowService(projects,sessions,progress,jdbc,om);
         Fixture() throws Exception {
             ScriptUtils.executeSqlScript(ds.getConnection(),new ClassPathResource("schema.sql"));
@@ -39,8 +40,11 @@ class ProjectWorkflowTest {
             sessions.updateConfig(id,null,null,agent,true,false,30,false);
         }
         long pair(String id,String question,String answer) {
-            messages.insert(id,"user",question,null,null,null,null,null);
-            return messages.insert(id,"assistant",answer,null,null,null,null,null);
+            long trigger=messages.insert(id,"user",question,null,null,null,null,null);
+            long reply=messages.insert(id,"assistant",answer,null,null,null,null,null);
+            jdbc.update("INSERT INTO chat_turn(session_id,trigger_source,trigger_message_id,reply_message_id,created_at,updated_at) "
+                    +"VALUES(?,'USER_INPUT',?,?,1,1)",id,trigger,reply);
+            return reply;
         }
         MemoryExec exec(String id) {
             var s=sessions.findById(id).orElseThrow();
@@ -116,6 +120,11 @@ class ProjectWorkflowTest {
             var q=f.service.createProject("研究","research",null,null);
             f.session("source","a",p.id()); f.pair("source","进度","最后一段的新进展");
             f.session("same","a",p.id()); f.session("otherAgent","b",p.id()); f.session("otherProject","a",q.id());
+            assertFalse(f.progress.allowed(f.exec("same"),"source"));
+            f.jdbc.update("INSERT INTO session_continuation VALUES('same','source','a',0,'granted')");
+            assertTrue(f.progress.visible(f.exec("same")).isEmpty());
+            assertThrows(Exception.class,()->f.service.confirmSource("same","source","a",null));
+            f.service.confirmSource("same","source","a",p.id());
             assertTrue(f.progress.allowed(f.exec("same"),"source"));
             assertFalse(f.progress.allowed(f.exec("otherAgent"),"source"));
             assertFalse(f.progress.allowed(f.exec("otherProject"),"source"));
@@ -153,6 +162,8 @@ class ProjectWorkflowTest {
             f.sessions.setMemoryOff("source",true); assertFalse(f.progress.allowed(exec,"source"));
             assertThrows(Exception.class,()->f.service.continueInNewSession("source"));
             f.sessions.setMemoryOff("source",false);
+            assertFalse(f.progress.allowed(exec,"source"));
+            f.service.confirmSource(target.id(),"source","a",p.id());
             f.service.bind(target.id(),null); assertFalse(f.progress.allowed(exec,"source"));
         }
     }
@@ -169,24 +180,22 @@ class ProjectWorkflowTest {
         }
     }
 
-    @Test void toolSuggestionsNeverCreateAndExplicitRequestCreatesWithoutDuplicate() throws Exception {
+    @Test void freeTextCannotChangeScopeOrDiscoverPrivateSources() throws Exception {
         try(var f=new Fixture()) {
-            f.session("chat","a",null); f.pair("chat","你建议怎么管理这段工作？","可以建个项目");
-            var args=f.om.readTree("{\"action\":\"create\",\"name\":\"作品\",\"kind\":\"novel\"}");
-            String denied=MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",args));
-            assertTrue(denied.contains("明确要求")); assertTrue(f.projects.list().isEmpty());
-            var suggest=f.om.readTree("{\"action\":\"suggest\",\"name\":\"作品\"}");
-            MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",suggest));
-            assertTrue(f.projects.list().isEmpty());
-            f.messages.insert("chat","user","把这个剧本创建为项目，名字叫作品",null,null,null,null,null);
-            String result=MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",args));
-            assertTrue(result.contains("boundSessionId"),result);
-            String pid=f.sessions.findById("chat").orElseThrow().projectId();
-            assertNotNull(pid); assertTrue(f.projects.isNarrative(pid));
-            assertEquals(pid,f.service.createProject("作品","novel",null,null).id());
-            assertEquals(1,f.projects.list().size());
-            assertFalse(ProjectWorkflowService.explicitRequest("不要创建项目","create"));
-            assertFalse(ProjectWorkflowService.explicitRequest("怎么创建项目？","create"));
+            f.session("chat","a",null);
+            f.session("unlinked","a",null);
+            f.pair("unlinked","秘密","其他会话内容");
+            for (String text:java.util.List.of("继续","继续吧","别接着说了","创建项目","不要取消续接","ok")) {
+                f.pair("chat",text,"建议");
+                for (String action:java.util.List.of("suggest","create","bind","continue","revoke","list")) {
+                    var args=f.om.createObjectNode().put("action",action).put("name","作品").put("source_session_id","unlinked");
+                    String result=MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",args));
+                    assertFalse(result.contains("unlinked"));
+                    assertFalse(result.contains("其他会话内容"));
+                }
+                assertTrue(f.projects.list().isEmpty());
+                assertTrue(f.progress.visible(f.exec("chat")).isEmpty());
+            }
         }
     }
 
@@ -220,20 +229,14 @@ class ProjectWorkflowTest {
         }
     }
 
-    @Test void shortConfirmationMustMatchSpecificProposalAndCannotBeReused() throws Exception {
+    @Test void rebindEitherEndRemovesGrantEvenAfterReturning() throws Exception {
         try(var f=new Fixture()) {
-            f.session("chat","a",null); f.pair("chat","你建议如何组织工作？","我可以提出一个项目建议");
-            var suggestion=f.om.readTree("{\"action\":\"suggest\",\"name\":\"作品\",\"kind\":\"story\"}");
-            MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",suggestion));
-            assertTrue(f.projects.list().isEmpty());
-            f.messages.insert("chat","user","好",null,null,null,null,null);
-            var wrong=f.om.readTree("{\"action\":\"create\",\"name\":\"其他项目\",\"kind\":\"story\"}");
-            assertTrue(MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",wrong)).contains("明确要求"));
-            var accepted=f.om.readTree("{\"action\":\"create\",\"name\":\"作品\",\"kind\":\"story\"}");
-            assertTrue(MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",accepted)).contains("boundSessionId"));
-            assertEquals(1,f.projects.list().size());
-            assertTrue(MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",wrong)).contains("明确要求"));
-            assertFalse(ProjectWorkflowService.explicitRequest("我们应该创建项目吗？","create"));
+            f.session("source","a",null); f.session("target","a",null);
+            var p=f.service.createProject("test","other",null,null);
+            f.service.confirmSource("target","source","a",null);
+            f.service.bind("source",p.id());
+            f.service.bind("source",null);
+            assertFalse(f.progress.allowed(f.exec("target"),"source"));
         }
     }
 
@@ -252,6 +255,51 @@ class ProjectWorkflowTest {
         }
     }
 
+    @Test void progressAndToolPagesExcludeRetractedAndCopiedMessages() throws Exception {
+        try(var f=new Fixture()) {
+            for (var id : java.util.List.of("source","target","original")) f.session(id,"a",null);
+            long copied=f.pair("original","外部输入","外部回复");
+            f.messages.copyUpTo("original","source",copied);
+            assertEquals(2,f.jdbc.queryForObject("SELECT COUNT(*) FROM chat_message_origin",Integer.class));
+            long legacy=f.messages.insert("source","assistant","无来源副本",null,null,null,null,null);
+            long hidden=f.pair("source","本地输入","已撤回");
+            long scene=f.pair("source","任务段问题","任务段内容");
+            f.jdbc.update("UPDATE chat_turn SET scene_id=99 WHERE reply_message_id=?",scene);
+            f.jdbc.update("INSERT INTO memory_retracted_source(ref,retracted_at) VALUES(?,1)","chat_message:"+hidden);
+            f.pair("source","继续","可见材料");
+            f.progress.revoke("target","*","a");
+            f.service.confirmSource("target","source","a",null);
+            var read=f.om.createObjectNode().put("action","read").put("source_session_id","source");
+            var page=MemoryScopeCtx.run(f.exec("target"),()->f.service.runTool("target",read));
+            for (var text:java.util.List.of(page,f.progress.visible(f.exec("target")).getFirst().body())) {
+                assertTrue(text.contains("可见材料"));
+                assertFalse(text.contains("外部回复"));
+                assertFalse(text.contains("已撤回"));
+                assertFalse(text.contains("任务段"));
+                assertFalse(text.contains("无来源副本"));
+            }
+            for (long id : new long[]{hidden,scene,legacy}) {
+                read.put("message_id",id);
+                assertTrue(MemoryScopeCtx.run(f.exec("target"),()->f.service.runTool("target",read)).contains("不存在这条消息"));
+            }
+        }
+    }
+
+    @Test void memorySwitchBlocksExistingContinuationAndDirectReads() throws Exception {
+        try(var f=new Fixture()) {
+            f.session("source","a",null);
+            f.pair("source","进度","不应展示");
+            var target=f.service.continueInNewSession("source");
+            var exec=f.exec(target.id());
+            assertTrue(f.progress.allowed(exec,"source"));
+            f.props.setEnabled(false);
+            assertFalse(f.progress.allowed(exec,"source"));
+            assertTrue(f.progress.visible(exec).isEmpty());
+            var read=f.om.createObjectNode().put("action","read").put("source_session_id","source");
+            assertTrue(MemoryScopeCtx.run(exec,()->f.service.runTool(target.id(),read)).contains("记忆已关闭"));
+        }
+    }
+
     @Test void archivedProjectAndDeletedSourceInvalidateExistingGrants() throws Exception {
         try(var f=new Fixture()) {
             var p=f.service.createProject("项目","other",null,null);
@@ -260,19 +308,20 @@ class ProjectWorkflowTest {
             f.projects.update(p.id(),null,null,null,"archived",null);
             assertFalse(f.progress.allowed(f.exec(target.id()),"source"));
             f.projects.update(p.id(),null,null,null,"active",null);
+            f.jdbc.update("DELETE FROM chat_turn WHERE session_id='source'");
             f.messages.deleteBySession("source");
             f.sessions.delete("source");
             assertTrue(f.progress.visible(f.exec(target.id())).isEmpty());
         }
     }
 
-    @Test void toolTransactionRollsBackNewProjectWhenBindingFails() throws Exception {
+    @Test void toolCannotCreateProjectEvenWhenAsked() throws Exception {
         try(var f=new Fixture()) {
             f.session("chat","a",null); f.pair("chat","创建一个项目","好的");
             f.jdbc.execute("CREATE TRIGGER reject_binding BEFORE UPDATE OF project_id ON hub_session BEGIN SELECT RAISE(ABORT,'binding failed'); END");
             var request=f.om.readTree("{\"action\":\"create\",\"name\":\"项目\"}");
             String result=MemoryScopeCtx.run(f.exec("chat"),()->f.service.runTool("chat",request));
-            assertTrue(result.contains("未完成"));
+            assertEquals("denied",f.om.readTree(result).path("status").asText());
             assertTrue(f.projects.list().isEmpty());
             assertNull(f.sessions.findById("chat").orElseThrow().projectId());
         }

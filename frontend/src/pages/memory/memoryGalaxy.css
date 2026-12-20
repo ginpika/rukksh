@@ -2,6 +2,7 @@
 .dash-win__pane > [data-page='memory'] { display: flex; flex: 1; flex-direction: column; }
 .mem-galaxy-page {
   --mg-long: #249466;
+  --mg-conversation: #ad5b8a;
   --mg-short: #497ce1;
   --mg-entity: #9463ce;
   --mg-due: #bf7100;
@@ -17,6 +18,7 @@
 }
 :root[data-scheme='dark'] .mem-galaxy-page {
   --mg-long: #92df93;
+  --mg-conversation: #f09fcb;
   --mg-short: #80aeff;
   --mg-entity: #c1a0fa;
   --mg-due: #ffbe60;
@@ -88,7 +90,7 @@
   background-size: 18px 18px; background-position: center;
 }
 .mg-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
-.mg-legend { position: absolute; z-index: 1; top: 10px; left: 10px; flex-wrap: wrap; gap: 1px; }
+.mg-legend { position: absolute; z-index: 1; top: 10px; left: 10px; right: 40px; flex-wrap: wrap; gap: 1px; }
 .mg-legend button, .mg-tools button, .mg-map footer button, .mg-index :is(header,nav) button {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 27px; padding: 0 7px;
   font-size: 12px; font-weight: 450; color: var(--sl-fg-2); border-radius: 6px;
@@ -96,6 +98,7 @@
 .mg-legend b { font-weight: 500; color: var(--sl-muted); }
 .mg-layout i[data-kind] { display: block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--sl-muted); }
 .mg-layout i[data-kind=long] { background: var(--mg-long); }
+.mg-layout i[data-kind=conversation] { background: var(--mg-conversation); }
 .mg-layout i[data-kind=short] { background: var(--mg-short); }
 .mg-layout i[data-kind=entity] { background: var(--mg-entity); }
 .mg-tools, .mg-map footer { display: flex; position: absolute; bottom: 12px; margin: 0; }
@@ -185,5 +188,5 @@
 .mg-row:is(:hover,:focus-within) .mg-locate { opacity: 1; }
 @media (hover: none) {
   .mg-locate { opacity: 1; }
-  .mem-galaxy-result[data-kind=long] strong { padding-right: 24px; }
+  .mem-galaxy-result:is([data-kind=long],[data-kind=conversation]) strong { padding-right: 24px; }
 }

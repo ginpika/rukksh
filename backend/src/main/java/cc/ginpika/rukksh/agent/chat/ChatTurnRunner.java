@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.agent.chat;
 
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 import cc.ginpika.rukksh.shared.error.DomainException;
 
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
@@ -566,6 +567,9 @@ public class ChatTurnRunner implements ChatExecution {
                     }
 
                     private String execute(JsonNode call, String name) {
+                        if (exec == ChatTurnRunner.this && !cc.ginpika.rukksh.ai.core.tool.ToolRegistry.exposed(body,name)) {
+                            return cc.ginpika.rukksh.ai.core.tool.ToolResult.denied("工具未加载或不可用，请核对本轮工具目录");
+                        }
                         String taskRef = taskId > 0 ? Long.toString(taskId) : null;
                         if (ClientEnvironmentTool.NAME.equals(name)) {
                             return toolExecs.record(row.id(), taskRef, subagentBatch[0], call, environment::json);
@@ -580,6 +584,10 @@ public class ChatTurnRunner implements ChatExecution {
                         if (sessions.memoryOff(row.id()) && (ChatToolPolicy.requiresMemory(name)
                                 || tools.find(name).filter(ChatToolPolicy::requiresMemory).isPresent())) {
                             return "当前会话已开启「本次不记入记忆」，已阻止记忆或跨任务操作。";
+                        }
+                        if (contextRun != null && ConversationTools.handles(name)) {
+                            return contextRun.runHistory(call, () -> toolExecs.recordResult(row.id(),taskRef,subagentBatch[0],call,
+                                    () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id())));
                         }
                         if (contextRun != null && ChatContextSources.TOOL_NAME.equals(name)) {
                             return contextRun.readSource(call);
@@ -687,10 +695,8 @@ public class ChatTurnRunner implements ChatExecution {
         }
 
         settleReply(exec, row, result.content(), state, turnKey, contextRun, memScope, turnId, taskId, false);
-        if (contextRun != null && compaction != null) {
-            long realPromptTokens = observedPromptTokens(result.rawResponse());
-            long observed = Math.max(realPromptTokens, contextRun.lastEstimatedTokens());
-            compaction.compactIfNeeded(row.id(), observed, contextWindow);
+        if (plan != null && compaction != null && row.autoCompact()) {
+            compaction.compactIfNeeded(row.id(), plan.replayBudget(result.content()));
         }
         if (contextRun != null && contextRun.usedScopedEvidence()) {
             completion.complete(exec, row, memScope, taskId, userMsgId, input, result.content(), false);
@@ -913,10 +919,12 @@ public class ChatTurnRunner implements ChatExecution {
             int beforeCount = activeSchemas.size();
             String user = UserScope.get();
             boolean hasUser = user != null && !user.isBlank();
+            boolean allowHistory = row != null && chatContext.historyAvailable(row.id());
             boolean allowSceneTool = row != null && chatContext.isSceneForkEnabled(row);
             boolean temporary = sessionId != null && sessions.memoryOff(sessionId);
             String res = tools.loadTools(activeSchemas, cc.ginpika.rukksh.ai.core.tool.ToolSurface.CHAT,
-                    tool -> (!temporary || !ChatToolPolicy.requiresMemory(tool)) && (hasUser || tool.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.WORK)
+                    tool -> (allowHistory || !ConversationTools.handles(tool.name()))
+                            && (!temporary || !ChatToolPolicy.requiresMemory(tool)) && (hasUser || tool.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.WORK)
                             && (allowSceneTool || !cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool.NAME.equals(tool.name())),
                     names, query);
             // 将本次新展开的延迟工具名记为会话粘性，下一轮直接进入初始 tools 前缀，避免每轮重复 load_tools 炸缓存
@@ -932,28 +940,6 @@ public class ChatTurnRunner implements ChatExecution {
         } catch (Exception e) {
             return "load_tools 参数无效：" + e.getMessage();
         }
-    }
-
-    /** 从模型原始响应中提取供应商返回的真实 prompt_tokens / input_tokens，用于校准压缩触发水位。 */
-    private long observedPromptTokens(String rawResponse) {
-        if (rawResponse == null || rawResponse.isBlank()) {
-            return 0L;
-        }
-        try {
-            JsonNode root = om.readTree(rawResponse);
-            JsonNode usage = root.path("usage");
-            if (usage.isObject()) {
-                long pt = usage.path("prompt_tokens").asLong(0L);
-                if (pt > 0) return pt;
-                long it = usage.path("input_tokens").asLong(0L);
-                long cacheRead = usage.path("cache_read_input_tokens").asLong(0L);
-                long cacheWrite = usage.path("cache_creation_input_tokens").asLong(0L);
-                if (it + cacheRead + cacheWrite > 0) return it + cacheRead + cacheWrite;
-            }
-        } catch (Exception ignored) {
-            // 原始响应非标准 JSON 时回退估算值
-        }
-        return 0L;
     }
 
     private MemoryExec eventScope(HubRow row) {

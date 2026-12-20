@@ -42,6 +42,7 @@ class ChatCompactionServiceTest {
     private ChatCompactionService compaction;
     private ChatContextService contextService;
     private OpenAiChatClient llm;
+    private ContextProps props;
 
     @BeforeEach
     void setup() {
@@ -57,7 +58,7 @@ class ChatCompactionServiceTest {
         when(settings.resolveChat(any())).thenReturn(new SettingsService.ResolvedModel("m", target, 32_768, 4096));
         when(settings.resolveChatModel(any())).thenReturn(target);
         when(settings.chatContextWindow(any())).thenReturn(32_768);
-        var props = new ContextProps();
+        props = new ContextProps();
         props.setDeferredTools(false);
         props.setReserveOutputTokens(512);
         var compactor = new ContextCompactor(llm);
@@ -76,6 +77,7 @@ class ChatCompactionServiceTest {
 
     @AfterEach
     void close() {
+        compaction.shutdown();
         ds.destroy();
     }
 
@@ -214,6 +216,156 @@ class ChatCompactionServiceTest {
         assertEquals("ended", scenes.find(SESSION, second.id()).status());
         assertNull(scenes.activeSceneId(SESSION));
         assertNotNull(scenes.fork(SESSION, "新场景", null, null, 0));
+    }
+
+    @Test
+    void autoCompactIsPerSessionAndPartialUpdatesDoNotResetIt() {
+        sessions.insert("other", "other");
+        var service = new ChatSessionService(sessions, messages, new ChatLiveStore(), null, om, turns,
+                null, null, null, null);
+        assertTrue(sessions.findById(SESSION).orElseThrow().autoCompact());
+        var settings = service.updateConfig(SESSION, new cc.ginpika.rukksh.agent.chat.dto.ChatDtos.ConfigRequest(
+                null, null, null, null, null, null, null, false));
+        assertFalse(settings.autoCompact());
+        service.updateConfig(SESSION, new cc.ginpika.rukksh.agent.chat.dto.ChatDtos.ConfigRequest(
+                null, null, null, true, null, null, null, null));
+        assertFalse(service.list().stream().filter(s -> SESSION.equals(s.id())).findFirst().orElseThrow().autoCompact());
+        assertTrue(sessions.findById("other").orElseThrow().autoCompact());
+        long id = addTurn("问题", "回答");
+        var branch = service.branch(SESSION, id);
+        assertFalse(sessions.findById(branch.id()).orElseThrow().autoCompact());
+    }
+
+    @Test
+    void disabledSessionStillAllowsExplicitCompactionAndKeepsItsSummary() throws Exception {
+        for (int i = 0; i < 8; i++) addTurn("问题", "答".repeat(500));
+        sessions.updateConfig(SESSION, null, null, null, null, null, null, null, false);
+        runAuto(4100, 5000);
+        verifyNoInteractions(llm);
+        when(llm.chat(any(), anyList(), anyString())).thenReturn(answer("手动整理"));
+        var cp = compaction.compact(SESSION, 2);
+        assertNotNull(cp);
+        assertEquals(12, cp.compactedCount());
+        assertNull(compaction.compact(SESSION, 2));
+        assertEquals(cp, compaction.load(SESSION, null));
+        assertTrue(contextService.rawContext(SESSION).toString().contains("手动整理"));
+    }
+
+    @Test
+    void changingPreferenceInFlightPreventsLateWriteForMainAndScene() throws Exception {
+        for (int i = 0; i < 8; i++) addTurn("问题", "答".repeat(500));
+        when(llm.chat(any(), anyList(), anyString())).thenAnswer(call -> {
+            sessions.updateConfig(SESSION, null, null, null, null, null, null, null, false);
+            return answer("迟到的摘要");
+        });
+        runAuto(4100, 5000);
+        assertNull(compaction.load(SESSION, null));
+        sessions.updateConfig(SESSION, null, null, null, null, null, null, null, true);
+        var scene = scenes.start(SESSION, "独立任务", null, null);
+        for (int i = 0; i < 8; i++) addTurn("任务", "答".repeat(500));
+        runAuto(4100, 5000);
+        assertNull(compaction.load(SESSION, scene.id()));
+        verify(llm, times(2)).chat(any(), anyList(), anyString());
+    }
+
+    @Test
+    void noFixed48kLimitAndLiveToolBodiesDoNotIncreaseReplayPressure() {
+        assertEquals(650_000L, props.compactThreshold(1_000_000));
+        addTurn("第一轮", "答".repeat(55_000));
+        long u = messages.insert(SESSION, "user", "本轮", null, null, null, null, null);
+        long turn = turns.begin(SESSION, TurnTrigger.Source.USER_INPUT, u, null, null);
+        var plan = contextService.plannedRequestBody(sessions.findById(SESSION).orElseThrow(),
+                new ModelTarget("http://fixture", "key", "model"), null, 1_048_576, u, turn);
+        var before = plan.replayBudget("结论");
+        plan.body().withArray("messages").addObject().put("role", "tool").put("content", "工".repeat(700_000));
+        assertEquals(before, plan.replayBudget("结论"));
+        assertTrue(before.historyTokens() > 48000);
+        assertTrue(before.historyTokens() < props.compactThreshold(before.availableTokens()));
+        compaction.compactIfNeeded(SESSION, before);
+        assertFalse(compaction.running(SESSION));
+        verifyNoInteractions(llm);
+    }
+
+    @Test
+    void automaticRetainsRecentTurnsAndPreviewSeparatesReportedInput() throws Exception {
+        long last = 0;
+        for (int i = 0; i < 20; i++) last = addTurn("目标" + i, "答".repeat(500));
+        messages.updateContext(last, ChatTraceCodec.writeCalls(om, List.of(
+                new cc.ginpika.rukksh.agent.chat.dto.ChatDtos.LlmCall(0, "{}", "{\"usage\":{\"prompt_tokens\":12345}}", true))));
+        when(llm.chat(any(), anyList(), anyString())).thenReturn(answer("目标与约束"));
+        runAuto(10_400, 16_000);
+        var usage = contextService.contextUsage(SESSION, null);
+        assertEquals(28, usage.compactedMessages());
+        assertEquals(6, usage.retainedTurns());
+        assertEquals(12345L, usage.lastInputTokens());
+        assertFalse(usage.compacting());
+        assertEquals(40, messages.listBySession(SESSION).size());
+    }
+
+    @Test
+    void automaticRejectsNegativeSavings() throws Exception {
+        for (int i = 0; i < 6; i++) addTurn("问", "答".repeat(260));
+        when(llm.chat(any(), anyList(), anyString())).thenReturn(answer("膨".repeat(1100)));
+        runAuto(1650, 2400);
+        verify(llm).chat(any(), anyList(), anyString());
+        assertNull(compaction.load(SESSION, null));
+    }
+
+    @Test
+    void coversEveryBatchIncludingOversizedUserTailBeforeCommitting() {
+        addTurn("首轮目标" + "文".repeat(60_000) + "末尾约束", "最早结论");
+        for (int i = 0; i < 20; i++) addTurn("问题编号-" + i + "。", "答".repeat(1500));
+        List<String> prompts = new java.util.ArrayList<>();
+        when(llm.chat(any(), anyList(), anyString())).thenAnswer(call -> {
+            List<OpenAiChatClient.ChatMessage> ms = call.getArgument(1);
+            String prompt = ms.getLast().content();
+            if (!prompts.isEmpty()) assertTrue(prompt.contains("累计阶段" + prompts.size()));
+            prompts.add(prompt);
+            return answer("累计阶段" + prompts.size());
+        });
+        var cp = compaction.compact(SESSION, 2);
+        assertTrue(prompts.size() >= 3);
+        assertTrue(prompts.getFirst().contains("首轮目标"));
+        var joined = String.join("", prompts);
+        assertTrue(joined.contains("末尾约束"));
+        for (int i = 0; i < 18; i++) assertTrue(joined.contains("问题编号-" + i + "。"));
+        assertFalse(joined.contains("问题编号-18。"));
+        assertEquals(38, cp.compactedCount());
+        assertEquals("累计阶段" + prompts.size(), cp.summary());
+    }
+
+    @Test
+    void failedSecondBatchDoesNotReplaceExistingCheckpoint() {
+        addTurn("目标", "结论");
+        addTurn("问", "答");
+        when(llm.chat(any(), anyList(), anyString())).thenReturn(answer("第一版约束"), answer("中间态"))
+                .thenThrow(new IllegalStateException("模型异常"));
+        var original = compaction.compact(SESSION, 1);
+        addTurn("文".repeat(50_000), "尾部更正");
+        addTurn("保留", "原文");
+        assertNull(compaction.compact(SESSION, 1));
+        assertEquals(original, compaction.load(SESSION, null));
+        verify(llm, times(3)).chat(any(), anyList(), anyString());
+    }
+
+    private void runAuto(long tokens, long available) throws InterruptedException {
+        compaction.compactIfNeeded(SESSION, new ContextPlan.ReplayBudget(tokens, available, 0,
+                scenes.activeSceneId(SESSION), sessions.contextScopeRevision(SESSION)));
+        long limit = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (compaction.running(SESSION) && System.nanoTime() < limit) Thread.sleep(5);
+        assertFalse(compaction.running(SESSION));
+    }
+
+    private OpenAiChatClient.Completion answer(String content) {
+        return new OpenAiChatClient.Completion(content, null, null);
+    }
+
+    private long addTurn(String text, String reply) {
+        long user = messages.insert(SESSION, "user", text, null, null, null, null, null);
+        long assistant = messages.insert(SESSION, "assistant", reply, null, null, null, null, null);
+        long turn = turns.begin(SESSION, TurnTrigger.Source.USER_INPUT, user, null, scenes.activeSceneId(SESSION));
+        turns.complete(turn, assistant);
+        return assistant;
     }
 
     private void addCompletedTurn(Long sceneId) {

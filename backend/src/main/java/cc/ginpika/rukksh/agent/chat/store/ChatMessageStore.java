@@ -147,7 +147,14 @@ public class ChatMessageStore {
         jdbc.update("UPDATE chat_message SET context = ? WHERE id = ?", context, id);
     }
 
-    /** 读某会话某条消息的执行留痕原文（context 列）；不存在或为空返回 null（sessionId 一并校验，防跨会话读取） */
+    /** 只取末次响应供用量预览，不反序列化整轮请求。 */
+    public String lastResponse(String sessionId, long id) {
+        return jdbc.query("""
+                SELECT CASE WHEN json_valid(context) THEN json_extract(context, '$[#-1].response') END
+                FROM chat_message WHERE session_id = ? AND id = ? AND role = 'assistant'
+                """, rs -> rs.next() ? rs.getString(1) : null, sessionId, id);
+    }
+
     public String contextOf(String sessionId, long id) {
         List<String> rows = jdbc.query(
                 "SELECT context FROM chat_message WHERE id = ? AND session_id = ?",
@@ -161,16 +168,9 @@ public class ChatMessageStore {
      * Agent 消息发送标签只属于发出它的会话。
      * 按 id 升序插入，新行的自增 id 随之保持同一先后（读侧按 id 排序即得原顺序）。
      *
-     * <p>每一行副本同时落一条 {@code chat_message_origin} 映射（R2）：指回原始会话与原始消息行，
-     * 并记录复制时原始会话的授权代号。原会话随后改绑、回退或撤回源消息时，副本退出模型可读范围，
-     * 用户转录不受影响。
-     *
-     * @return 复制的行数
+     * 分支内仍按独立快照显示。记录直接来源，避免向其他会话转授或作为新的记忆证据。
      */
-    /**
-     * 按 id 升序复制源会话 upToId 及以前的消息到目标分支会话（跳过 agent_message_sent）。
-     * Round 3：单人个人助手下分支即独立快照，不再写入历史 R2 origin 联动失效映射或 R3 派生依赖级联。
-     */
+    @org.springframework.transaction.annotation.Transactional
     public int copyUpTo(String fromSession, String toSession, long upToId) {
         List<CopyRow> rows = jdbc.query(
                 "SELECT id, role, content, reasoning, trace, tool_rounds, kind, meta, topic_id, "
@@ -187,13 +187,16 @@ public class ChatMessageStore {
         if (rows.isEmpty()) {
             return 0;
         }
-        int copied = 0;
+        Long revision = jdbc.queryForObject("SELECT COALESCE(context_scope_revision,0) FROM hub_session WHERE id=?",
+                Long.class, fromSession);
+        long now = System.currentTimeMillis();
         for (CopyRow row : rows) {
-            if (insertCopy(toSession, row) > 0) {
-                copied++;
-            }
+            long id = insertCopy(toSession, row);
+            if (id <= 0) throw new IllegalStateException("分支副本缺少消息 ID");
+            jdbc.update("INSERT INTO chat_message_origin(message_id,origin_session_id,origin_message_id,origin_scope_revision,created_at) "
+                    + "VALUES(?,?,?,?,?)", id, fromSession, row.id(), revision, now);
         }
-        return copied;
+        return rows.size();
     }
 
     /** Context Engine v3 SQL 切片读取：仅拉取水位之后的消息，避免已压缩历史每轮全量反序列化与磁盘读附件 */

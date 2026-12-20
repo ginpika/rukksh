@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.agent.group;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
+
 import cc.ginpika.rukksh.agent.context.ContextFragment;
 import cc.ginpika.rukksh.agent.context.ContextFragment.Layer;
 import cc.ginpika.rukksh.agent.context.ContextFragment.Trust;
@@ -23,7 +25,6 @@ import cc.ginpika.rukksh.ai.core.tool.chat.RequestUserInputTool;
 import cc.ginpika.rukksh.ai.memory.MemoryLiveContext;
 import cc.ginpika.rukksh.ai.memory.MemorySnapshot;
 import cc.ginpika.rukksh.ai.memory.MemorySnapshotBuilder;
-import cc.ginpika.rukksh.ai.runtime.CalibratedTokenEstimator;
 import cc.ginpika.rukksh.ai.runtime.ModelLoop;
 import cc.ginpika.rukksh.ai.runtime.ContextCompactor;
 import cc.ginpika.rukksh.config.ContextProps;
@@ -62,11 +63,10 @@ import org.springframework.stereotype.Component;
 public class GroupContextAssembler {
 
     private static final Logger log = LoggerFactory.getLogger(GroupContextAssembler.class);
-    private static final Set<String> EXCLUDED_TOOLS = Set.of(RequestUserInputTool.NAME, ManageSceneTool.NAME);
+    private static final Set<String> EXCLUDED_TOOLS = Set.of(RequestUserInputTool.NAME, ManageSceneTool.NAME, cc.ginpika.rukksh.ai.core.tool.memory.ManageProjectTool.NAME);
     private static final int KEEP_RECENT_ON_COMPACT = 6;
 
-    public record AssembledTurn(ContextPlan plan, MemoryExec exec, Predicate<AiTool> toolFilter,
-                                int estimatedTokens) implements ModelLoop.RequestPreparation {
+    public record AssembledTurn(ContextPlan plan, MemoryExec exec, Predicate<AiTool> toolFilter) implements ModelLoop.RequestPreparation {
         public ObjectNode body() { return plan.body(); }
 
         @Override public ModelLoop.PreparedRequest prepare(int round, ObjectNode body) {
@@ -126,12 +126,14 @@ public class GroupContextAssembler {
                 null, MemorySurface.CHAT, false, turnId, MemoryIdentity.ofNarrative(narrative));
 
         boolean hasUser = userId != null && !userId.isBlank();
-        Predicate<AiTool> allow = tool -> !EXCLUDED_TOOLS.contains(tool.name())
+        Predicate<AiTool> allow = tool -> !EXCLUDED_TOOLS.contains(tool.name()) && !ConversationTools.handles(tool.name())
                 && (!group.memoryOff() || !cc.ginpika.rukksh.agent.chat.ChatToolPolicy.requiresMemory(tool))
                 && (hasUser || tool.domain() != ToolDomain.WORK);
 
         String systemPrompt = buildStaticSystem(speaker, members, allow);
-        ArrayNode toolSchemas = buildTools(allow);
+        ArrayNode toolSchemas = buildTools(allow).deepCopy();
+        cc.ginpika.rukksh.agent.runtime.TurnControl.addSchema(toolSchemas,
+                cc.ginpika.rukksh.agent.runtime.TurnControl.Mode.GROUP);
 
         ObjectNode body = om.createObjectNode();
         body.put("model", target.model());
@@ -174,32 +176,30 @@ public class GroupContextAssembler {
         if (contextWindow > 0 && !explicitWireLimit) {
             reserve = Math.min(reserve, Math.max(256, contextWindow / 2));
         }
-        long estimate = CalibratedTokenEstimator.estimateRequest(TokenUsageService.providerOf(target.baseUrl()),
-                target.model(), body);
         addReminders(fragments, group, exec, latestUserQuery);
         var scope = new ContextPlan.Scope(group.id(), speaker.id(), group.projectId());
         var plan = ContextPlan.group(body, fragments, scope, contextWindow > 0 ? contextWindow : Integer.MAX_VALUE,
                 reserve, target);
-        return new AssembledTurn(plan, exec, allow, (int) Math.min(Integer.MAX_VALUE, estimate));
+        return new AssembledTurn(plan, exec, allow);
     }
 
     /**
      * 判断群聊是否需要触发 Epoch 压缩（达到 ContextProps 高水位）。
      */
-    public boolean shouldAutoCompact(int estimatedTokens, int contextWindow, int activeMessageCount) {
+    public boolean shouldAutoCompact(ContextPlan.ReplayBudget budget, int activeMessageCount) {
         if (!contextProps.isCompressHistory() || activeMessageCount <= KEEP_RECENT_ON_COMPACT + 2) {
             return false;
         }
-        long pctThreshold = (long) contextWindow * Math.max(20, contextProps.getCompactHighWaterPercent()) / 100L;
-        long threshold = Math.min(pctThreshold, Math.max(8_000L, contextProps.getCompactHighWaterTokens()));
-        return estimatedTokens >= threshold;
+        long threshold = contextProps.compactThreshold(budget.availableTokens());
+        return threshold > 0 && budget.historyTokens() >= threshold;
     }
 
     /**
      * 对群聊旧消息执行结构化 Epoch 压缩，生成新的 {@link CompactionStage}。
      */
     public CompactionStage compactMessages(List<GroupMessageRow> history, CompactionStage previous,
-                                           ModelTarget target, int contextWindow) {
+                                           ModelTarget target, int contextWindow, boolean automatic,
+                                           java.util.function.BooleanSupplier current) {
         long prevCutoff = previous == null ? 0L : previous.cutoffMessageId();
         List<GroupMessageRow> active = history.stream()
                 .filter(m -> m.id() > prevCutoff && !"event".equals(m.role())
@@ -210,22 +210,27 @@ public class GroupContextAssembler {
         }
         int cut = active.size() - KEEP_RECENT_ON_COMPACT;
         List<GroupMessageRow> toFold = active.subList(0, cut);
-        List<JsonNode> nodes = new ArrayList<>(toFold.size());
+        List<String> entries = new ArrayList<>(toFold.size());
+        long replaced = previous == null ? 0 : TokenUsageService.estimateTokens(
+                ContextCompactor.formatHandoff(previous.summary(), previous.compactedCount()));
         for (GroupMessageRow row : toFold) {
             String who = "user".equals(row.role()) ? "用户"
                     : (row.peerName() != null && !row.peerName().isBlank() ? row.peerName() : "成员");
-            nodes.add(om.createObjectNode()
-                    .put("role", "user".equals(row.role()) ? "user" : "assistant")
-                    .put("content", "[" + who + "] " + row.content()));
+            entries.add("[message:" + row.id() + " " + who + "] " + row.content() + "\n");
+            replaced += TokenUsageService.estimateTokens(row.content()) + 4;
         }
-        int summaryBudget = Math.min(1800, Math.max(600, contextWindow / 16));
-        String prevSummary = previous == null ? null : previous.summary();
-        String summary = compactor.compact(target, nodes, prevSummary, summaryBudget);
+        if (automatic && replaced < 1024) return null;
+        int summaryBudget = ContextCompactor.historySummaryBudget(replaced, contextWindow);
+        int inputBudget = ContextCompactor.historyInputBudget(contextWindow, contextProps.outputReserve(target), summaryBudget);
+        String summary = compactor.compactHistory(target, entries, previous == null ? null : previous.summary(),
+                inputBudget, summaryBudget, current);
         if (summary == null || summary.isBlank()) {
             return null;
         }
         long newCutoff = toFold.getLast().id();
         int totalCompacted = (previous == null ? 0 : previous.compactedCount()) + toFold.size();
+        if (automatic && !ContextCompactor.worthSaving(replaced, TokenUsageService.estimateTokens(
+                ContextCompactor.formatHandoff(summary, totalCompacted)))) return null;
         return new CompactionStage(newCutoff, totalCompacted, summary, System.currentTimeMillis());
     }
 
@@ -241,7 +246,7 @@ public class GroupContextAssembler {
         }
         sb.append("。\n群内成员：\n");
         for (AgentRow m : members) {
-            sb.append("- ").append(m.name());
+            sb.append("- ").append(m.name()).append(" id=").append(m.id());
             if (m.role() != null && !m.role().isBlank()) {
                 sb.append("（").append(m.role()).append("）");
             }
@@ -253,8 +258,8 @@ public class GroupContextAssembler {
         sb.append("""
                 发言规则：
                 1. 直接以你的第一人称视角发言，不要在开头重复加上「[你的名字]」前缀。
-                2. 你可以自然回应用户或其他成员的观点；若希望某位特定成员接力补充或审核，可在正文中使用 `@成员名` 点名。
-                3. 保持简洁有增量：如果前一位成员已经把问题回答完整且你没有新视角/补充，请仅回复 `[PASS]`，系统会静默跳过你的发言。
+                2. 你可以自然回应用户或其他成员的观点；若希望某位特定成员接力补充或审核，请单独调用 finish_turn(action=handoff)，提供 member_id 与发言 message。正文中的 @ 不会调度成员。
+                3. 保持简洁有增量：如果前一位成员已经把问题回答完整且你没有新视角/补充，请单独调用 finish_turn(action=pass)，系统会静默跳过你的发言。
                 """);
         if (contextProps.isDeferredTools()) {
             String catalog = tools.deferredCatalog(ToolSurface.CHAT, allow);

@@ -16,7 +16,6 @@ class MemoryIngestRewindTest {
         var extractor = mock(MemoryExtractor.class);
         var props = new MemoryProps();
         props.setBatchTurns(1);
-        props.setNoiseMinChars(0);
         var ds=new org.springframework.jdbc.datasource.SingleConnectionDataSource("jdbc:sqlite::memory:",true);
         org.springframework.jdbc.datasource.init.ScriptUtils.executeSqlScript(ds.getConnection(),new org.springframework.core.io.ClassPathResource("schema.sql"));
         var jdbc=new org.springframework.jdbc.core.JdbcTemplate(ds);

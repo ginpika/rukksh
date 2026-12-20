@@ -209,7 +209,7 @@ class MemoryArchitectureRegressionTest {
             var fiction = new MemoryExec(null,"a","novel","s1",null,MemorySurface.CHAT,false,null,MemoryIdentity.FICTION);
             assertNull(profiles.submit(fiction, "profile", null, "角色偏好", "explicit", refs));
             assertEquals("L2", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "method").layer());
-            assertEquals("L1", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "fact", true).layer());
+            assertEquals("L2", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "fact", true).layer());
             assertEquals("L3", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "fact", false).layer());
             assertEquals("L3", MemoryExtractor.ownershipFor(exec("a", "p", "s1"), "checkpoint", true).layer());
         }
@@ -339,21 +339,21 @@ class MemoryArchitectureRegressionTest {
             assertEquals(0,f.items.listAll().size(),"已遗忘的方法没有被重建，严格模式下画像尚未批准");
             assertEquals("USER",f.items.findById(profiles.approve(candidate.id())).orElseThrow().owner());
 
-            // 2) 个人模式可以跨会话召回有限期的软偏好，同时遵守墓碑拦截。
+            // 2) 个人模式下单条消息即使模型识别为明确请求，也只生成会话记录和待审候选。
             var personalExtractor = new MemoryExtractor(new MemoryProps(),settings,client,new ObjectMapper(),f.items,vectors,profiles,revocations,
                     new MemoryRetractionStore(f.jdbc, f.items, candidates));
             when(client.chat(any(),anyList(),anyString())).thenReturn(
                     new cc.ginpika.rukksh.ai.llm.OpenAiChatClient.Completion(
-                            "[{\"scope\":\"profile\",\"title\":\"回答语言\",\"body\":\"偏好简洁中文回答\",\"confidence\":0.9,\"evidence_quote\":\"简洁中文\"},"
+                            "[{\"scope\":\"profile\",\"title\":\"回答语言\",\"body\":\"偏好简洁中文回答\",\"confidence\":0.9,\"requested\":true,\"evidence_quote\":\"简洁中文\"},"
                             + "{\"scope\":\"method\",\"body\":\"应忘掉的方法\",\"confidence\":0.9}]", null, null));
             long now = System.currentTimeMillis();
             assertTrue(personalExtractor.extractConversationAsync(scope, "简洁中文", true,
                     MemoryEvidence.userInput(2, "简洁中文", now)).join());
-            var preference = f.items.visible(exec("a", null, "s2"), null, 20).stream()
-                    .filter(it -> "USER".equals(it.owner()) && it.body().contains("偏好简洁中文回答"))
-                    .findFirst().orElseThrow();
-            assertEquals("inferred", preference.evidenceLevel());
-            assertEquals(now + java.time.Duration.ofDays(30).toMillis(), preference.validUntil());
+            assertTrue(f.items.visible(exec("a", null, "s1"), null, 20).stream()
+                    .anyMatch(it -> "L2".equals(it.layer()) && it.body().contains("偏好简洁中文回答")));
+            assertTrue(f.items.visible(exec("a", null, "s2"), null, 20).stream()
+                    .noneMatch(it -> it.body().contains("偏好简洁中文回答")));
+            assertTrue(candidates.listByStatus("pending").stream().anyMatch(it -> it.body().contains("偏好简洁中文回答")));
             assertTrue(f.items.listAll().stream().noneMatch(it -> it.body().contains("应忘掉的方法")),
                     "面向个人模式依然严格遵守显式遗忘墓碑");
         }

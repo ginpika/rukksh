@@ -59,10 +59,11 @@ public class WebSnapshotController {
                 : browser.interactAsUser(owner(request),id,command));
     }
 
-    /** Big-endian uint32 length + JPEG. Empty packets detect disconnects on static pages. */
+    /** Big-endian length, high bit marks opt-in PCM. Zero is a heartbeat. */
     @GetMapping("/browser/{id}/frames")
-    public ResponseEntity<ResponseBodyEmitter> frames(HttpServletRequest request, @PathVariable String id) {
-        var reader = browser.watch(owner(request), id);
+    public ResponseEntity<ResponseBodyEmitter> frames(HttpServletRequest request, @PathVariable String id,
+            @RequestParam(defaultValue="false") boolean audio) {
+        var reader = browser.watch(owner(request), id, audio);
         var emitter = new ResponseBodyEmitter(STREAM_TIMEOUT_MS);
         emitter.onCompletion(reader::close);
         emitter.onTimeout(reader::close);
@@ -70,10 +71,10 @@ public class WebSnapshotController {
         Thread.startVirtualThread(() -> {
             try (reader) {
                 while (!reader.isClosed()) {
-                    byte[] jpeg = reader.next(2000);
+                    var frame = reader.nextPacket(2000);
                     if (reader.isClosed()) break;
-                    byte[] packet = jpeg == null ? new byte[4]
-                            : ByteBuffer.allocate(4 + jpeg.length).putInt(jpeg.length).put(jpeg).array();
+                    byte[] packet = frame == null ? new byte[4] : ByteBuffer.allocate(4 + frame.data().length)
+                            .putInt(frame.data().length | (frame.audio() ? Integer.MIN_VALUE : 0)).put(frame.data()).array();
                     emitter.send(packet, MediaType.APPLICATION_OCTET_STREAM);
                 }
             } catch (InterruptedException e) {

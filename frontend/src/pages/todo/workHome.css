@@ -20,8 +20,8 @@
   line-height: 1.5;
 }
 
-.work-entry__nav { width: min(100%, 18rem); margin-inline: auto; }
-.work-entry__nav .dash-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.work-entry__nav { width: min(100%, 12rem); margin-inline: auto; }
+.work-entry__nav .dash-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .work-entry__previews {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

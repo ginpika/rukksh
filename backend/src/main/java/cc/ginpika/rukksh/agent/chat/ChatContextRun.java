@@ -18,7 +18,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,7 +40,6 @@ final class ChatContextRun {
     private final Set<String> reportReferences;
     private final Set<String> sentReferences = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean usedScopedEvidence = new AtomicBoolean();
-    private final AtomicLong lastEstimatedTokens = new AtomicLong();
 
     ChatContextRun(HubRow session, String actorId, long taskId, long turnId, ContextPlan plan,
                    ChatContextSources sources, ChatContextManifests manifests) {
@@ -87,8 +85,16 @@ final class ChatContextRun {
         return result;
     }
 
-    long lastEstimatedTokens() {
-        return lastEstimatedTokens.get();
+    String runHistory(JsonNode call, Supplier<String> dispatch) {
+        requireCurrent();
+        String result = dispatch.get();
+        var value = toolResponse(result);
+        if (value != null && value.path("messages").isArray()) {
+            List<String> refs = new ArrayList<>();
+            value.path("messages").forEach(hit -> refs.add("history:" + hit.path("messageId").asLong()));
+            remember(call, refs);
+        }
+        return result;
     }
 
     String runSubagent(JsonNode call, Supplier<String> dispatch) {
@@ -177,7 +183,6 @@ final class ChatContextRun {
 
     private PreparedRequest prepared(String executionId, int round, ContextPlan.Fitted fitted) {
         var selection = fitted.selection();
-        lastEstimatedTokens.set(selection.estimatedInputTokens());
         var selected = selection.selected();
         Set<String> protectedRefs = new HashSet<>();
         for (var entry : selected) {
@@ -191,9 +196,16 @@ final class ChatContextRun {
             requireCurrent();
             Set<String> required = new HashSet<>(sentReferences);
             required.addAll(protectedRefs);
-            if (required.stream().anyMatch(ref ->
+            var history = required.stream().filter(ref -> ref.startsWith("history:")).toList();
+            required.removeAll(history);
+            if ((!history.isEmpty() && !sources.historyAvailable(session.id(),agentId,session.projectId(),history))
+                    || required.stream().anyMatch(ref ->
                     !sources.referenceAvailable(session.id(), agentId, session.projectId(), ref))) {
                 throw new DomainException(DomainException.ErrorKind.CONFLICT, "本轮引用的证据已失效，请刷新会话后重试");
+            }
+            var snapshot = cc.ginpika.rukksh.ai.memory.MemoryLiveContext.current();
+            if (snapshot != null && snapshot.progress().stream().anyMatch(p -> p.reference())) {
+                usedScopedEvidence.set(true);
             }
             if (!protectedRefs.isEmpty()) {
                 usedScopedEvidence.set(true);

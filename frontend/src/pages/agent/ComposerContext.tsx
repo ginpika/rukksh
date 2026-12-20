@@ -37,14 +37,18 @@ export default function ComposerContext({ sessionId, model, history, busy, pause
     const controller = new AbortController()
     const { signal } = controller
     // A completed stream is followed by a history backfill. Coalesce the two updates.
-    const timer = window.setTimeout(async () => {
+    let timer: number
+    const refresh = async () => {
       try {
         const data = await sessionContextUsage(sessionId, model?.id, signal)
-        if (!signal.aborted) setPreview(data?.windowTokens > 0 ? data : null)
+        if (signal.aborted) return
+        setPreview(data?.windowTokens > 0 ? data : null)
+        if (data?.compacting) timer = window.setTimeout(refresh, 2000)
       } catch {
         if (!signal.aborted) setPreview(null)
       }
-    }, 150)
+    }
+    timer = window.setTimeout(refresh, 150)
     return () => { window.clearTimeout(timer); controller.abort() }
   }, [sessionId, model?.id, paused, busy, lastId, history.length])
 
@@ -100,6 +104,12 @@ export default function ComposerContext({ sessionId, model, history, busy, pause
           <div><dt>输出预留</dt><dd>{fmt(preview.reservedOutputTokens)}</dd></div>
           <div><dt>安全余量</dt><dd>{fmt(preview.safetyTokens)}</dd></div>
           <div><dt>可用输入</dt><dd>{fmt(remaining)}</dd></div>
+        </dl>}
+        {preview && <dl className="sl-context__budget">
+          {!!preview.lastInputTokens && <div><dt>上轮末次实际输入</dt><dd>{fmt(preview.lastInputTokens)}</dd></div>}
+          {preview.retainedTurns != null && <div><dt>回放原文</dt><dd>{fmt(preview.retainedTurns)} 轮</dd></div>}
+          {(preview.compacting || !!preview.compactedMessages) && <div><dt>早期摘要</dt>
+            <dd>{preview.compacting ? '正在压缩…' : '已覆盖 ' + fmt(preview.compactedMessages ?? 0) + ' 条消息'}</dd></div>}
         </dl>}
         {(note || hasFiles || (!preview && !model?.contextWindow)) && <p>{note}{hasFiles && '待发送附件未计入。'}
           {!preview && !model?.contextWindow && '按默认窗口估算。'}</p>}

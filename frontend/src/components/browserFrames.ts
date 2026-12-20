@@ -1,10 +1,11 @@
 import { apiFetch } from '../api/desktop'
+import type { BrowserAudio } from './browserAudio'
 
-// HTTP chunks may split the four-byte length or carry several complete JPEGs.
-export async function readBrowserFrames(body: ReadableStream<Uint8Array>, receive: (frame: Uint8Array<ArrayBuffer>) => void) {
+// HTTP chunks can split a header or contain multiple JPEG and PCM packets.
+export async function readBrowserFrames(body: ReadableStream<Uint8Array>, receive: (frame: Uint8Array<ArrayBuffer>, audio: boolean) => void) {
   const reader = body.getReader()
   const header = new Uint8Array(4)
-  let target = header, used = 0
+  let target = header, used = 0, audio = false
   try {
     for (;;) {
       const { done, value } = await reader.read()
@@ -17,12 +18,14 @@ export async function readBrowserFrames(body: ReadableStream<Uint8Array>, receiv
         if (used !== target.length) continue
         used = 0
         if (target === header) {
-          const size = new DataView(header.buffer).getUint32(0)
-          if (size > 4 * 1024 * 1024) throw new Error('网页画面数据过大')
+          const lengthWord = new DataView(header.buffer).getUint32(0)
+          audio = (lengthWord >>> 31) === 1
+          const size = lengthWord & 0x7fffffff
+          if (size > (audio ? 32776 : 4 * 1024 * 1024)) throw new Error('网页媒体数据过大')
           if (size) target = new Uint8Array(size)
-          else receive(new Uint8Array())
+          else receive(new Uint8Array(), false)
         } else {
-          receive(target)
+          receive(target, audio)
           target = header
         }
       }
@@ -33,7 +36,7 @@ export async function readBrowserFrames(body: ReadableStream<Uint8Array>, receiv
 }
 
 /** Keep one decode in flight and one replacement frame. No React render per frame. */
-export function bindBrowserFrames(id: string, canvas: HTMLCanvasElement, ready: (value: boolean) => void) {
+export function bindBrowserFrames(id: string, canvas: HTMLCanvasElement, audio: BrowserAudio, ready: (value: boolean) => void) {
   const ctx = canvas.getContext('2d', { alpha: false })
   if (!ctx || typeof createImageBitmap !== 'function') return
   let controller: AbortController | undefined
@@ -74,15 +77,21 @@ export function bindBrowserFrames(id: string, canvas: HTMLCanvasElement, ready: 
       }
     }
     try {
-      const response = await apiFetch('/api/web/browser/' + encodeURIComponent(id) + '/frames', {
+      const response = await apiFetch('/api/web/browser/' + encodeURIComponent(id) + '/frames?audio=true', {
         signal: ac.signal, cache: 'no-store', credentials: 'same-origin',
       })
       if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('application/octet-stream')) {
         if ([400, 401, 403, 404].includes(response.status) || response.ok) backoff = 0
         return
       }
-      await readBrowserFrames(response.body, frame => {
-        if (presented || frame.length) lastPacket = performance.now()
+      await readBrowserFrames(response.body, (frame, isAudio) => {
+        if (ac.signal.aborted) return
+        // A static page playing audio may receive no further JPEGs or idle heartbeats.
+        if (presented || (!isAudio && frame.length)) lastPacket = performance.now()
+        if (isAudio) {
+          audio.play(frame)
+          return
+        }
         if (!frame.length) return
         pending = frame
         if (!drawing) void draw()
@@ -93,6 +102,7 @@ export function bindBrowserFrames(id: string, canvas: HTMLCanvasElement, ready: 
       ac.abort()
       clearInterval(timeout)
       if (controller === ac) {
+        audio.flush()
         ready(false)
         if (backoff) {
           retry = window.setTimeout(connect, presented ? 50 : backoff)
@@ -107,6 +117,7 @@ export function bindBrowserFrames(id: string, canvas: HTMLCanvasElement, ready: 
     const active = controller
     controller = undefined
     active?.abort()
+    audio.flush()
     ready(false)
   }
   function visibility() {

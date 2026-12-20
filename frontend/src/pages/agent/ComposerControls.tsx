@@ -2,9 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Settings } from 'lucide-react'
 import { Switch } from '../../components/Switch'
 
-type Props = { advanced: boolean; disabled: boolean; onChange: (enabled: boolean) => void }
+type Props = {
+  advanced: boolean
+  autoCompact: boolean
+  disabled: boolean
+  onChange: (key: 'showCot' | 'autoCompact', enabled: boolean) => void
+}
 
-export default function ComposerControls({ advanced, disabled, onChange }: Props) {
+export default function ComposerControls({ advanced, autoCompact, disabled, onChange }: Props) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -38,9 +43,15 @@ export default function ComposerControls({ advanced, disabled, onChange }: Props
     {open && <div className="sl-controls__panel" id={id} role="dialog" aria-label="对话设置">
       <label>
         <span>高级模式</span>
-        <Switch checked={advanced} disabled={disabled} onChange={onChange} ariaLabel="高级模式" asSwitchRole />
+        <Switch checked={advanced} disabled={disabled} onChange={enabled => onChange('showCot', enabled)} ariaLabel="高级模式" asSwitchRole />
       </label>
       <p>在当前对话中实时显示模型返回的推理过程和工具调用。</p>
+      <label>
+        <span>自动压缩上下文</span>
+        <Switch checked={autoCompact} disabled={disabled} onChange={enabled => onChange('autoCompact', enabled)}
+          ariaLabel="自动压缩上下文" asSwitchRole />
+      </label>
+      <p>{autoCompact ? '对话较长时，将早期消息整理为摘要，保留原始记录。' : '保留已有摘要，可手动压缩。超出模型窗口时仍会精简本次输入。'}</p>
     </div>}
   </div>
 }

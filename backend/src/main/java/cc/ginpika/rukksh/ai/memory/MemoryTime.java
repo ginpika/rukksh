@@ -117,6 +117,9 @@ public final class MemoryTime {
                     } else if (expression.contains("明年")) {
                         date = LocalDate.of(base.getYear() + 1, 1, 1);
                         rangeEndDate = date.plusYears(1);
+                    } else if (temporal.path("day_offset").isIntegralNumber() && temporal.path("day_offset").canConvertToInt()
+                            && Math.abs(temporal.path("day_offset").asLong()) <= 3660 && !"timeless".equals(kind)) {
+                        date = base.plusDays(temporal.path("day_offset").asInt());
                     }
                 }
                 if (date != null) {
@@ -141,7 +144,7 @@ public final class MemoryTime {
             } catch (DateTimeException ignored) { start = null; end = null; }
         }
         if (start != null && end != null && end <= start) end = null;
-        if (RELATIVE.matcher(body).find() && start == null && "timeless".equals(kind)) kind = "unknown";
+        if ((supported || RELATIVE.matcher(body).find()) && "timeless".equals(kind)) kind = "unknown";
         String sourceRef=source!=null ? ref : MemoryEvidence.references(refs).stream().filter(r->!r.startsWith("graph_job:")).findFirst().orElse(null);
         return new Frame(kind, start, end, precision, part, zone, anchor, sourceRef,
                 supported ? expression : "", ref.startsWith("chat_message:") && source != null ? "user_report" : "unverified");

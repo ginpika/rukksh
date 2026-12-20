@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Archive, ChevronDown, Folder, Info, Layers, MessageSquareText, Moon, Trash2, X } from 'lucide-react'
 import {
-  ApiError, bindSessionProject, compactSession, continueSessionProject, deleteSession, endScene,
+  ApiError, bindSessionProject, confirmSessionSource, listSessions, compactSession, continueSessionProject, deleteSession, endScene,
   forkScene, listProjects, organizeSessionProject, resumeScene, revokeSessionContinuation, sessionScenes,
   setSceneBranching, settleScene, startScene,
   type Project, type SceneState, type SessionItem,
@@ -23,16 +23,23 @@ type Props = {
   temporary: boolean
   running: boolean
   onClose: () => void
+  onLookup: () => void
   onProject: (id: string, created?: Project) => void
   onOpen: (id: string) => void
   onDeleted: () => void
 }
 
-export default function SessionPanel({ occluded, confirmAction, session, projectId, temporary, running, onClose, onProject, onOpen, onDeleted }: Props) {
+export default function SessionPanel({ occluded, confirmAction, session, projectId, temporary, running, onClose, onLookup, onProject, onOpen, onDeleted }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const backdropPress = useRef(false)
   const id = session?.id
   const [selection, setSelection] = useState<string>()
+  const [sources, setSources] = useState<SessionItem[] | null>()
+  const [sourceId, setSourceId] = useState('')
+  const owner = session?.agentId || 'builtin'
+  const eligible = Array.isArray(sources) ? sources.filter(s => s.id !== id && !s.memoryOff && !s.generating
+    && (s.agentId || 'builtin') === owner && (s.projectId || '') === projectId) : []
+  const source = eligible.find(s => s.id === sourceId)
   const [orgKind, setOrgKind] = useState('other')
   const project = selection ?? projectId
   const [projects, setProjects] = useState<Project[] | null>()
@@ -59,6 +66,9 @@ export default function SessionPanel({ occluded, confirmAction, session, project
       .then(rows => { if (!ctl.signal.aborted) setProjects(rows) })
       .catch(() => { if (!ctl.signal.aborted) setProjects(null) })
     if (id) {
+      if (!temporary) void listSessions()
+        .then(rows => { if (!ctl.signal.aborted) setSources(rows) })
+        .catch(() => { if (!ctl.signal.aborted) setSources(null) })
       void sessionScenes(id).then(state => {
         if (!ctl.signal.aborted) setScenes(Array.isArray(state?.resumable) ? state : null)
       }).catch(() => { if (!ctl.signal.aborted) setScenes(null) })
@@ -175,6 +185,31 @@ export default function SessionPanel({ occluded, confirmAction, session, project
               <p>同名项目符合条件时会直接绑定，已有消息保留。</p>
               <button className="primary">创建或绑定项目</button>
             </form>
+          </details>}
+          <button type="button" onClick={onLookup}>跨会话查阅与原文引用</button>
+          {id && <details>
+            <summary>从其他对话续接<ChevronDown size={15} /></summary>
+            <p>持续带入所选同项目对话的近期进展，与自主查阅分开管理。切换项目或进入临时模式会清除授权。</p>
+            {sources === null ? retry : !sources ? <p>正在读取…</p> : eligible.length === 0
+              ? <p>没有可用的来源对话</p> : <div className="session-row">
+              <Select label="来源对话" className="session-select" size="sm" searchable disabled={busy || running}
+                value={source?.id ?? ''} onChange={setSourceId}
+                options={[{ value: '', label: '请选择来源对话' }, ...eligible.map(s => ({
+                  value: s.id, label: (s.title || '未命名对话') + ' · ' + s.id.slice(0, 8),
+                }))]} />
+              <button className="primary" disabled={!source || project !== projectId} onClick={async () => {
+                if (!source || !await confirmAction({
+                  title: '授权读取来源对话', confirmLabel: '确认授权',
+                  description: `允许「${session?.title || '当前对话'}」读取「${source.title || '未命名对话'}」的历史和后续消息？`,
+                  note: `来源 ID ${source.id}。可通过「停止接收续接」撤销所有来源。`,
+                })) return
+                void run(async () => {
+                  await confirmSessionSource(id, source.id, owner, projectId || null)
+                  setSourceId('')
+                  return '已授权所选来源，下轮对话生效'
+                })
+              }}>授权续接</button>
+            </div>}
           </details>}
           {id && <div className="session-row">
             <button onClick={() => void run(async () => {

@@ -7,6 +7,7 @@ import { listProjectWorkspaceBindings, type ProjectWorkspaceBinding } from '../.
 import { acceptCodingChanges, cancelCodingRun, codingDiff, codingError, codingProjectFile, codingProjectFiles, resumeCodingRun, startCodingRun, steerCodingRun, type CodingAgent, type CodingCapabilities, type CodingDiff, type CodingEvent, type CodingProject, type CodingRun } from '../../api/coding'
 import { Button } from '../../components/ui'
 import { Select } from '../../components/Select'
+import PeerAvatar from '../../components/PeerAvatar'
 import { ModelBrandIcon } from '../../components/ModelBrandIcon'
 import CodingIcon from './CodingIcon'
 import { currentAttemptText, ACTIVE, codingStatus } from './state'
@@ -31,6 +32,24 @@ import { readTerminalLayout, saveTerminalLayout } from './terminalLayout'
 import { workProjectsHref, workTasksHref } from '../todo/workRoutes'
 
 const RESUME = new Set(['REVIEWABLE', 'PAUSED', 'INTERRUPTED', 'FAILED', 'CANCELLED'])
+const GREETINGS = [
+  'Hello，world！',
+  '先让它跑起来，再让它跑得快。',
+  '代码是写给人读的，顺便给机器运行。',
+  '在我机器上是好的。',
+  '递归的第一步：先理解递归。',
+  '世界上有 10 种人，懂二进制的和不懂的。',
+  '删掉一行代码，也算今天的进度。',
+  '写代码五分钟，取名两小时。',
+  '昨天的我，为什么要这么写？',
+  'TODO：明天处理。写于三年前。',
+]
+
+function randomGreeting(previous?: string) {
+  const choices = GREETINGS.filter(line => line !== previous)
+  return choices[Math.floor(Math.random() * choices.length)]
+}
+
 const VALIDATION: Record<string, string> = { NOT_RUN: '尚未验证', PASSED: '验证通过', FAILED: '验证失败', BLOCKED: '验证受阻', STALE: '验证版本已变化' }
 function data(event: CodingEvent): Record<string, unknown> { try { return JSON.parse(event.payload) as Record<string, unknown> } catch { return {} } }
 type Draft = { input: string }
@@ -91,6 +110,8 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
     refreshChildren } = useCodingFeed(runId, project.id, home ? requestedAgent : undefined, paused, onRunChanged)
   const memberId = run?.agentId || runs.find(item => item.id === runId)?.agentId || requestedAgent
   const member = members.find(item => item.id === memberId)
+  const [greeting, setGreeting] = useState(() => randomGreeting())
+  const memberHintId = useId()
   const [transcript, setTranscript] = useState<TranscriptView>(() => { const saved = localStorage.getItem('rukksh.coding.transcript'); return saved === 'normal' || saved === 'verbose' ? saved : 'thinking' })
   const [diff, setDiff] = useState<CodingDiff | null>(null)
   const [diffError, setDiffError] = useState('')
@@ -294,13 +315,24 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
   const modelTitle = selectedModel ? models.find(item => item.id === selectedModel)?.name || selectedModel
     : agentModel ? `跟随 Agent · ${agentModel}` : '跟随成员配置'
   const newTask = () => {
+    setGreeting(randomGreeting(greeting))
     if (!runId) edit({ input: '', model: '' })
     onSelectRun('', undefined, memberId)
     setSide('agent')
     requestAnimationFrame(() => composer.current?.focus())
   }
   const taskActions = <div className="coding-task-actions">
-    <CodingAgentProfileLink agent={member ?? { id: memberId, name: '成员不可用', modelId: null }} working={working} />
+    {!home && !runId ? (
+      <div className="coding-agent-picker" title={member ? `切换 Agent · ${member.name}` : '选择 Agent'}>
+        <Select label="编程成员" ariaDescribedBy={memberHintId} size="sm" variant="ghost" value={memberId} placeholder="?"
+          searchable searchPlaceholder="搜索 Agent…" menuMinWidth={220} disabled={busy || !members.length}
+          onChange={onChooseAgent} options={members.map(item => ({
+            value: item.id,
+            label: item.name,
+            icon: <span aria-hidden="true"><PeerAvatar name={item.name} avatar={item.avatar} size="h-6 w-6" textClass="text-xs" /></span>,
+          }))} />
+      </div>
+    ) : <CodingAgentProfileLink agent={member ?? { id: memberId, name: '成员不可用', modelId: null }} working={working} />}
     <button type="button" className="coding-composer-icon" aria-label="新任务" title="新任务" onClick={newTask}><AppIcon name="new-chat" size={17} /></button>
   </div>
   const startsTurn = !run || finished
@@ -452,10 +484,8 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
       <section hidden={home && view === 'diff'} className="coding-agent" aria-label="Agent 对话">
         <div key={runId} className="coding-agent-scroll scrollbar-slim" ref={scroll} onScroll={() => { const el = scroll.current; if (el) setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 80) }}>
           {!run ? <div className="coding-agent-empty">
-            <h3>{runId ? (pollError ? '无法读取编程会话' : '正在读取编程会话…') : '一起完成这个项目'}</h3>
-            {!runId && !home && members.length > 1 && <Select label="编程成员" size="sm" value={memberId}
-              onChange={onChooseAgent} searchable options={members.map(item => ({ value: item.id, label: item.name }))} />}
-            {!runId && <p>让 {member?.name || 'Agent'} 帮你读代码、修复问题或实现功能。</p>}
+            <h3>{runId ? (pollError ? '无法读取编程会话' : '正在读取编程会话…') : greeting}</h3>
+            {!runId && <p id={memberHintId}>让 {member?.name || 'Agent'} 帮你读代码、修复问题或实现功能。</p>}
           </div> : <>
             {previousTurns.map(item => <details className="coding-history sl-disclosure" key={item.id}><summary><AppIcon name="chevron-right" size={14} className="sl-disclosure__chevron" /><span>{item.prompt}</span></summary><div className="coding-markdown"><Markdown remarkPlugins={[remarkGfm]}>{item.answer || item.error || codingStatus(item)}</Markdown></div><button onClick={() => selectRun(item.id)}>查看本轮完整过程 ↗</button></details>)}
             {historical && <div className="coding-notice">这是历史轮次。<button onClick={() => selectRun(session!.lastRunId!)}>回到会话最新轮次 ↗</button></div>}

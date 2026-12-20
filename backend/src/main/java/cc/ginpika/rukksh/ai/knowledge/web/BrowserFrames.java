@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 public final class BrowserFrames implements AutoCloseable {
     private final CDPSession cdp;
     private final List<Reader> readers = new ArrayList<>();
+    private BrowserAudio audio;
     private byte[] latest;
     private boolean stopped;
 
@@ -36,7 +37,7 @@ public final class BrowserFrames implements AutoCloseable {
         if (stopped) return;
         try {
             latest = Base64.getDecoder().decode(event.get("data").getAsString());
-            for (Reader reader : readers) reader.offer(latest);
+            for (Reader reader : readers) reader.offer(new Packet(latest, false));
             JsonObject ack = new JsonObject();
             ack.add("sessionId", event.get("sessionId"));
             cdp.send("Page.screencastFrameAck", ack);
@@ -45,12 +46,18 @@ public final class BrowserFrames implements AutoCloseable {
         }
     }
 
-    Reader subscribe() {
+    Reader subscribe(boolean withAudio) {
         readers.removeIf(reader -> reader.closed);
         if (stopped || readers.size() >= 8) throw new IllegalStateException("当前网页的实时画面暂不可用");
-        Reader reader = new Reader();
+        Reader reader = new Reader(withAudio);
         readers.add(reader);
-        if (latest != null) reader.offer(latest);
+        if (latest != null) reader.offer(new Packet(latest, false));
+        if (withAudio && audio == null) {
+            audio = new BrowserAudio(cdp, bytes -> {
+                var packet = new Packet(bytes, true);
+                for (Reader target : readers) if (target.withAudio) target.offer(packet);
+            });
+        }
         return reader;
     }
 
@@ -67,6 +74,10 @@ public final class BrowserFrames implements AutoCloseable {
 
     boolean watching() {
         readers.removeIf(reader -> reader.closed);
+        if (audio != null && readers.stream().noneMatch(reader -> reader.withAudio)) {
+            audio.close();
+            audio = null;
+        }
         return !stopped && !readers.isEmpty();
     }
 
@@ -75,25 +86,38 @@ public final class BrowserFrames implements AutoCloseable {
         readers.forEach(Reader::close);
         readers.clear();
         latest = null;
+        if (audio != null) audio.close();
         try { cdp.send("Page.stopScreencast"); } catch (RuntimeException ignored) { }
         try { cdp.detach(); } catch (RuntimeException ignored) { }
     }
 
-    /** A slow HTTP writer can never block the browser or accumulate stale frames. */
+    public record Packet(byte[] data, boolean audio) {}
+
+    /** Keep the newest JPEG and a short audio window without blocking Playwright. */
     public static final class Reader implements AutoCloseable {
-        private final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(1);
+        private final ArrayBlockingQueue<Packet> queue = new ArrayBlockingQueue<>(10);
+        private final boolean withAudio;
         private volatile boolean closed;
 
-        private void offer(byte[] jpeg) {
-            if (!queue.offer(jpeg)) {
-                queue.poll();
-                queue.offer(jpeg);
+        private Reader(boolean withAudio) { this.withAudio = withAudio; }
+
+        private void offer(Packet packet) {
+            if (!packet.audio()) queue.removeIf(p -> !p.audio());
+            if (queue.offer(packet)) return;
+            for (Packet old : queue) {
+                if (old.audio() && queue.remove(old)) break;
             }
+            queue.offer(packet);
         }
 
         public boolean isClosed() { return closed; }
 
         public byte[] next(long timeoutMillis) throws InterruptedException {
+            Packet packet = nextPacket(timeoutMillis);
+            return packet == null ? null : packet.data();
+        }
+
+        public Packet nextPacket(long timeoutMillis) throws InterruptedException {
             return queue.poll(timeoutMillis, TimeUnit.MILLISECONDS);
         }
 

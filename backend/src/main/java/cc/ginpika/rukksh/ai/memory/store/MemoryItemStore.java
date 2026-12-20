@@ -346,6 +346,14 @@ public class MemoryItemStore {
         return changed;
     }
 
+    public boolean hasSessionEvidence(MemoryExec exec, long claim) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM graph_support s JOIN graph_episode e ON e.id=s.episode_id
+                  WHERE s.claim_id=? AND e.status='active' AND e.identity='REAL' AND e.source_ref LIKE 'chat_message:%'
+                    AND e.session_id=? AND e.project_id IS ? AND e.agent_id=?)
+                """, Boolean.class, claim, exec.sessionId(), exec.projectId(), exec.agentOrBuiltin()));
+    }
+
     /** 按幂等指纹查仍有效（active/conflicted）的条目 */
     public Optional<ItemRow> findByFingerprint(String fingerprint) {
         if (fingerprint == null || fingerprint.isBlank()) {

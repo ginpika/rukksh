@@ -99,6 +99,21 @@ export default function CodingProjectPicker({
     setActionError('')
   }
 
+  const openRecent = (project: CodingProject) => {
+    if (project.enabled) return onOpen(project)
+    if (!workspaces.some(item => item.id === project.workspaceId && item.enabled)) {
+      setActionError('原工作空间已删除或停用，请选择其他工作空间。')
+      return
+    }
+    setWorkspaceSelection(project.workspaceId)
+    setDirectory(project.directory)
+    setResult(null)
+    setRefresh(value => value + 1)
+    setValidation('')
+    setChoice('open')
+    setActionError('原项目绑定已失效，请核对当前工作空间路径后重新打开。')
+  }
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!canSubmit) return
@@ -112,6 +127,7 @@ export default function CodingProjectPicker({
         create: creating,
         validationCommand: validation.trim() || undefined,
       })
+      if (!project.enabled) throw new Error('工作空间绑定已失效，请刷新目录后重新打开。')
       if (mounted.current) onOpen(project)
     } catch (error) {
       if (mounted.current) setActionError(codingError(error))
@@ -283,14 +299,14 @@ export default function CodingProjectPicker({
               return (
                 <li key={project.id}>
                   <button type="button" className="coding-picker-project" aria-current={current || undefined}
-                    onClick={() => onOpen(project)} disabled={busy || reloading || removing === project.id}>
+                    onClick={() => openRecent(project)} disabled={!enabled || busy || reloading || removing === project.id}>
                     <span className="coding-picker-project-icon"><AppIcon name="folder" size={17} /></span>
                     <span className="coding-picker-project-name">
                       <strong>{project.name}</strong>
-                      <small>{project.workspaceName} / {project.directory === '.' ? '根目录' : project.directory}</small>
+                      <small>{project.workspaceName} · {project.rootPath || (project.directory === '.' ? '根目录' : project.directory)}</small>
                     </span>
                     <span className="coding-picker-project-meta">
-                      {current ? '当前项目' : !project.enabled ? '工作空间不可用' : latest ? new Date(latest.updatedAt).toLocaleDateString('zh-CN') : project.kind.toUpperCase()}
+                      {!project.enabled ? '绑定已失效' : current ? '当前项目' : latest ? new Date(latest.updatedAt).toLocaleDateString('zh-CN') : project.kind.toUpperCase()}
                     </span>
                   </button>
                   <button type="button" className="coding-picker-button is-quiet is-icon coding-picker-remove"

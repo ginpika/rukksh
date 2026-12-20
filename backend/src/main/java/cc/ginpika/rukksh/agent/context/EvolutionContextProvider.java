@@ -111,7 +111,7 @@ public class EvolutionContextProvider implements ContextProvider {
                         if (s.subject() != null && !s.subject().isBlank()) {
                             sb.append(" · ").append(s.subject());
                         }
-                        sb.append("] ").append(s.detail());
+                        sb.append("] ").append(s.sessionId()==null ? s.detail() : "会话内工具执行失败，详情限原会话");
                     }
                 }
             }

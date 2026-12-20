@@ -47,7 +47,7 @@ public class WebToolExecutor {
             if(ReadWebSnapshotTool.NAME.equals(name))return om.createObjectNode()
                     .put("error",e instanceof IllegalArgumentException ? "invalid_request" : "read_failed")
                     .put("message",e.getMessage()).toString();
-            return "网页工具失败："+e.getMessage();
+            return cc.ginpika.rukksh.ai.core.tool.ToolResult.failed("网页工具失败："+e.getMessage());
         }
     }
 
