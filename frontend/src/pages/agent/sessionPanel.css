@@ -7,109 +7,104 @@
 .sl-chat .sl-chat__agent-heading:hover { background: var(--sl-hover); }
 .sl-chat__agent-heading > svg { flex: none; color: var(--sl-muted); }
 
+@media (max-width: 760px) {
+  .sl-chat .sl-chat__header { grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px; }
+  .sl-chat .sl-chat__agent-heading { gap: 4px; padding-inline: 2px; }
+}
+@media (max-width: 420px) {
+  .sl-chat__agent-heading .sl-chat__agent-avatar { display: none; }
+}
+
 .session-panel {
-  width: min(536px, calc(100% - 28px));
+  --session-inset: clamp(14px, 4vw, 22px);
+  width: min(476px, calc(100% - 24px));
   max-width: none;
   max-height: none;
   margin: auto;
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--sl-line);
-  border-radius: 20px;
-  background: var(--sl-side);
+  border-radius: 15px;
+  background: var(--sl-panel);
   color: var(--sl-fg);
-  box-shadow: 0 24px 80px rgb(0 0 0 / .2);
   overflow-wrap: anywhere;
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.5;
 }
-.session-panel::backdrop {
-  background: rgb(15 23 34 / .32);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
-}
-:root[data-scheme='dark'] .session-panel::backdrop { background: rgb(0 0 0 / .56); }
-.session-panel > div { display: flex; flex-direction: column; max-height: min(820px, calc(100dvh - 40px)); }
-.session-panel header, .session-panel footer { flex: none; padding: 16px 20px; background: var(--sl-panel); }
-.session-panel header { display: flex; gap: 12px; align-items: center; border-bottom: 1px solid var(--sl-line); }
-.session-symbol {
-  display: grid; place-items: center; flex: none; width: 42px; height: 42px;
-  border-radius: 13px; background: var(--sl-accent-soft); color: var(--sl-accent);
-}
+.session-panel > div { display: flex; flex-direction: column; max-height: min(740px, calc(100dvh - 32px)); }
+.session-panel header, .session-panel header > div { display: flex; gap: 10px; align-items: center; }
+.session-panel header { flex: none; padding: 12px var(--session-inset) 6px; }
 .session-panel header > div { flex: 1; min-width: 0; }
-.session-panel header p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-panel footer { max-height: 25dvh; overflow: auto; border-top: 1px solid var(--sl-line); }
-.session-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; }
-.session-panel fieldset, .session-panel section, .session-panel form {
-  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px;
+.session-panel header .sl-chat__icon { margin-right: -7px; }
+.session-panel h2 { flex: none; font-size: 16px; font-weight: 600; }
+.session-panel h3 { font-size: 14px; font-weight: 550; }
+.session-panel p, .session-panel small { font-size: 12px; line-height: 1.6; color: var(--sl-muted); }
+.session-panel header p, .session-panel summary small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-panel footer {
+  flex: none; max-height: 22dvh; overflow: auto; padding: 10px var(--session-inset);
+  border-top: 1px solid var(--sl-line); color: var(--sl-fg-2); font-size: 13px;
 }
-.session-panel section { padding: 16px; border-radius: 14px; background: var(--sl-panel); border: 1px solid var(--sl-line); }
-.session-panel h2 { font-size: 17px; font-weight: 650; }
-.session-panel h3 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
-.session-panel h3 svg, .session-hint svg { flex: none; color: var(--sl-muted); }
-.session-panel h3 small { margin-left: auto; color: var(--sl-muted); font-weight: 400; font-size: 12px; }
-.session-panel p { font-size: 12px; line-height: 1.65; color: var(--sl-muted); }
-.session-hint { display: flex; align-items: flex-start; gap: 7px; padding: 2px 6px; }
-.session-hint svg { margin-top: 2px; }
-.session-panel details { border-top: 1px solid var(--sl-line); padding-top: 10px; }
-.session-panel summary {
+.session-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--session-inset) 12px; }
+.session-panel fieldset { min-width: 0; }
+.session-panel fieldset > section { padding-block: 6px; }
+.session-panel fieldset > section + section, .session-panel .session-actions { border-top: 1px solid var(--sl-line); }
+.session-panel .session-actions { display: flex; justify-content: space-between; margin-top: 6px; padding: 10px 0 0; }
+.session-panel .session-actions button:first-child { margin-left: -8px; }
+.session-panel .session-actions button:last-child { margin-right: -8px; }
+.session-panel .session-hint { padding: 4px 0; }
+.session-panel summary, .session-panel button.session-link {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  color: var(--sl-fg-2); cursor: pointer; list-style: none; min-height: 24px;
+  min-height: 42px; width: calc(100% + 16px); margin-inline: -8px; padding: 5px 8px;
+  border-radius: 8px; cursor: pointer; list-style: none; color: var(--sl-fg);
 }
 .session-panel summary::-webkit-details-marker { display: none; }
-.session-panel summary:hover { color: var(--sl-link); }
-.session-panel details[open] summary svg { transform: rotate(180deg); }
-.session-panel form { margin-top: 10px; padding: 12px; background: var(--sl-side); border-radius: 10px; }
-.session-panel form label { display: flex; align-items: center; gap: 8px; color: var(--sl-fg-2); }
-.session-panel form input[type=checkbox] { flex: none; accent-color: var(--sl-accent); }
-.session-panel :is(button:not(.sl-chat__icon):not([role=combobox]), input:not([type=checkbox]), textarea) {
-  min-width: 0; min-height: 34px; padding: 6px 11px; border: 1px solid var(--sl-line);
-  border-radius: 9px; background: var(--sl-bg); color: var(--sl-fg); font: inherit;
-  transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
+.session-panel summary small { margin-left: auto; max-width: 62%; }
+.session-panel summary:hover { background: var(--sl-hover); }
+.session-panel summary svg, .session-link svg { flex: none; color: var(--sl-muted); }
+.session-panel details[open] > summary svg { transform: rotate(180deg); }
+.session-content, .session-panel form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 5px 0 12px; }
+.session-panel form label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.session-panel :is(input:not([type=checkbox]), textarea) {
+  min-width: 0; min-height: 34px; padding: 6px 10px; border: 1px solid var(--sl-line);
+  border-radius: 8px; background: var(--sl-bg); color: var(--sl-fg); font-size: 13px;
 }
 .session-panel textarea { resize: vertical; }
-.session-panel fieldset button:not([role=combobox]) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; justify-self: start; font-weight: 500; }
-.session-panel fieldset button:not([role=combobox]):hover:enabled { background: var(--sl-hover); border-color: var(--sl-line-strong); }
-.session-panel fieldset button.primary { padding-inline: 18px; color: var(--sl-on-accent); background: var(--sl-accent); border-color: transparent; }
-.session-panel fieldset button.primary:hover:enabled { background: var(--sl-accent-hover); }
-.session-panel fieldset button.danger { color: var(--sl-danger); }
-.session-panel fieldset button.danger:hover:enabled { background: var(--sl-danger-soft); border-color: transparent; }
+.session-panel :where(button:not(.sl-chat__icon, [role=combobox])) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-height: 34px; padding: 5px 8px; border-radius: 7px; background: transparent;
+  color: var(--sl-fg-2); font-size: 13px; justify-self: start;
+}
+.session-panel button.session-link { font-size: inherit; }
+.session-panel :where(button:not([role=combobox])):hover:enabled { background: var(--sl-hover); }
+.session-panel button.primary { padding-inline: 15px; color: var(--sl-on-accent); background: var(--sl-accent); }
+.session-panel button.primary:hover:enabled { background: var(--sl-accent-hover); }
+.session-panel button.danger { color: var(--sl-danger); }
+.session-panel button.danger:hover:enabled { background: var(--sl-danger-soft); }
 .session-panel :disabled:not(fieldset) { opacity: .5; }
+.session-panel button:focus-visible, .session-panel summary:focus-visible { outline-offset: -2px; }
 .session-select { flex: 1; min-width: 0; }
 .session-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.session-row > span:not(.sl-select__value) { flex: 1; }
+.session-row > span:not(.sl-switch) { flex: 1; min-width: 0; }
 .session-row--split { justify-content: space-between; }
-.session-row__label { color: var(--sl-fg-2); flex: 1 1 auto; }
-.session-fork-select { flex: 0 1 auto; min-width: 152px; }
-.session-task { display: flex; align-items: flex-start; gap: 10px; }
-.session-task span { flex: none; padding: 1px 7px; font-size: 12px; border-radius: 6px; background: var(--sl-side); color: var(--sl-muted); }
-.session-task span[data-status=done] { color: var(--sl-accent); background: var(--sl-accent-soft); }
-.session-task span[data-status=in_progress] { color: var(--sl-link); }
-.session-task span[data-status=failed] { color: var(--sl-danger); background: var(--sl-danger-soft); }
-.session-panel .session-compact { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; }
-.session-compact p { margin-top: 5px; }
-.session-delete { display: flex; justify-content: flex-end; }
-.session-panel .session-delete button.danger { background: transparent; border-color: transparent; }
-@media (max-width: 480px) {
-  .session-panel header { padding: 13px 14px; }
-  .session-scroll { padding: 10px; }
-  .session-panel section { padding: 13px; }
-  .session-panel .session-compact { grid-template-columns: 1fr; gap: 10px; }
-}
-@media (max-width: 760px) {
-  .sl-chat .sl-chat__header { grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px; }
-  .sl-chat .sl-chat__agent-heading { gap: 4px; padding-inline: 2px; }
-}
-@media (max-width: 420px) {
-  .session-fork-select { flex-basis: 100%; }
-  .sl-chat__agent-heading .sl-chat__agent-avatar { display: none; }
-}
-.session-work-link { font-size: 13px; color: var(--sl-accent); overflow-wrap: anywhere; }
-.session-tasks h3 a { margin-left: auto; font-weight: 500; }
+.session-project { min-height: 38px; }
+.session-project > span:first-child { flex: none; }
+.session-project .session-select { max-width: 68%; margin-left: auto; }
+.session-project .sl-select__trigger { padding-right: 0; border-right: 0; font-weight: 400; color: var(--sl-fg-2); }
+.session-project .sl-select__value { justify-content: flex-end; }
+.session-fork-select { min-width: 148px; }
+.session-work-link { font-size: 13px; color: var(--sl-accent); }
+.session-work-link:hover, .session-task a:hover { text-decoration: underline; }
 .session-tasks .session-row input { flex: 1 1 9rem; }
-.session-task > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.session-task > div > a:hover { text-decoration: underline; }
-.session-task { padding-top: 10px; border-top: 1px solid var(--sl-line); }
-.session-task .session-row, .session-tasks details .session-task { margin-top: 6px; }
-.session-task span[data-status=doing] { color: var(--sl-link); }
-.session-panel .session-task button:not([role=combobox]) { min-height: 30px; font-size: 12px; padding: 4px 8px; }
+.session-task { display: flex; gap: 10px; padding-top: 10px; border-top: 1px solid var(--sl-line); }
+.session-task > span { flex: none; padding-top: 2px; font-size: 12px; color: var(--sl-muted); }
+.session-task > span[data-status=done] { color: var(--sl-accent); }
+.session-task > span:is([data-status=doing], [data-status=in_progress]) { color: var(--sl-link); }
+.session-task > span[data-status=failed] { color: var(--sl-danger); }
+.session-task > div { flex: 1; min-width: 0; }
+.session-task .session-row { margin-left: -8px; gap: 2px; }
+.session-task button { min-height: 30px; font-size: 12px; }
+@media (max-width: 420px) {
+  .session-panel header { gap: 4px; }
+  .session-panel header > div { gap: 6px; }
+  .session-fork-select { flex-basis: 100%; }
+}

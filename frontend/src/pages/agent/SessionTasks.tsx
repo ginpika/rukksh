@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { ChevronDown, ClipboardList, Link2Off, Plus } from 'lucide-react'
+import { ChevronDown, Link2Off } from 'lucide-react'
 import { sessionSteps } from '../../api/client'
 import { createGoal } from '../../api/projectWork'
 import {
@@ -50,69 +50,77 @@ export default function SessionTasks({ id, projectId, agentId, canDelegate, temp
     })
   }
   const error = tasks.error || execution.error || options.error
-  return <section className="session-tasks">
-    <h3><ClipboardList size={16} />{temporary ? '临时执行步骤' : '会话待办'}
-      {!temporary && <a className="session-work-link" href={workTasksHref(projectId)}>查看看板 ↗</a>}
-    </h3>
-    {!temporary && <>
-      <div className="session-row">
-        <input aria-label="新建会话待办" placeholder="添加待办，同步到看板" maxLength={160} value={title}
-          onChange={e => setTitle(e.target.value)} onKeyDown={e => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              add()
-            }
-          }} />
-        <button type="button" className="primary" disabled={!title.trim()} onClick={add}><Plus size={14} />添加</button>
-      </div>
-      {linking ? <div className="session-row">
-        <Select label="选择已有待办" size="sm" className="session-select" searchable value=""
-          options={[{ value: '', label: options.loading ? '正在读取…' : available.length ? '选择已有待办' : '暂无可关联的待办' },
-            ...available.map(t => ({ value: t.id, label: t.title, description: t.projectName || undefined }))]}
-          onChange={value => { if (value) submit(async () => {
-            await linkSessionTodo(id, value)
-            setLinking(false)
-            return '已关联待办'
-          }) }} />
-        <button type="button" onClick={() => setLinking(false)}>取消</button>
-      </div> : <button type="button" onClick={() => setLinking(true)}>关联已有待办</button>}
-      {tasks.loading && !tasks.data && <p>正在读取待办…</p>}
-      {rows.map(task => <div className="session-task" key={task.id}>
-        <span data-status={task.state}>{todoStateLabel[task.state]}</span>
-        <div>
-          <a href={workTasksHref(task.projectId || '', task.id)}>{task.title}</a>
-          {task.plannedOn && <p>计划 {task.plannedOn}</p>}
-          <div className="session-row">
-            {task.activeGoalId ? <a className="session-work-link" href={workProjectsHref(task.projectId || '')}>查看项目推进 ↗</a> :
-              <button type="button" onClick={() => submit(async () => {
-                await transitionTodo(task, isOpen(task) ? 'complete' : 'reopen')
-                return isOpen(task) ? '待办已完成' : '待办已重新打开'
-              })}>{isOpen(task) ? '完成' : '重新打开'}</button>}
-            {canDelegate && task.projectId === projectId && isOpen(task) && !task.activeGoalId &&
-              <button type="button" onClick={() => void assign(task)}>委托项目推进</button>}
-            <button type="button" title="仅从本会话移除，保留看板待办" aria-label={`解除关联：${task.title}`}
-              onClick={() => submit(async () => {
-                await unlinkSessionTodo(id, task.id)
-                return '已解除关联，待办仍保留在看板中。'
-              })}><Link2Off size={14} /></button>
+  const StepList = temporary ? 'div' : 'details'
+  const count = temporary ? execution.data?.length : rows.filter(isOpen).length
+  return <details className="session-tasks">
+    <summary>{temporary ? '临时执行步骤' : '会话待办'}
+      <small>{error ? '读取失败' : count ? count + (temporary ? ' 步' : ' 项未完成') : ''}</small>
+      <ChevronDown size={15} />
+    </summary>
+    <div className="session-content">
+      {!temporary && <>
+        <div className="session-row">
+          <input aria-label="新建会话待办" placeholder="新建会话待办" maxLength={160} value={title}
+            onChange={e => setTitle(e.target.value)} onKeyDown={e => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                add()
+              }
+            }} />
+          <button type="button" className="primary" disabled={!title.trim()} onClick={add}>添加</button>
+        </div>
+        {linking ? <div className="session-row">
+          <Select label="选择已有待办" size="sm" className="session-select" searchable value=""
+            options={[{ value: '', label: options.loading ? '正在读取…' : available.length ? '选择已有待办' : '暂无可关联的待办' },
+              ...available.map(t => ({ value: t.id, label: t.title, description: t.projectName || undefined }))]}
+            onChange={value => { if (value) submit(async () => {
+              await linkSessionTodo(id, value)
+              setLinking(false)
+              return '已关联待办'
+            }) }} />
+          <button type="button" onClick={() => setLinking(false)}>取消</button>
+        </div> : <div className="session-row session-row--split">
+          <button type="button" onClick={() => setLinking(true)}>关联已有待办</button>
+          <a className="session-work-link" href={workTasksHref(projectId)}>查看看板 ↗</a>
+        </div>}
+        {tasks.loading && !tasks.data && <p>正在读取待办…</p>}
+        {rows.map(task => <div className="session-task" key={task.id}>
+          <span data-status={task.state}>{todoStateLabel[task.state]}</span>
+          <div>
+            <a href={workTasksHref(task.projectId || '', task.id)}>{task.title}</a>
+            {task.plannedOn && <p>计划 {task.plannedOn}</p>}
+            <div className="session-row">
+              {task.activeGoalId ? <a className="session-work-link" href={workProjectsHref(task.projectId || '')}>查看项目推进 ↗</a> :
+                <button type="button" onClick={() => submit(async () => {
+                  await transitionTodo(task, isOpen(task) ? 'complete' : 'reopen')
+                  return isOpen(task) ? '待办已完成' : '待办已重新打开'
+                })}>{isOpen(task) ? '完成' : '重新打开'}</button>}
+              {canDelegate && task.projectId === projectId && isOpen(task) && !task.activeGoalId &&
+                <button type="button" onClick={() => void assign(task)}>委托项目推进</button>}
+              <button type="button" title="仅从本会话移除，保留看板待办" aria-label={`解除关联：${task.title}`}
+                onClick={() => submit(async () => {
+                  await unlinkSessionTodo(id, task.id)
+                  return '已解除关联，待办仍保留在看板中。'
+                })}><Link2Off size={14} /></button>
+            </div>
           </div>
-        </div>
-      </div>)}
-    </>}
-    {error && <button type="button" onClick={() => setRetry(n => n + 1)}>读取失败，重试</button>}
-    {!!execution.data?.length && <details open={temporary || undefined}>
-      <summary>执行步骤 · {execution.data.length}<ChevronDown size={14} /></summary>
-      {execution.data.map(step => <div className="session-task" key={step.id}>
-        <span data-status={step.status}>{steps[step.status as keyof typeof steps] ?? step.status}</span>
-        <div>{step.content}{step.note && <p>{step.note}</p>}
-          {!temporary && !step.todoId && step.status !== 'done' &&
-            <button type="button" onClick={() => submit(async () => {
-              await promoteStep(id, step.id)
-              return '已加入待办'
-            })}>加入待办</button>}
-        </div>
-      </div>)}
-    </details>}
-    {temporary && !execution.data?.length && <p>此对话仅保留临时执行步骤。</p>}
-  </section>
+        </div>)}
+      </>}
+      {error && <button type="button" onClick={() => setRetry(n => n + 1)}>读取失败，重试</button>}
+      {!!execution.data?.length && <StepList>
+        {!temporary && <summary>执行步骤 · {execution.data.length}<ChevronDown size={14} /></summary>}
+        {execution.data.map(step => <div className="session-task" key={step.id}>
+          <span data-status={step.status}>{steps[step.status as keyof typeof steps] ?? step.status}</span>
+          <div>{step.content}{step.note && <p>{step.note}</p>}
+            {!temporary && !step.todoId && step.status !== 'done' &&
+              <button type="button" onClick={() => submit(async () => {
+                await promoteStep(id, step.id)
+                return '已加入待办'
+              })}>加入待办</button>}
+          </div>
+        </div>)}
+      </StepList>}
+      {temporary && !execution.data?.length && <p>此对话仅保留临时执行步骤。</p>}
+    </div>
+  </details>
 }

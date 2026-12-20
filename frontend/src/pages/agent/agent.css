@@ -21,6 +21,12 @@
 .sl-chat button, .sl-chat a { -webkit-tap-highlight-color: transparent; }
 .sl-chat button { cursor: pointer; }
 .sl-chat button:disabled { cursor: default; }
+
+.sl-create, .sl-gmodal.sl-gmodal--quick, .session-panel {
+  box-shadow: var(--sl-shadow-sm), 0 6px 22px rgb(0 0 0 / .09);
+}
+.sl-create::backdrop, .sl-gmodal--quick::backdrop, .session-panel::backdrop { background: transparent; }
+
 .sl-chat__side {
   position: relative;
   z-index: 20;

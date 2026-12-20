@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Archive, ChevronDown, Folder, Info, Layers, MessageSquareText, Moon, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, X } from 'lucide-react'
 import {
   ApiError, bindSessionProject, confirmSessionSource, listSessions, compactSession, continueSessionProject, deleteSession, endScene,
   forkScene, listProjects, organizeSessionProject, resumeScene, revokeSessionContinuation, sessionScenes,
@@ -115,18 +115,18 @@ export default function SessionPanel({ occluded, confirmAction, session, project
     onClick={e => { if (backdropPress.current && e.target === dialog.current && !busy) onClose() }}>
     <div>
       <header>
-        <span className="session-symbol"><MessageSquareText size={21} /></span>
         <div><h2 id="session-title">对话管理</h2><p title={session?.title ?? undefined}>{session?.title || '新对话'}</p></div>
         <button disabled={busy} className="sl-chat__icon" aria-label="关闭对话管理" onClick={onClose}><X size={18} /></button>
       </header>
       <div className="session-scroll scrollbar-slim">
       <fieldset disabled={busy || running}>
         {!temporary && <section>
-          <h3><Folder size={16} />所属项目</h3>
           {projects === null ? retry : !projects ? <p>正在读取项目…</p> : <>
-            <div className="session-row">
+            <div className="session-row session-project">
+              <span>所属项目</span>
               <Select
                 label="所属项目"
+                variant="ghost"
                 size="sm"
                 className="session-select"
                 searchable={projects.length > 6}
@@ -140,14 +140,14 @@ export default function SessionPanel({ occluded, confirmAction, session, project
                   ...projects.filter(p => p.id === projectId || !p.status || p.status === 'active').map(p => ({ value: p.id, label: p.name })),
                 ]}
               />
-              <button className="primary" disabled={project === projectId} onClick={() => void run(async () => {
+              {project !== projectId && <button className="primary" onClick={() => void run(async () => {
                 if (id) await bindSessionProject(id, project || null)
                 onProject(project)
                 setSelection(undefined)
                 return '项目已更新'
-              })}>应用</button>
+              })}>应用</button>}
             </div>
-            <p>{id ? '切换项目会更新记忆范围并重置续接设置，已有消息会保留。' : '应用后，从第一条消息起使用所选项目的记忆。'}</p>
+            {project !== projectId && <p>{id ? '切换后将更改记忆范围、重置续接授权，保留聊天记录。' : '首条消息起使用该项目的记忆。'}</p>}
             {projectId && <a className="session-work-link" href={workProjectsHref(projectId)}>
               {goal?.projectId === projectId ? (goal.phase === 'waiting' ? '等你决定 · ' : '项目目标 · ') + goal.title : '查看项目目标与进展'} ↗
             </a>}
@@ -186,72 +186,76 @@ export default function SessionPanel({ occluded, confirmAction, session, project
               <button className="primary">创建或绑定项目</button>
             </form>
           </details>}
-          <button type="button" onClick={onLookup}>跨会话查阅与原文引用</button>
-          {id && <details>
-            <summary>从其他对话续接<ChevronDown size={15} /></summary>
-            <p>持续带入所选同项目对话的近期进展，与自主查阅分开管理。切换项目或进入临时模式会清除授权。</p>
-            {sources === null ? retry : !sources ? <p>正在读取…</p> : eligible.length === 0
-              ? <p>没有可用的来源对话</p> : <div className="session-row">
-              <Select label="来源对话" className="session-select" size="sm" searchable disabled={busy || running}
-                value={source?.id ?? ''} onChange={setSourceId}
-                options={[{ value: '', label: '请选择来源对话' }, ...eligible.map(s => ({
-                  value: s.id, label: (s.title || '未命名对话') + ' · ' + s.id.slice(0, 8),
-                }))]} />
-              <button className="primary" disabled={!source || project !== projectId} onClick={async () => {
-                if (!source || !await confirmAction({
-                  title: '授权读取来源对话', confirmLabel: '确认授权',
-                  description: `允许「${session?.title || '当前对话'}」读取「${source.title || '未命名对话'}」的历史和后续消息？`,
-                  note: `来源 ID ${source.id}。可通过「停止接收续接」撤销所有来源。`,
-                })) return
-                void run(async () => {
-                  await confirmSessionSource(id, source.id, owner, projectId || null)
-                  setSourceId('')
-                  return '已授权所选来源，下轮对话生效'
-                })
-              }}>授权续接</button>
-            </div>}
-          </details>}
-          {id && <div className="session-row">
-            <button onClick={() => void run(async () => {
-              onOpen((await continueSessionProject(id)).id)
-              return ''
-            })}>在新对话中续接</button>
-            <button onClick={() => void run(async () => {
-              await revokeSessionContinuation(id)
-              return '已停止从其他会话续接进度'
-            })}>停止接收续接</button>
-          </div>}
         </section>}
-        {temporary && <section><h3><Moon size={16} />临时对话</h3><p>不使用个人记忆与经验，聊天记录仍会保存。</p></section>}
-        {!id ? <p className="session-hint"><Info size={15} />发送首条消息后，可查看待办、管理任务段或压缩上下文。</p> : <>
+        {!temporary && <section>
+          <button type="button" className="session-link" onClick={onLookup}>跨会话查阅<ChevronRight size={15} /></button>
+          {id && <details>
+            <summary>续接对话<ChevronDown size={15} /></summary>
+            <div className="session-content">
+              <p>持续读取同一项目内的来源对话。切换项目或开启临时模式会清除授权。</p>
+              {sources === null ? retry : !sources ? <p>正在读取…</p> : eligible.length === 0
+                ? <p>没有可用的来源对话</p> : <div className="session-row">
+                <Select label="来源对话" className="session-select" size="sm" searchable disabled={busy || running}
+                  value={source?.id ?? ''} onChange={setSourceId}
+                  options={[{ value: '', label: '请选择来源对话' }, ...eligible.map(s => ({
+                    value: s.id, label: (s.title || '未命名对话') + ' · ' + s.id.slice(0, 8),
+                  }))]} />
+                <button className="primary" disabled={!source || project !== projectId} onClick={async () => {
+                  if (!source || !await confirmAction({
+                    title: '授权读取来源对话', confirmLabel: '确认授权',
+                    description: `允许「${session?.title || '当前对话'}」读取「${source.title || '未命名对话'}」的历史和后续消息？`,
+                    note: `来源 ID ${source.id}。可通过「停止接收续接」撤销所有来源。`,
+                  })) return
+                  void run(async () => {
+                    await confirmSessionSource(id, source.id, owner, projectId || null)
+                    setSourceId('')
+                    return '已授权所选来源，下轮对话生效'
+                  })
+                }}>授权续接</button>
+              </div>}
+              <div className="session-row">
+                <button onClick={() => void run(async () => {
+                  onOpen((await continueSessionProject(id)).id)
+                  return ''
+                })}>在新对话中续接</button>
+                <button onClick={() => void run(async () => {
+                  await revokeSessionContinuation(id)
+                  return '已停止从其他会话续接进度'
+                })}>停止接收续接</button>
+              </div>
+            </div>
+          </details>}
+        </section>}
+        {temporary && <section><h3>临时对话</h3><p>不使用个人记忆与经验，聊天记录仍会保存。</p></section>}
+        {!id ? <p className="session-hint">发送首条消息后可管理待办、任务段和上下文。</p> : <>
           <SessionTasks key={id + ':' + projectId} id={id} projectId={projectId} agentId={session?.agentId || 'builtin'}
             canDelegate={!!projectId && goal?.projectId !== projectId} temporary={temporary} revision={revision}
             confirmAction={confirmAction} run={run} />
-          <section>
-            <h3><Layers size={16} />任务段</h3>
-            {scenes === null ? retry : !scenes ? <p>正在读取…</p> : <>
-              {active ? <>
-                <strong>{active.forked ? '副本' : '进行中'} · {active.name || '未命名任务'}</strong>
-                {active.rolePrompt && <p>临时角色 · {active.rolePrompt}</p>}
-                {active.constraints && <p>约束 · {active.constraints}</p>}
-                {active.forked ? <div className="session-row">
-                  <button onClick={() => void run(async () => {
-                    const result = await settleScene(id, active.id, 'merge_summary')
-                    onOpen(id)
-                    return result.summary ?? ''
-                  })}>合并摘要到主线</button>
-                  <button className="danger" onClick={async () => {
-                    if (await confirmAction({ title: '丢弃副本', description: '丢弃当前副本？副本内容不会合并到主线。', confirmLabel: '确认丢弃' })) void run(async () => {
-                      await settleScene(id, active.id, 'discard')
-                      return '已返回主线'
-                    })
-                  }}>丢弃副本</button>
-                </div> : <button onClick={() => void run(async () => {
-                  await endScene(id, active.id)
-                  return '任务段已结束，可随时恢复'
-                })}>结束任务段</button>}
-              </> : <>
-                <details><summary>新建任务段或副本<ChevronDown size={15} /></summary>
+          <details className="session-scenes">
+            <summary>任务段<small>{active ? (active.forked ? '副本' : '进行中') + ' · ' + (active.name || '未命名任务')
+              : scenes?.resumable.length ? scenes.resumable.length + ' 个可恢复' : ''}</small><ChevronDown size={15} /></summary>
+            <div className="session-content">
+              {scenes === null ? retry : !scenes ? <p>正在读取…</p> : <>
+                {active ? <>
+                  {active.rolePrompt && <p>临时角色 · {active.rolePrompt}</p>}
+                  {active.constraints && <p>约束 · {active.constraints}</p>}
+                  {active.forked ? <div className="session-row">
+                    <button onClick={() => void run(async () => {
+                      const result = await settleScene(id, active.id, 'merge_summary')
+                      onOpen(id)
+                      return result.summary ?? ''
+                    })}>合并摘要到主线</button>
+                    <button className="danger" onClick={async () => {
+                      if (await confirmAction({ title: '丢弃副本', description: '丢弃当前副本？副本内容不会合并到主线。', confirmLabel: '确认丢弃' })) void run(async () => {
+                        await settleScene(id, active.id, 'discard')
+                        return '已返回主线'
+                      })
+                    }}>丢弃副本</button>
+                  </div> : <button onClick={() => void run(async () => {
+                    await endScene(id, active.id)
+                    return '任务段已结束，可随时恢复'
+                  })}>结束任务段</button>}
+                </> : <>
                   <form onSubmit={e => {
                     e.preventDefault()
                     const data = new FormData(e.currentTarget)
@@ -263,53 +267,48 @@ export default function SessionPanel({ occluded, confirmAction, session, project
                       return fork ? '已进入副本' : '已开始任务段'
                     })
                   }}>
-                    <input name="name" aria-label="任务名称" placeholder="任务名称" />
+                    <input name="name" aria-label="任务名称" placeholder="新任务段名称" />
                     <textarea name="role" aria-label="临时角色" placeholder="临时角色（可选）" />
                     <textarea name="constraints" aria-label="任务约束" placeholder="任务约束（可选）" />
-                    <Switch size="sm" checked={fork} onChange={setFork} label="创建独立副本，结束时可选择合并摘要" />
+                    <Switch size="sm" checked={fork} onChange={setFork} label="创建独立副本，可合并摘要" />
                     {fork && <label>继承主线最近轮数<input name="turns" type="number" min="0" max="12" defaultValue="4" required /></label>}
                     <button className="primary">{fork ? '进入副本' : '开始任务段'}</button>
                   </form>
-                </details>
-                {scenes.resumable.map(s => <div className="session-row" key={s.id}>
-                  <span>{s.name || '未命名任务'} · #{s.id}</span>
-                  <button onClick={() => void run(async () => { await resumeScene(id, s.id); return '已恢复任务段' })}>恢复</button>
-                </div>)}
+                  {scenes.resumable.map(s => <div className="session-row" key={s.id}>
+                    <span>{s.name || '未命名任务'} · #{s.id}</span>
+                    <button onClick={() => void run(async () => { await resumeScene(id, s.id); return '已恢复任务段' })}>恢复</button>
+                  </div>)}
+                </>}
+                <div className="session-row session-row--split">
+                  <span className="session-row__label">智能体自主创建副本</span>
+                  <Select
+                    label="允许智能体自主创建副本"
+                    size="xs"
+                    align="end"
+                    className="session-fork-select"
+                    disabled={busy || running}
+                    value={String(scenes.forkOverride ?? 'auto')}
+                    onChange={choice => {
+                      void run(async () => {
+                        await setSceneBranching(id, choice === 'auto' ? null : choice === 'true')
+                        return '副本权限已更新'
+                      })
+                    }}
+                    options={[
+                      { value: 'auto', label: `跟随项目${scenes.forkOverride == null ? (scenes.forkEnabled ? '（开）' : '（关）') : ''}` },
+                      { value: 'true', label: '开启' },
+                      { value: 'false', label: '关闭' },
+                    ]}
+                  />
+                </div>
               </>}
-              <div className="session-row session-row--split">
-                <span className="session-row__label">允许智能体自主创建副本</span>
-                <Select
-                  label="允许智能体自主创建副本"
-                  size="xs"
-                  align="end"
-                  className="session-fork-select"
-                  disabled={busy || running}
-                  value={String(scenes.forkOverride ?? 'auto')}
-                  onChange={choice => {
-                    void run(async () => {
-                      await setSceneBranching(id, choice === 'auto' ? null : choice === 'true')
-                      return '副本权限已更新'
-                    })
-                  }}
-                  options={[
-                    { value: 'auto', label: `跟随项目${scenes.forkOverride == null ? (scenes.forkEnabled ? '（开）' : '（关）') : ''}` },
-                    { value: 'true', label: '开启' },
-                    { value: 'false', label: '关闭' },
-                  ]}
-                />
-              </div>
-            </>}
-          </section>
-          <section className="session-compact">
-            <div><h3><Archive size={16} />对话上下文</h3>
-              <p>保留最近两轮原文，将更早的消息整理为摘要。聊天记录不变。</p>
             </div>
-            <button onClick={() => void run(async () => {
+          </details>
+          <section className="session-actions">
+            <button title="保留最近两轮原文，汇总更早的消息。聊天记录不变。" onClick={() => void run(async () => {
               const result = await compactSession(id)
               return result.compacted ? '已压缩 ' + result.compactedCount + ' 条早期消息' : '暂无可压缩的消息'
             })}>压缩上下文</button>
-          </section>
-          <div className="session-delete">
             <button className="danger" onClick={async () => {
               if (!await confirmAction({
                 title: '删除对话', description: `删除「${session?.title || '当前对话'}」的所有消息和草稿？已关联的待办会保留。此操作无法撤销。`,
@@ -320,8 +319,8 @@ export default function SessionPanel({ occluded, confirmAction, session, project
                 onDeleted()
                 return ''
               })
-            }}><Trash2 size={14} />删除对话</button>
-          </div>
+            }}>删除对话</button>
+          </section>
         </>}
       </fieldset>
       </div>

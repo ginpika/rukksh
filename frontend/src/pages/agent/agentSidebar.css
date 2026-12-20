@@ -23,7 +23,7 @@
 .sl-agents__head-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .sl-agents__round { width: 36px; height: 36px; border: 1px solid var(--sl-line); border-radius: 50%; background: var(--sl-panel); }
 .sl-agents__round:hover, .sl-agents__round[aria-expanded='true'] { color: var(--sl-fg); background: var(--sl-hover); border-color: var(--sl-line-strong); }
-.rukksh-surface .sl-agents__round[aria-haspopup='dialog']:focus-visible {
+.rukksh-surface .sl-agents__round:focus-visible {
   outline: none;
   color: var(--sl-fg);
   background: var(--sl-hover);
@@ -92,12 +92,9 @@
   color: var(--sl-fg);
   font-size: 13px;
 }
-.sl-agents__account-panel {
+.sl-agents__account-panel, .sl-agents__create-menu {
   position: absolute;
   z-index: 20;
-  bottom: calc(100% + 6px);
-  left: 0;
-  width: 228px;
   max-width: calc(100vw - 32px);
   max-height: min(360px, 75dvh);
   overflow: auto;
@@ -110,6 +107,9 @@
   box-shadow: var(--sl-shadow-popover);
   text-align: left;
 }
+.sl-agents__account-panel { bottom: calc(100% + 6px); left: 0; width: 228px; }
+.sl-agents__create-menu { top: calc(100% + 6px); right: 0; width: 146px; border-radius: 12px; }
+.sl-agents__create-menu button:disabled { opacity: .45; }
 .sl-agents__account-identity {
   display: flex;
   align-items: center;
@@ -124,7 +124,7 @@
   border: 0;
   border-top: 1px solid var(--sl-line);
 }
-.sl-agents__account-action {
+:is(.sl-agents__account-action, .sl-agents__create-menu button) {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -139,8 +139,8 @@
   text-align: left;
   text-decoration: none;
 }
-.sl-agents__account-action > svg { flex: none; color: var(--sl-muted); }
-.sl-agents__account-action:is(:hover, :focus-visible) { background: var(--sl-hover); }
+:is(.sl-agents__account-action, .sl-agents__create-menu button) > svg { flex: none; color: var(--sl-muted); }
+:is(.sl-agents__account-action, .sl-agents__create-menu button):not(:disabled):is(:hover, :focus-visible) { background: var(--sl-hover); }
 .sl-agents__dashboard { display: flex; flex: 1; min-width: 0; align-items: center; justify-content: center; gap: 7px; height: 36px; padding: 0 12px; border: 1px solid var(--sl-line); border-radius: 18px; background: var(--sl-panel); color: var(--sl-fg); font-size: 13px; font-weight: 400; text-decoration: none; transition: background 140ms ease; }
 .sl-agents__dashboard > svg { flex: none; color: var(--sl-muted); }
 .sl-agents__dashboard:hover { background: var(--sl-hover); }

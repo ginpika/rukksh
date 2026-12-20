@@ -555,17 +555,47 @@ try {
   await page.setViewportSize({ width: 1516, height: 982 })
   await launcher.getByRole('link', { name: '智能体' }).click()
   const grid = win.locator('.agent-roster__grid')
-  await grid.getByText('工作中', { exact: true }).waitFor()
-  await grid.getByText('空闲中', { exact: true }).waitFor()
+  await grid.getByRole('img', { name: '工作中' }).waitFor()
+  await grid.getByRole('img', { name: '空闲中' }).waitFor()
+  const rosterText = await grid.innerText()
+  assert.doesNotMatch(rosterText, /模型\s*·|空闲中|工作中|内置|主控/, 'minimalist roster cards should omit model, status text, builtin badge, and role pills')
+  assert.equal(await grid.locator('.agent-roster__meta, .agent-roster__badge, .agent-roster__role').count(), 0)
+  assert.deepEqual(
+    await grid.locator('.agent-roster__name').allInnerTexts(),
+    ['核心助手', '研究员', '新建成员'],
+  )
+  const cardLayout = await grid.locator('.agent-roster__card').evaluateAll(cards => cards.map((card) => {
+    const cr = card.getBoundingClientRect()
+    const avatar = card.querySelector('.agent-roster__avatar, .agent-roster__new-icon')?.getBoundingClientRect()
+    const name = card.querySelector('.agent-roster__name')?.getBoundingClientRect()
+    return {
+      hasAvatar: Boolean(avatar),
+      hasName: Boolean(name),
+      avatarCentered: avatar ? Math.abs((avatar.left + avatar.width / 2) - (cr.left + cr.width / 2)) <= 1.5 : false,
+      nameCentered: name ? Math.abs((name.left + name.width / 2) - (cr.left + cr.width / 2)) <= 1.5 : false,
+      nameBelowAvatar: Boolean(avatar && name && name.top >= avatar.bottom - 1),
+    }
+  }))
+  assert.equal(cardLayout.length, 3)
+  for (const item of cardLayout) {
+    assert.deepEqual(item, { hasAvatar: true, hasName: true, avatarCentered: true, nameCentered: true, nameBelowAvatar: true })
+  }
   const columns = () => grid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
-  assert.equal(await columns(), 3)
-  await page.screenshot({ path: path.join(output, '08-roster-1516.png'), animations:'disabled' })
+  assert.equal(await columns(), 4)
+  await page.screenshot({ path: path.join(output, '08-roster-1516.png'), animations: 'disabled' })
   working = []
-  await grid.locator('li').filter({ hasText: '研究员' }).getByText('空闲中', { exact: true }).waitFor()
+  await grid.locator('li').filter({ hasText: '研究员' }).getByRole('img', { name: '空闲中' }).waitFor()
   await page.setViewportSize({ width: 390, height: 844 })
-  assert.equal(await columns(), 1)
+  assert.equal(await columns(), 2)
+  assert.ok(await grid.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await page.screenshot({ path: path.join(output, '08-roster-390-dark.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 320, height: 844 })
+  assert.equal(await columns(), 2)
   assert.ok(await grid.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
   await page.setViewportSize({ width: 1440, height: 920 })
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'light' })
+  await page.screenshot({ path: path.join(output, '08-roster-1440-light.png'), animations: 'disabled' })
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'dark' })
   await grid.locator('a[href="#/multi-agent/analyst"]').click()
   await win.getByRole('heading', { name: '提示词与上下文' }).waitFor()
   await win.locator('.dash-win__crumb a').click()

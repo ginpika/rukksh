@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react'
-import { LayoutGrid, LoaderCircle, Plus, Search, Star, Trash2, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Bot, LayoutGrid, LoaderCircle, Plus, Search, Star, Trash2, UsersRound, X } from 'lucide-react'
 import type { MaPeer, Project } from '../../api/client'
 import type { GroupView } from '../../api/groups'
 import { CORE_AGENT_ID, isCodingAgent } from '../../api/agentRuntime'
@@ -28,16 +28,75 @@ type Props = {
   disabled: boolean
   narrow: boolean
   searchOpen: boolean
-  createOpen: boolean
+  disableGroup: boolean
   userSlot?: ReactNode
   onOpenSearch: () => void
-  onOpenCreate: () => void
+  onCreate: (kind: 'agent' | 'group') => void
   onSelectAgent: (id: string | null) => void
   onSelectGroup: (id: string) => void
   onDeleteGroup: (group: GroupView) => void
   onReload: () => void
   onReloadGroups: () => void
   onClose: () => void
+}
+
+function CreateMenu({ disableGroup, onCreate }: Pick<Props, 'disableGroup' | 'onCreate'>) {
+  const [initialItem, setInitialItem] = useState<'agent' | 'group' | null>(null)
+  const open = initialItem !== null
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const agent = useRef<HTMLButtonElement>(null)
+  const group = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const dismiss = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setInitialItem(null)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+    }
+  }, [open])
+
+  function close() {
+    setInitialItem(null)
+    trigger.current?.focus({ preventScroll: true })
+  }
+
+  return (
+    <div className="relative flex" ref={root} onKeyDown={event => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        if (!open) setInitialItem(event.key === 'ArrowUp' && !disableGroup ? 'group' : 'agent')
+        else if (event.target === agent.current && !disableGroup) group.current?.focus()
+        else agent.current?.focus()
+      } else if (open && (event.key === 'Escape' || event.key === 'Tab')) {
+        if (event.key === 'Escape') event.preventDefault()
+        close()
+      }
+    }}>
+      <button ref={trigger} type="button" className="sl-agents__round"
+        aria-label="新建" title="新建" aria-haspopup="menu" aria-expanded={open}
+        aria-controls={open ? 'sl-create-menu' : undefined} onClick={() => setInitialItem(open ? null : 'agent')}>
+        <Plus size={21} />
+      </button>
+      {open && (
+        <div id="sl-create-menu" role="menu" aria-label="新建" className="sl-agents__create-menu">
+          <button ref={agent} type="button" role="menuitem" tabIndex={-1} autoFocus={initialItem === 'agent'}
+            onClick={() => { close(); onCreate('agent') }}>
+            <Bot size={17} aria-hidden="true" />新建 Agent
+          </button>
+          <button ref={group} type="button" role="menuitem" tabIndex={-1} autoFocus={initialItem === 'group'} disabled={disableGroup}
+            onClick={() => { close(); onCreate('group') }}>
+            <UsersRound size={17} aria-hidden="true" />新建群聊
+          </button>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function previewText(preview: AgentPreview | undefined, peer?: MaPeer | null): string {
@@ -72,10 +131,10 @@ export default function AgentSidebar({
   disabled,
   narrow,
   searchOpen,
-  createOpen,
+  disableGroup,
   userSlot,
   onOpenSearch,
-  onOpenCreate,
+  onCreate,
   onSelectAgent,
   onSelectGroup,
   onDeleteGroup,
@@ -112,18 +171,7 @@ export default function AgentSidebar({
         >
           <Search size={18} />
         </button>
-        <button
-          type="button"
-          className="sl-agents__round"
-          aria-label="新建"
-          title="新建"
-          aria-haspopup="dialog"
-          aria-expanded={createOpen}
-          aria-controls={createOpen ? 'rukksh-home-create' : undefined}
-          onClick={event => { event.currentTarget.focus({ preventScroll: true }); onOpenCreate() }}
-        >
-          <Plus size={21} />
-        </button>
+        <CreateMenu key={narrow ? 'drawer' : 'sidebar'} disableGroup={disableGroup} onCreate={onCreate} />
       </div>
     </div>
 

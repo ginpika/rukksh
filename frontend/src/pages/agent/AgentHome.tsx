@@ -36,6 +36,7 @@ import ComposerEmojiPicker from './ComposerEmojiPicker'
 import ComposerContext from './ComposerContext'
 import ComposerModelPicker from './ComposerModelPicker'
 import HomeSearch from './HomeSearch'
+import { interactionTime } from './homeSearchModel'
 import HomeCreateDialog from './HomeCreateDialog'
 import ConfirmDialog from './ConfirmDialog'
 import { useChatConfirmation } from './useChatConfirmation'
@@ -114,9 +115,6 @@ function toViewMsg(row: SessionMessage, index: number, rows: SessionMessage[]): 
     reasoning: row.reasoning ?? undefined, trace: row.trace ?? undefined, kind: row.kind ?? undefined,
     subagent: row.subagent ?? undefined, at: row.createdAt }
 }
-function interactionTime(session: SessionItem) {
-  return session.lastInteractionAt ?? (Date.parse(session.updatedAt ?? '') || 0)
-}
 function newestFirst(a: SessionItem, b: SessionItem) { return interactionTime(b) - interactionTime(a) }
 function dayBucket(time: number): string {
   if (!time) return '更早'
@@ -176,7 +174,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const [projectGroupTarget, setProjectGroupTarget] = useState<string | null>(() => initialHashTarget.groupProject)
   const [explicitGroup, setExplicitGroup] = useState(Boolean(initialHashTarget.groupId || initialHashTarget.groupProject))
   const [lastHomeLocation, setLastHomeLocation] = useState(homeLocation)
-  const [createPickerOpen, setCreatePickerOpen] = useState(false)
+  const [createAgentOpen, setCreateAgentOpen] = useState(false)
   const [groupModal, setGroupModal] = useState<null | { mode: 'create'; defaultProject: string } | { mode: 'edit'; group: GroupView }>(null)
   const [settings, setSettings] = useState<SettingsView | null>(null)
   const [settingsLoading, setSettingsLoading] = useState(true)
@@ -540,6 +538,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     rememberPreferences()
     setPanelOpen(false)
     setEvidence(null)
+    setExplicitGroup(false)
+    setActiveMode('agent')
+    setProjectGroupTarget(null)
+    window.localStorage.removeItem(LAST_GROUP_KEY)
+    clearHomeHashQuery()
     if (active) selectIdentity(agentOf(active))
     currentRef.current = null; historyVersion.current++
     composerPreferences.current.set(`new:${selectedAgentRef.current ?? CORE_AGENT_ID}`, preferenceRef.current)
@@ -1141,13 +1144,18 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
           disabled={creating}
           narrow={narrow}
           searchOpen={searchOpen}
-          createOpen={createPickerOpen}
+          disableGroup={peers.length === 0}
           userSlot={userSlot?.(settings ?? (settingsLoading ? undefined : null))}
           onSelectAgent={selectAgent}
           onSelectGroup={selectGroup}
           onDeleteGroup={group => { void handleDeleteGroup(group) }}
-          onOpenSearch={() => { setHistoryOpen(false); setSearchOpen(true) }}
-          onOpenCreate={() => { setHistoryOpen(false); setCreatePickerOpen(true) }}
+          onOpenSearch={() => { setHistoryOpen(false); setDrawerOpen(false); setSearchOpen(true) }}
+          onCreate={kind => {
+            setHistoryOpen(false)
+            setDrawerOpen(false)
+            if (kind === 'agent') setCreateAgentOpen(true)
+            else setGroupModal({ mode: 'create', defaultProject: '' })
+          }}
           onReload={() => reloadPeers()}
           onReloadGroups={() => { void groupChats.loadMeta() }}
           onClose={closeSidebar}
@@ -1447,20 +1455,35 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
           onConfirm={() => { void confirmClearHistory() }}
         />
       )}
-      {!occluded && searchOpen && <HomeSearch onClose={() => setSearchOpen(false)} />}
-      {!occluded && createPickerOpen && (
+      {!occluded && searchOpen && <HomeSearch
+        sessions={sessions} groups={groupChats.groups} projects={projects} peers={peers}
+        creating={creating}
+        onClose={() => {
+          setSearchOpen(false)
+          if (narrow) requestAnimationFrame(() => menuRef.current?.focus({ preventScroll: true }))
+        }}
+        onSelect={target => {
+          setSearchOpen(false)
+          switch (target.kind) {
+            case 'new': newChat(); break
+            case 'session': openSession(target.id); break
+            case 'group': selectGroup(target.id); break
+            case 'agent': selectAgent(target.id === CORE_AGENT_ID ? null : target.id); break
+            case 'dashboard': openDashboard(target.id); break
+          }
+        }}
+      />}
+      {!occluded && createAgentOpen && (
         <HomeCreateDialog
-          disableGroup={peers.length === 0}
           onCreated={peer => {
             if (peersLoading || peersError) reloadPeers()
             else peersVersion.current++
             setPeers(prev => sortAgentPeers([...prev.filter(p => p.id !== peer.id), peer]))
-            setCreatePickerOpen(false)
+            setCreateAgentOpen(false)
             selectAgent(peer.id)
             requestAnimationFrame(() => taRef.current?.focus())
           }}
-          onCreateGroup={() => setGroupModal({ mode: 'create', defaultProject: '' })}
-          onClose={() => setCreatePickerOpen(false)}
+          onClose={() => setCreateAgentOpen(false)}
         />
       )}
       {groupModal && (

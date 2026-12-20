@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ApiError, getSettings, listMaPeers, type MaPeer } from '../api/client'
-import { presenceLabel, useWorkingAgents } from '../api/agentPresence'
+import { ApiError, listMaPeers, type MaPeer } from '../api/client'
+import { useWorkingAgents } from '../api/agentPresence'
 import { sortAgentPeers } from '../api/agentRuntime'
-import { AgentAvatar, AgentRole } from '../components/AgentPresence'
+import { AgentAvatar } from '../components/AgentPresence'
 import { AppIcon } from '../components/AppIcon'
 import PageBoundary from '../components/PageBoundary'
 import Toast from '../components/Toast'
@@ -22,33 +22,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function MemberCard({ peer, model, working, stale }: {
+function MemberCard({ peer, working, stale }: {
   peer: MaPeer
-  model: string
   working?: boolean
   stale: boolean
 }) {
   return (
     <a className="agent-roster__card" href={`#/multi-agent/${encodeURIComponent(peer.id)}`}>
-      <div className="agent-roster__identity">
-        <span className="agent-roster__avatar" aria-hidden="true">
-          <AgentAvatar name={peer.name} avatar={peer.avatar} size="h-10 w-10" textClass="text-base" working={working} stale={stale} />
-        </span>
-        <div className="agent-roster__profile">
-          <div className="agent-roster__heading">
-            <span className="agent-roster__name">{peer.name}</span>
-            {peer.builtin && <span className="agent-roster__badge">内置</span>}
-          </div>
-          {peer.role && <div className="agent-roster__role"><AgentRole role={peer.role} color={peer.roleColor} /></div>}
-        </div>
-      </div>
-      <div className="agent-roster__meta">
-        <span title={model}>模型 · {model}</span>
-        <span className={working && !stale ? 'agent-roster__status is-working' : 'agent-roster__status'}>
-          {working && !stale && <i aria-hidden="true" />}
-          {presenceLabel(working, stale)}
-        </span>
-      </div>
+      <span className="agent-roster__avatar">
+        <AgentAvatar name={peer.name} avatar={peer.avatar} size="h-14 w-14" textClass="text-lg" working={working} stale={stale} />
+      </span>
+      <span className="agent-roster__name" title={peer.name}>{peer.name}</span>
     </a>
   )
 }
@@ -56,7 +40,6 @@ function MemberCard({ peer, model, working, stale }: {
 export default function MultiAgent() {
   const [peers, setPeers] = useState<MaPeer[]>([])
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [modelNames, setModelNames] = useState<Map<string, string>>(() => new Map())
   const [toast, setToast] = useState<string | null>(null)
   const { working, stale } = useWorkingAgents()
 
@@ -70,11 +53,6 @@ export default function MultiAgent() {
       if (!active) return
       setLoadState('error')
       setToast(errorMessage(error))
-    })
-    void getSettings().then((settings) => {
-      if (active) setModelNames(new Map(settings.models.map(model => [model.id, model.name])))
-    }).catch((error: unknown) => {
-      if (active) setToast(errorMessage(error))
     })
     return () => { active = false }
   }, [])
@@ -91,7 +69,6 @@ export default function MultiAgent() {
               <li key={peer.id}>
                 <MemberCard
                   peer={peer}
-                  model={peer.modelId ? modelNames.get(peer.modelId) ?? peer.modelId : '跟随默认设置'}
                   working={working?.has(peer.id)}
                   stale={stale}
                 />
@@ -99,8 +76,10 @@ export default function MultiAgent() {
             ))}
             <li>
               <a className="agent-roster__card agent-roster__card--new" href="#/multi-agent/new">
-                <AppIcon name="plus" size={20} />
-                <span>新建成员</span>
+                <span className="agent-roster__new-icon" aria-hidden="true">
+                  <AppIcon name="plus" size={22} />
+                </span>
+                <span className="agent-roster__name">新建成员</span>
               </a>
             </li>
           </ul>
