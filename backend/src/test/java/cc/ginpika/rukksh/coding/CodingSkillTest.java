@@ -26,8 +26,11 @@ class CodingSkillTest {
                 new ChatGuidanceBlock(), new TerminalBlock(), new CodingSkill(),
                 new SubagentBlock(), new SubagentSummaryBlock(), new CoordinationBlock()));
         var peers = mock(AgentStore.class);
-        when(peers.peer(BuiltinAgents.CORE)).thenReturn(Optional.of(mock(AgentStore.AgentRow.class)));
+        var core = mock(AgentStore.AgentRow.class);
+        when(core.id()).thenReturn(BuiltinAgents.CORE);
+        when(peers.peer(BuiltinAgents.CORE)).thenReturn(Optional.of(core));
         var member = mock(AgentStore.AgentRow.class);
+        when(member.id()).thenReturn("member");
         when(member.name()).thenReturn("小林");
         when(peers.peer("member")).thenReturn(Optional.of(member));
         var local = mock(AgentPromptStore.class);

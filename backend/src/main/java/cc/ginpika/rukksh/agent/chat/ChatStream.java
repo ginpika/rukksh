@@ -51,6 +51,9 @@ public interface ChatStream {
     default void reset(int round) {
     }
 
+    /** 短暂表情，仅推送给正在收听本轮的客户端。 */
+    default void expression(String agentId, String expression) {}
+
     /** Agent 主动发出的进展。独立显示，不结束本轮。 */
     default void progress(long messageId, String content) {
         interim(messageId, content);

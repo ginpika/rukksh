@@ -152,7 +152,7 @@ try {
   const greeting = await heading.innerText()
   assert.ok(greeting && greeting !== first)
   const avatar = ide.locator('.coding-composer').getByRole('combobox', { name: '编程成员' })
-  assert.equal(await avatar.innerText(), '主')
+  assert.equal(await avatar.locator('img').getAttribute('src'), '/icon-64x64.png')
   await input(ide).fill('检查订单')
   await avatar.click()
   await page.getByRole('option', { name: '主助手', selected: true }).waitFor()

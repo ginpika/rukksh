@@ -240,6 +240,7 @@ export async function chat(
 export type ChatStreamHandlers = {
   onMeta?: (meta: { sessionId: string; messageId: number }) => void
   onSteer?: (message: SteerMessage) => void
+  onExpression?: (agentId: string, expression: string) => void
   onInterim?: (message: InterimReply) => void
   onReset?: (reset: ChatStreamReset) => void
   onRound?: (round: number) => void
@@ -323,6 +324,9 @@ export async function chatStream(
       handlers.onMeta?.(payload as unknown as { sessionId: string; messageId: number })
     } else if (name === 'steer') {
       handlers.onSteer?.(payload as unknown as SteerMessage)
+    } else if (name === 'expression') {
+      if (typeof payload.agentId === 'string' && typeof payload.expression === 'string')
+        handlers.onExpression?.(payload.agentId, payload.expression)
     } else if (name === 'interim') {
       handlers.onInterim?.(payload as unknown as InterimReply)
     } else if (name === 'reset') {
@@ -426,6 +430,7 @@ export function sessionLive(id: string): Promise<LiveRun> {
 export type LiveStreamHandlers = {
   onSnapshot?: (run: LiveRun) => void
   onSteer?: (message: SteerMessage) => void
+  onExpression?: (agentId: string, expression: string) => void
   onInterim?: (message: InterimReply) => void
   onReset?: (reset: ChatStreamReset) => void
   onRound?: (round: number) => void
@@ -472,6 +477,9 @@ export async function sessionLiveStream(
       handlers.onSnapshot?.(payload as unknown as LiveRun)
     } else if (name === 'steer') {
       handlers.onSteer?.(payload as unknown as SteerMessage)
+    } else if (name === 'expression') {
+      if (typeof payload.agentId === 'string' && typeof payload.expression === 'string')
+        handlers.onExpression?.(payload.agentId, payload.expression)
     } else if (name === 'interim') {
       handlers.onInterim?.(payload as unknown as InterimReply)
     } else if (name === 'reset') {
@@ -1409,7 +1417,7 @@ export type PromptSlot = {
   name: string
   description: string
   builtin: string
-  builtinSource: 'env' | 'code' | 'global'
+  builtinSource: 'env' | 'code' | 'global' | 'member'
   activeVersionId: string | null
   versions: PromptVersion[]
 }

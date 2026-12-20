@@ -10,7 +10,7 @@ import SnapshotReader from '../components/SnapshotReader'
 import SnapshotImageExport from '../components/SnapshotImageExport'
 import SnapshotRename from '../components/SnapshotRename'
 import { useConfirmDialog } from '../components/useConfirmDialog'
-import { useDashboardRoute, useDashboardTabTitle, useDashboardWindow } from './dashboard/dashboardContext'
+import { useDashboardRoute, useDashboardTabTitle } from './dashboard/dashboardContext'
 import './knowledge.css'
 
 const stamp = (time: number) => new Date(time).toLocaleString()
@@ -18,7 +18,6 @@ const TAB_STORAGE_KEY = 'rukksh.snapshots.tab'
 
 export default function Snapshots({ id }: { id?: string }) {
   const { navigate } = useDashboardRoute()
-  const inWindow = Boolean(useDashboardWindow()?.inWindow)
   const { confirm: confirmDelete, dialog: deleteConfirmDialog } = useConfirmDialog()
   const [tab, setTab] = useState<'capture' | 'library'>(() => {
     // A detail may also be opened directly from chat or search; returning should show its library.
@@ -97,7 +96,7 @@ export default function Snapshots({ id }: { id?: string }) {
       </div>}
     </>}
     {id && !loading && selected && <>
-      {!inWindow && <a href="#/snapshots" className="kn-article__back">← 返回快照库</a>}
+      <a href="#/snapshots" className="kn-article__back">← 返回快照库</a>
       <section className="kn-card" style={{ marginTop: '.75rem' }}>
         <div className="kn-card__body kn-stack">
           {selected.indexStatus === 'reset' && <p className="kn-hint">知识索引已清空，网页原件仍保留。重新入库后可生成向量。</p>}

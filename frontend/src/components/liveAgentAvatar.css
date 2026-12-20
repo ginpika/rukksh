@@ -1,0 +1,27 @@
+.live-avatar {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+}
+.live-avatar > img { width: 100%; height: 100%; object-fit: contain; }
+.live-avatar > img.is-photo { object-fit: cover; border-radius: 50%; }
+.live-avatar__face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+/* Match the tighter static viewBox while leaving room for Bloub's motion. */
+.live-avatar__face > svg { width: 100%; height: 100%; transform: scale(1.36); }
+.live-avatar__face.is-badge {
+  inset: auto auto -8% -10%;
+  width: 64%;
+  height: 64%;
+  border-radius: 50%;
+  background: var(--sl-panel);
+  box-shadow: 0 0 0 1px var(--sl-panel);
+}

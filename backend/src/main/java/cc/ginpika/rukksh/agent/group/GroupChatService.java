@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.group;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
@@ -76,6 +77,8 @@ public class GroupChatService implements AgentActivitySource {
         default void onReasoning(String peerId, String delta) {}
         default void onContent(String peerId, String delta) {}
         default void onTool(String peerId, String name, String args) {}
+        default void onExpression(String peerId, String expression) {}
+        default void onRound(String peerId) {}
         default void onProgress(GroupDtos.GroupMessageView message) {}
         default void onSpeakerEnd(GroupDtos.GroupMessageView message) {}
         default void onPass(String peerId, String peerName) {}
@@ -414,7 +417,12 @@ public class GroupChatService implements AgentActivitySource {
                         .filter(id -> !id.equals(speaker.id())).collect(java.util.stream.Collectors.toSet()));
                 runState.enableControl(decision);
                 AgentRuntime.ToolDispatch dispatch = buildToolDispatch(speaker, latestGroup, assembled, input, environment,
-                        text -> {
+                        (text, face) -> {
+                            if (text == null) {
+                                if (active.cancelled.get()) return false;
+                                sink.onExpression(speaker.id(), face);
+                                return true;
+                            }
                             GroupMessageRow progress;
                             synchronized (active) {
                                 if (active.cancelled.get()) return false;
@@ -427,6 +435,7 @@ public class GroupChatService implements AgentActivitySource {
                                 partialContent.setLength(0);
                             }
                             sink.onProgress(toMessageView(progress));
+                            if (face != null && !active.cancelled.get()) sink.onExpression(speaker.id(), face);
                             return true;
                         });
                 AgentRuntime.Listener rtListener = new AgentRuntime.Listener() {
@@ -436,6 +445,7 @@ public class GroupChatService implements AgentActivitySource {
                             throw new CancellationException("用户已停止群聊发言");
                         }
                         partialContent.setLength(0);
+                        if (round > 0) sink.onRound(speaker.id());
                     }
 
                     @Override
@@ -462,7 +472,7 @@ public class GroupChatService implements AgentActivitySource {
 
                     @Override
                     public void tool(String name, String args) {
-                        if (!SpeakTool.NAME.equals(name)) sink.onTool(speaker.id(), name, args);
+                        if (!SpeakTool.handles(name)) sink.onTool(speaker.id(), name, args);
                     }
                 };
 
@@ -563,7 +573,7 @@ public class GroupChatService implements AgentActivitySource {
     private AgentRuntime.ToolDispatch buildToolDispatch(AgentRow speaker, GroupRow group,
                                                         AssembledTurn assembled, String userInput,
                                                         ClientEnvironmentTool.Snapshot environment,
-                                                        java.util.function.Predicate<String> progress) {
+                                                        java.util.function.BiPredicate<String, String> progress) {
         Set<String> allowedTerminals = new LinkedHashSet<>(agents.declaredTerminals(speaker));
         String actorId = UserScope.get();
         return new AgentRuntime.ToolDispatch() {
@@ -571,8 +581,9 @@ public class GroupChatService implements AgentActivitySource {
             public String run(JsonNode call) {
                 String name = call.path("function").path("name").asText("");
                 if (!ToolRegistry.exposed(assembled.body(),name)) return ToolResult.denied("工具未加载或当前群聊不可用");
-                if (SpeakTool.NAME.equals(name)) {
+                if (SpeakTool.handles(name)) {
                     Supplier<ToolResult> send = () -> SpeakTool.send(om, call, progress);
+                    if (ExpressTool.NAME.equals(name)) return send.get().content();
                     return toolExecs == null ? send.get().content()
                             : toolExecs.recordResult(group.id(), null, null, call, send);
                 }

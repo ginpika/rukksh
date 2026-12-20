@@ -28,9 +28,9 @@ const {
   openOrActivateDashboardTab,
   closeDashboardTab,
   closeOtherDashboardTabs,
+  closeRightDashboardTabs,
   closeAllDashboardTabs,
   renameDashboardTab,
-  breadcrumbsForDashboardRoute,
   bindDraftBrowserTab,
   ensureBackgroundBrowserTab,
   removeBrowserTabIfPresent,
@@ -109,7 +109,7 @@ test('closing tabs preserves pinned Dashboard home tab and picks adjacent active
   assert.equal(closedAll.nextHref, '#/dashboard')
 })
 
-test('closeOtherDashboardTabs, renameDashboardTab, and breadcrumbs behave consistently', () => {
+test('closeOtherDashboardTabs and renameDashboardTab behave consistently', () => {
   let state = createInitialDashboardTabs('#/multi-agent/builtin')
   state = openOrActivateDashboardTab(state, '#/settings')
   state = openOrActivateDashboardTab(state, '#/debug')
@@ -125,16 +125,44 @@ test('closeOtherDashboardTabs, renameDashboardTab, and breadcrumbs behave consis
   assert.equal(kept.state.activeId, '/multi-agent/builtin')
   assert.equal(kept.nextHref, '#/multi-agent/builtin')
 
-  assert.deepEqual(breadcrumbsForDashboardRoute('/settings'), [])
-  assert.deepEqual(breadcrumbsForDashboardRoute('/article/foo', '架构文档'), [
-    { label: '知识库', href: '#/knowledge' },
-    { label: '文档', href: '#/articles' },
-    { label: '架构文档' },
-  ])
-  assert.deepEqual(breadcrumbsForDashboardRoute('/todos/tasks'), [
-    { label: '项目与待办', href: '#/todos' },
-    { label: '待办' },
-  ])
+  // Closing other tabs when only one dynamic tab remains is a no-op.
+  const noOpOther = closeOtherDashboardTabs(kept.state, '/multi-agent/builtin')
+  assert.equal(noOpOther.state, kept.state)
+  assert.equal(noOpOther.nextHref, null)
+})
+
+test('closeRightDashboardTabs closes only dynamic tabs to the right and updates active tab cleanly', () => {
+  let state = createInitialDashboardTabs('#/settings')
+  state = openOrActivateDashboardTab(state, '#/stats')
+  state = openOrActivateDashboardTab(state, '#/memory')
+  state = openOrActivateDashboardTab(state, '#/debug')
+  assert.deepEqual(state.tabs.map(t => t.id), ['/dashboard', '/settings', '/stats', '/memory', '/debug'])
+  assert.equal(state.activeId, '/debug')
+
+  // Closing tabs to the right of the rightmost tab is a no-op.
+  const noOpRight = closeRightDashboardTabs(state, '/debug')
+  assert.equal(noOpRight.state, state)
+  assert.equal(noOpRight.nextHref, null)
+
+  // Closing tabs to the right of an unknown tab is a no-op.
+  const unknownRight = closeRightDashboardTabs(state, '/missing')
+  assert.equal(unknownRight.state, state)
+  assert.equal(unknownRight.nextHref, null)
+
+  // Closing tabs to the right of /stats closes /memory and /debug, switching active tab from /debug to /stats.
+  const closedActiveRight = closeRightDashboardTabs(state, '/stats')
+  assert.deepEqual(closedActiveRight.state.tabs.map(t => t.id), ['/dashboard', '/settings', '/stats'])
+  assert.equal(closedActiveRight.state.activeId, '/stats')
+  assert.equal(closedActiveRight.nextHref, '#/stats')
+
+  // When active tab is to the left of the pivot (or pinned), active tab stays unchanged.
+  let leftActive = openOrActivateDashboardTab(closedActiveRight.state, '#/memory')
+  leftActive = openOrActivateDashboardTab(leftActive, '#/settings')
+  assert.equal(leftActive.activeId, '/settings')
+  const closedInactiveRight = closeRightDashboardTabs(leftActive, '/stats')
+  assert.deepEqual(closedInactiveRight.state.tabs.map(t => t.id), ['/dashboard', '/settings', '/stats'])
+  assert.equal(closedInactiveRight.state.activeId, '/settings')
+  assert.equal(closedInactiveRight.nextHref, null)
 })
 
 test('built-in Playwright browser tabs bind drafts in place, sync background Agent tabs, and normalize URLs', () => {

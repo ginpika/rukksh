@@ -1,9 +1,15 @@
 package cc.ginpika.rukksh.agent.chat;
 
 import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
+import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,7 +38,58 @@ public final class ChatTraceCodec {
 
     /** 工具轮原生消息序列化为 JSON；无工具轮返回 null */
     public static String writeRounds(ObjectMapper om, List<JsonNode> rounds) {
-        return write(om, rounds, "工具轮消息");
+        if (rounds == null || rounds.isEmpty()) return null;
+        // Keep the actual exchange intact for the running model. Remove ephemeral calls and their
+        // matching results from later turns together, preserving the ordinal of every visible tool.
+        var replay = new ArrayList<JsonNode>(rounds.size());
+        JsonNode calls = null;
+        int result = 0;
+        for (JsonNode message : rounds) {
+            if ("assistant".equals(message.path("role").asText())) {
+                calls = message.path("tool_calls");
+                result = 0;
+                message = withoutExpressions(om, message, calls);
+                if (message == null) continue;
+            } else if ("tool".equals(message.path("role").asText()) && calls != null
+                    && ExpressTool.NAME.equals(calls.path(result++).path("function").path("name").asText())) {
+                continue;
+            }
+            replay.add(message);
+        }
+        return write(om, replay, "工具轮消息");
+    }
+
+    private static JsonNode withoutExpressions(ObjectMapper om, JsonNode message, JsonNode calls) {
+        if (!(calls instanceof ArrayNode)) return message;
+        ObjectNode copy = null;
+        for (int i = calls.size() - 1; i >= 0; i--) {
+            JsonNode function = calls.get(i).path("function");
+            String name = function.path("name").asText();
+            if (!SpeakTool.handles(name)) continue;
+            String arguments = null;
+            if (SpeakTool.NAME.equals(name)) {
+                try {
+                    if (!(om.readTree(function.path("arguments").asText()) instanceof ObjectNode args)
+                            || args.remove("expression") == null) continue;
+                    arguments = args.toString();
+                } catch (JsonProcessingException ignored) {
+                    continue; // Keep malformed calls paired with the model's validation error.
+                }
+            }
+            if (copy == null) {
+                copy = ((ObjectNode) message).deepCopy();
+                copy.remove(List.of("_anthropic_content", "_google_content"));
+            }
+            ArrayNode kept = (ArrayNode) copy.get("tool_calls");
+            if (arguments == null) kept.remove(i);
+            else ((ObjectNode) kept.get(i).get("function")).put("arguments", arguments);
+        }
+        if (copy == null) return message;
+        if (copy.path("tool_calls").isEmpty()) {
+            if (copy.path("content").asText("").isBlank()) return null;
+            copy.remove("tool_calls");
+        }
+        return copy;
     }
 
     /** 反序列化落库的思考分段；无 / 解析失败回退 null（前端退回纯文本思维链展示） */

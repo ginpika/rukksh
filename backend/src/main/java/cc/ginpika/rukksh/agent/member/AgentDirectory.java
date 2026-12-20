@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
  * 名册门面：多智能体成员是谁、各自以什么身份说话、各自能碰什么。
  *
  * <p><b>身份只有一处</b>：每位成员自己那套「对话」提示词存在 {@code agent_prompt_*}，
- * 由 {@link AgentPromptService} 解析（成员自己的绑定 → 全局 → 内置），在成员内部页里维护——
+ * 由 {@link AgentPromptService} 解析，未配置人格时使用成员自己的名字。
  * 于是成员的人设、增强、终端各归各的，与首页对话的全局提示词互不干扰。
  *
  * <p><b>能力逐成员配的是工作空间</b>：可访问的工作空间（{@link #declaredTerminals}，
@@ -170,7 +170,7 @@ public class AgentDirectory {
 
     // ---------- 写（人配置名册；大模型只能读） ----------
 
-    /** 新建成员：只有名字是必需的，其余留空即跟随默认（身份跟随提示词页绑定、无额外工作空间） */
+    /** 新建成员只需名字，默认身份随名字更新，默认无额外工作空间。 */
     public AgentRow create(String name, List<String> terminals,
                           String modelId, String note, String avatar, String role, String roleColor) {
         String clean = requireName(name);

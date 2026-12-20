@@ -20,6 +20,7 @@ import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventBus;
 import cc.ginpika.rukksh.ai.computer.terminal.TerminalService;
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
+import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.ai.core.tool.ToolValidator;
@@ -84,7 +85,7 @@ class ChatEphemeralContextTest {
         var prompts = mock(AgentPromptService.class);
         when(prompts.builtinSystem(null)).thenReturn("保留对话已确认的约定。");
         var projects = mock(ProjectStore.class);
-        var tools = new ToolRegistry(List.of(new RunCommandTool(), new ClientEnvironmentTool(), new SpeakTool()), om);
+        var tools = new ToolRegistry(List.of(new RunCommandTool(), new ClientEnvironmentTool(), new SpeakTool(), new ExpressTool()), om);
         props.setReserveOutputTokens(512);
         props.setCompressHistory(false);
         var history = new ChatHistoryProvider(messages, turns, new ChatLiveStore(), om, props);
@@ -359,6 +360,10 @@ class ChatEphemeralContextTest {
             @Override public String actorId() { return ACTOR; }
             @Override public void meta(String session, long id) { run = store.start(session, id, "查一下"); }
             @Override public void round(int round) { store.round(run, round); }
+            @Override public void expression(String agentId, String expression) {
+                assertEquals("builtin", agentId);
+                events.add(expression);
+            }
             @Override public void progress(long id, String text) {
                 assertEquals(id, messages.listBySession(SESSION).getLast().id());
                 events.add(text);
@@ -370,15 +375,18 @@ class ChatEphemeralContextTest {
             recordOutbound(body, inv.getArgument(5));
             assertTrue(ToolRegistry.exposed(body, "speak"));
             assertTrue(body.path("messages").toString().contains("自主调用 speak"));
-            var response = toolCall("a", "speak", om.createObjectNode().put("text", "先看日志"));
+            assertTrue(ToolRegistry.exposed(body, "express"));
+            var response = toolCall("a", "speak", om.createObjectNode().put("text", "先看日志").put("expression", "curious"));
             var batch = (com.fasterxml.jackson.databind.node.ArrayNode) response.message().path("tool_calls");
+            batch.add(toolCall("face", "express", om.createObjectNode().put("expression", "happy")).message().path("tool_calls").get(0));
             batch.add(toolCall("b", ClientEnvironmentTool.NAME, om.createObjectNode()).message().path("tool_calls").get(0));
             batch.add(toolCall("c", "speak", om.createObjectNode().put("text", "接着核对配置")).message().path("tool_calls").get(0));
             return response;
         }).thenAnswer(inv -> {
             ObjectNode body = inv.getArgument(1);
             recordOutbound(body, inv.getArgument(5));
-            assertEquals(List.of("先看日志", "接着核对配置"), events);
+            assertEquals(List.of("先看日志", "curious", "happy", "接着核对配置"), events);
+            assertTrue(toolResult(body, "face").contains("表情已展示"));
             assertEquals(2, store.snapshot(SESSION).interims().size());
             assertTrue(toolResult(body, "a").contains("已发送"));
             assertTrue(toolResult(body, "c").contains("已发送"));
@@ -389,6 +397,10 @@ class ChatEphemeralContextTest {
         var rows = messages.listBySession(SESSION);
         assertEquals(4, rows.size());
         assertEquals("progress", rows.get(1).kind());
+        assertFalse(rows.getLast().toolRounds().contains("express"));
+        assertFalse(rows.getLast().toolRounds().contains("curious"));
+        assertFalse(rows.getLast().toolRounds().contains("happy"));
+        assertTrue(rows.getLast().toolRounds().contains("先看日志"));
         assertEquals(rows.getFirst().meta(), rows.get(2).meta());
         assertEquals(rows.getLast().id(), jdbc.queryForObject("SELECT reply_message_id FROM chat_turn", Long.class));
         assertEquals(1, new ChatHistoryProvider(messages, new TurnStore(jdbc), new ChatLiveStore(), om, props)
@@ -425,14 +437,25 @@ class ChatEphemeralContextTest {
 
     @Test
     void speakIsForegroundOnlyAndCannotAddressAnotherSession() {
-        var tools = new ToolRegistry(List.of(new SpeakTool()), om);
+        var tools = new ToolRegistry(List.of(new SpeakTool(), new ExpressTool()), om);
         var chat = cc.ginpika.rukksh.ai.core.tool.ToolSurface.CHAT;
         assertTrue(tools.readOnlyToolsOf(chat).isEmpty());
-        assertTrue(tools.toolsOf(List.of("speak"), chat).isEmpty());
+        assertTrue(tools.toolsOf(List.of("speak", "express"), chat).isEmpty());
         assertFalse(tools.isParallelizable("speak"));
+        assertFalse(tools.isParallelizable("express"));
+        for (String name : List.of("speak", "express")) {
+            for (ObjectNode args : List.of(om.createObjectNode().put("expression", "wink"),
+                    om.createObjectNode().putNull("expression"),
+                    om.createObjectNode().put("expression", "happy").put("peerId", "other"))) {
+                if ("speak".equals(name)) args.put("text", "进展");
+                assertEquals(ToolResult.Status.FAILED, SpeakTool.send(om,
+                        toolCall("invalid", name, args).message().path("tool_calls").get(0),
+                        (text, face) -> fail("unexpected delivery")).status());
+            }
+        }
         var call = toolCall("a", "speak", om.createObjectNode().put("text", "进展").put("sessionId", "other"));
         assertEquals(ToolResult.Status.FAILED, SpeakTool.send(om, call.message().path("tool_calls").get(0),
-                text -> fail("unexpected delivery")).status());
+                (text, face) -> fail("unexpected delivery")).status());
     }
 
     @Test

@@ -2,7 +2,7 @@ import { AppIcon } from './AppIcon'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listMaPeers, listSessions } from '../api/client'
 import { CORE_AGENT_ID } from '../api/agentRuntime'
-import { getSiteSettings, siteIconHref } from '../site/siteStore'
+import { getSiteSettings } from '../site/siteStore'
 import { getActiveChatSession, onChatSettled } from './chatLive'
 import PeerAvatar from './PeerAvatar'
 import { subscribeSessionEvents } from './sessionEvents'
@@ -51,7 +51,7 @@ export function requestOpenSession(id: string): void {
 
 /** id 为会话 id，用于去重和点击跳转。 */
 type Notice =
-  | { id: string; kind: 'answered'; name: string; avatar: string | null }
+  | { id: string; kind: 'answered'; agentId: string | null; name: string; avatar: string | null }
   | { id: string; kind: 'delivered'; title: string }
 
 /** 同屏最多挂几条气泡，超出丢弃最旧的（避免连环投递时糊满左上角） */
@@ -102,7 +102,7 @@ function NoticeCard({
         {answered ? (
           <>
             <span aria-hidden="true" className="flex shrink-0">
-              <PeerAvatar name={notice.name} avatar={notice.avatar} size="h-8 w-8" />
+              <PeerAvatar agentId={notice.agentId} name={notice.name} avatar={notice.avatar} size="h-8 w-8" />
             </span>
             <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{notice.name}</span>
             <span className="shrink-0 text-xs font-medium text-muted">已应答</span>
@@ -163,8 +163,9 @@ export default function ChatNotifier({ onOpenHome }: { onOpenHome?: () => void }
       pushNotice({
         id,
         kind: 'answered',
+        agentId,
         name: agent?.name || (builtin ? site.name : 'Agent'),
-        avatar: agent?.avatar || (builtin ? siteIconHref(site, '/icon-64x64.png') : null),
+        avatar: agent?.avatar || null,
       })
     }
 

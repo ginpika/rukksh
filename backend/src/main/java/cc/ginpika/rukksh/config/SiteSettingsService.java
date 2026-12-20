@@ -4,6 +4,7 @@ import cc.ginpika.rukksh.config.store.SiteSettingsStore;
 import cc.ginpika.rukksh.config.store.SiteSettingsStore.SiteIconRow;
 import cc.ginpika.rukksh.config.store.SiteSettingsStore.SiteMetaRow;
 import cc.ginpika.rukksh.shared.error.DomainException;
+import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
@@ -41,6 +42,7 @@ public class SiteSettingsService {
     private static final int SHORT_NAME_MAX_LENGTH = 20;
 
     public static final Set<Integer> SUPPORTED_ICON_SIZES = Set.of(48, 64, 128, 180, 192, 256, 512);
+    public static final Set<Integer> SUPPORTED_MASKABLE_SIZES = Set.of(192, 512);
 
     public record SiteView(
             String name,
@@ -142,6 +144,31 @@ public class SiteSettingsService {
         return Optional.of(new SiteIcon(resized, version));
     }
 
+    /** Android 自适应图标（maskable）：将自定义图标居中缩放到安全区并铺不透明底色，防止边缘裁切与透明发黑 */
+    public Optional<SiteIcon> maskableIcon(int size) {
+        if (!SUPPORTED_MASKABLE_SIZES.contains(size)) {
+            throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "不支持的自适应图标尺寸: " + size);
+        }
+        SiteIconRow row = store.icon().orElse(null);
+        if (row == null || row.iconVersion() == null || row.iconVersion().isBlank()
+                || row.icon512() == null || row.icon512().length == 0) {
+            return Optional.empty();
+        }
+        String version = row.iconVersion();
+        String cacheKey = "maskable:" + version + ":" + size;
+        byte[] cached = scaledCache.get(cacheKey);
+        if (cached != null) {
+            return Optional.of(new SiteIcon(cached, version));
+        }
+        BufferedImage base = decodeImageSafely(row.icon512());
+        byte[] png = encodePng(drawMaskable(base, size));
+        if (scaledCache.size() > 32) {
+            scaledCache.clear();
+        }
+        scaledCache.put(cacheKey, png);
+        return Optional.of(new SiteIcon(png, version));
+    }
+
     /** 默认静态图标路径（当未上传自定义站点图标时用于兜底重定向） */
     public String defaultStaticIconPath(int size) {
         return switch (size) {
@@ -155,6 +182,10 @@ public class SiteSettingsService {
         };
     }
 
+    public String defaultStaticMaskableIconPath(int size) {
+        return size <= 192 ? "/icon-maskable-192x192.png" : "/icon-maskable-512x512.png";
+    }
+
     /** 构建动态 W3C Web App Manifest 对象，确保实例命名与自定义图标实时生效 */
     public Map<String, Object> manifest() {
         SiteView site = view();
@@ -164,6 +195,12 @@ public class SiteSettingsService {
         String description = (tagline != null && !tagline.isBlank())
                 ? name + " · " + tagline
                 : name;
+        String maskable192 = site.customIcon()
+                ? "/api/site/icon/maskable/192?v=" + site.iconVersion()
+                : "/icon-maskable-192x192.png";
+        String maskable512 = site.customIcon()
+                ? "/api/site/icon/maskable/512?v=" + site.iconVersion()
+                : "/icon-maskable-512x512.png";
 
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("id", "/");
@@ -177,17 +214,19 @@ public class SiteSettingsService {
         manifest.put("theme_color", "#101213");
         manifest.put("lang", "zh-CN");
         manifest.put("icons", List.of(
-                iconEntry(site.iconUrl(), "192x192"),
-                iconEntry(site.icon512Url(), "512x512")));
+                iconEntry(site.iconUrl(), "192x192", "any"),
+                iconEntry(site.icon512Url(), "512x512", "any"),
+                iconEntry(maskable192, "192x192", "maskable"),
+                iconEntry(maskable512, "512x512", "maskable")));
         return manifest;
     }
 
-    private static Map<String, Object> iconEntry(String src, String sizes) {
+    private static Map<String, Object> iconEntry(String src, String sizes, String purpose) {
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("src", src);
         entry.put("sizes", sizes);
         entry.put("type", "image/png");
-        entry.put("purpose", "any");
+        entry.put("purpose", purpose);
         return entry;
     }
 
@@ -272,6 +311,25 @@ public class SiteSettingsService {
             g.setRenderingHint(RenderingHints.KEY_ALPHA_INTERPOLATION,
                     RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY);
             g.drawImage(src, 0, 0, size, size, null);
+        } finally {
+            g.dispose();
+        }
+        return out;
+    }
+
+    private static BufferedImage drawMaskable(BufferedImage src, int size) {
+        int inner = Math.round(size * 0.72f);
+        int pad = (size - inner) / 2;
+        BufferedImage scaled = resize(src, inner);
+        BufferedImage out = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = out.createGraphics();
+        try {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, size, size);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.drawImage(scaled, pad, pad, inner, inner, null);
         } finally {
             g.dispose();
         }

@@ -69,14 +69,20 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+function defaultLabel(slot: PromptSlot) {
+  switch (slot.builtinSource) {
+    case 'member': return '成员默认身份'
+    case 'global': return '跟随全局版本'
+    case 'env': return '内置 .env'
+    default: return '内置代码'
+  }
+}
+
 /** 某位当前生效的正文与来源说明 */
 function effective(slot: PromptSlot): { content: string; from: string } {
   const active = slot.versions.find((v) => v.id === slot.activeVersionId)
   if (active) return { content: active.content, from: `版本「${active.name}」` }
-  return {
-    content: slot.builtin,
-    from: slot.builtinSource === 'global' ? '跟随全局版本' : slot.builtinSource === 'env' ? '内置 .env' : '内置代码',
-  }
+  return { content: slot.builtin, from: defaultLabel(slot) }
 }
 
 /* ---------------- 小图标 ---------------- */
@@ -183,8 +189,7 @@ function PromptViewer({
           </div>
         </div>
         <p className="text-xs leading-relaxed text-hint">
-          当前用的是内置时，保存会自动分叉出一份「自定义版本」并绑定，内置原文不受影响；
-          也可以先用「⋯」新建版本，再在这里改它。
+          编辑默认提示词后保存，会自动创建并启用「自定义版本」。也可以先用「⋯」新建版本，再在这里编辑。
         </p>
       </div>
     </FloatWindow>
@@ -450,7 +455,7 @@ function SlotBar({
 
         <MenuLabel>生效版本</MenuLabel>
         <MenuItem active={slot.activeVersionId == null} onClick={() => { setMenuOpen(false); onBind(null) }}>
-          {slot.builtinSource === 'global' ? '跟随全局版本' : slot.builtinSource === 'env' ? '内置（.env）' : '内置（代码）'}
+          {defaultLabel(slot)}
         </MenuItem>
         {slot.versions.map((v) => (
           <MenuItem key={v.id} active={slot.activeVersionId === v.id} onClick={() => { setMenuOpen(false); onBind(v.id) }}>
@@ -787,7 +792,7 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
                 onBind={(versionId) =>
                   void run(
                     () => api.bind(slot.key, versionId),
-                    versionId ? '已切换生效版本' : '已改回内置',
+                    versionId ? '已切换生效版本' : '已恢复默认提示词',
                   )
                 }
                 onCreate={() => setDlg({ slotKey: slot.key, mode: 'create', versionId: null })}

@@ -19,6 +19,7 @@ import {
   type TraceSegment,
   type ReasoningEffort,
 } from '../api/client'
+import { acknowledgeTurn, chatScope, clearExpressions, showExpression } from './agentExpressions'
 import { chatAttachmentInfo } from './chatAttachments'
 
 /**
@@ -259,7 +260,12 @@ function createStreamBuffer(sessionId: string) {
           return { ...cur, activeTools }
         })
       },
+      onExpression(agentId: string, expression: string) {
+        const current = getLive(sessionId)
+        if (current?.running && !current.stopping) showExpression(chatScope(sessionId), agentId, expression)
+      },
       onSteer(message: SteerMessage) {
+        clearExpressions(chatScope(sessionId))
         flushNow()
         patch(sessionId, cur => ({ ...appendSteer(cur, message), content: '', progressMs: undefined }))
       },
@@ -277,6 +283,7 @@ function createStreamBuffer(sessionId: string) {
 }
 
 export type StartArgs = {
+  agentId?: string
   sessionId: string
   text: string
   modelId?: string
@@ -295,6 +302,7 @@ export type StartArgs = {
 export function startChat(o: StartArgs): void {
   if (starts.has(o.sessionId)) return
   starts.add(o.sessionId)
+  clearExpressions(chatScope(o.sessionId))
   live.set(o.sessionId, {
     sessionId: o.sessionId,
     userText: o.text,
@@ -324,6 +332,7 @@ export function startChat(o: StartArgs): void {
           /* user 消息已落库：回填其行 id，供「回退到这条提问之前」定位删除区间 */
           onMeta: (meta) => {
             patch(o.sessionId, (cur) => ({ ...cur, userMessageId: meta.messageId }))
+            if (o.agentId) acknowledgeTurn(chatScope(o.sessionId), o.agentId)
             o.onAccepted?.()
           },
           onReasoning: reasoning => buffer.handlers.onDelta({ reasoning }),
@@ -341,11 +350,13 @@ export function startChat(o: StartArgs): void {
         progressMs: cur.progressMs ?? buffer.elapsedMs(),
         stopped: reply.stopped ?? cur.stopping, stopping: false,
       }))
-      if (!getLive(o.sessionId)?.stopped) emitSettled(o.sessionId)
+      if (getLive(o.sessionId)?.stopped) clearExpressions(chatScope(o.sessionId))
+      else emitSettled(o.sessionId)
       o.onSettled?.(o.sessionId)
     } catch (e) {
       /* 丢弃在途增量，避免收尾后仍有残留帧触发渲染 */
       buffer.discard()
+      clearExpressions(chatScope(o.sessionId))
       const loginUrl = loginUrlOf(e)
       if (loginUrl) {
         window.location.assign(loginUrl)
@@ -365,6 +376,7 @@ export function startChat(o: StartArgs): void {
 export function stopChat(sessionId: string): void {
   const current = live.get(sessionId)
   if (!current?.running || current.stopping || current.userMessageId == null) return
+  clearExpressions(chatScope(sessionId))
   const messageId = current.userMessageId
   patch(sessionId, cur => ({ ...cur, stopping: true }))
   const restore = () => patch(sessionId, cur => cur.userMessageId === messageId
@@ -467,7 +479,8 @@ async function resumeStream(sessionId: string, signal: AbortSignal): Promise<boo
           buffer.discard()
           live.set(sessionId, fromSnapshot(run))
           emit()
-          if (!failed && !run.stopped) emitSettled(sessionId)
+          if (failed || run.stopped) clearExpressions(chatScope(sessionId))
+          else emitSettled(sessionId)
         },
       },
       signal,

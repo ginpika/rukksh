@@ -121,7 +121,11 @@ class SiteSettingsControllerTest {
         desktop.setLocalToken("secret-local-token");
         DesktopTokenFilter filter = new DesktopTokenFilter(desktop);
 
-        for (String allowed : new String[]{"/api/site", "/api/site/manifest.webmanifest", "/api/site/icon/192"}) {
+        for (String allowed : new String[]{
+                "/api/site",
+                "/api/site/manifest.webmanifest",
+                "/api/site/icon/192",
+                "/api/site/icon/maskable/512"}) {
             MockHttpServletRequest req = new MockHttpServletRequest("GET", allowed);
             MockHttpServletResponse res = new MockHttpServletResponse();
             filter.doFilter(req, res, new MockFilterChain());

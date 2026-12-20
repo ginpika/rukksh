@@ -21,6 +21,12 @@ import org.springframework.stereotype.Service;
 @Service
 public class WebBrowserService {
     private static final Logger log = LoggerFactory.getLogger(WebBrowserService.class);
+    static final int DEFAULT_VIEWPORT_WIDTH = 1280;
+    static final int DEFAULT_VIEWPORT_HEIGHT = 800;
+    static final int MIN_VIEWPORT_WIDTH = 320;
+    static final int MAX_VIEWPORT_WIDTH = 2560;
+    static final int MIN_VIEWPORT_HEIGHT = 240;
+    static final int MAX_VIEWPORT_HEIGHT = 1600;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "web-browser"); t.setDaemon(true); return t;
     });
@@ -32,6 +38,7 @@ public class WebBrowserService {
     @Value("${rukksh.web.locale:zh-CN}") private String locale = "zh-CN";
     @Value("${rukksh.web.timezone:Asia/Shanghai}") private String timezone = "Asia/Shanghai";
     private String userAgent;
+    private int chromeInsetHeight = -1;
     private final Map<String, Session> sessions = new LinkedHashMap<>();
     private long selectionOrder;
     private boolean pumping;
@@ -64,9 +71,13 @@ public class WebBrowserService {
         String lastActor;
         Double lastX;
         Double lastY;
+        int viewportWidth;
+        int viewportHeight;
         long updatedAt = System.currentTimeMillis();
-        Session(String owner, String chat, boolean shared, BrowserContext context) {
-            this.owner = owner; this.chat = chat; this.shared = shared; this.context = context; this.page = context.newPage();
+        Session(String owner, String chat, boolean shared, BrowserContext context, int viewportWidth, int viewportHeight) {
+            this.owner = owner; this.chat = chat; this.shared = shared; this.context = context;
+            this.viewportWidth = viewportWidth; this.viewportHeight = viewportHeight;
+            this.page = context.newPage();
         }
         String ownerKind() { return owner != null && owner.startsWith("human:") ? "user" : "agent"; }
         String agentId() {
@@ -141,7 +152,7 @@ public class WebBrowserService {
                 .setTimeout(30_000).setChromiumSandbox(true)
                 .setIgnoreDefaultArgs(List.of("--enable-automation"))
                 .setArgs(List.of("--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled",
-                        "--window-size=1280,800", "--mute-audio"));
+                        "--window-size=2560,1600", "--mute-audio"));
         if (!proxyServer.isBlank()) options.setProxy(proxyServer);
         Path resolvedExecutable = null;
         if (!executable.isBlank()) {
@@ -178,10 +189,16 @@ public class WebBrowserService {
     }
 
     private Session newSession(String owner, String chat, boolean shared) {
+        return newSession(owner, chat, shared, DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT);
+    }
+
+    private Session newSession(String owner, String chat, boolean shared, int viewportWidth, int viewportHeight) {
         launch();
         if (sessions.size() >= 8) throw new IllegalStateException("浏览器会话已达 8 个，请先关闭不用的浏览器");
         BrowserContext context = browser.newContext(new Browser.NewContextOptions()
-                .setViewportSize(1280, 800).setScreenSize(1280, 800).setDeviceScaleFactor(1)
+                .setViewportSize(viewportWidth, viewportHeight)
+                .setScreenSize(Math.max(DEFAULT_VIEWPORT_WIDTH, viewportWidth), Math.max(DEFAULT_VIEWPORT_HEIGHT, viewportHeight))
+                .setDeviceScaleFactor(1)
                 .setLocale(locale).setTimezoneId(timezone).setUserAgent(userAgent)
                 .setColorScheme(ColorScheme.LIGHT).setIsMobile(false).setHasTouch(false)
                 .setAcceptDownloads(false).setServiceWorkers(ServiceWorkerPolicy.BLOCK));
@@ -230,7 +247,8 @@ public class WebBrowserService {
                 """);
         context.setDefaultTimeout(8_000);
         context.setDefaultNavigationTimeout(25_000);
-        Session session = new Session(owner, chat, shared, context);
+        Session session = new Session(owner, chat, shared, context, viewportWidth, viewportHeight);
+        syncWindowBounds(session.page, viewportWidth, viewportHeight);
         session.page.onFrameNavigated(frame -> {
             if (frame == session.page.mainFrame()) session.metadataDue = System.currentTimeMillis() + 300;
         });
@@ -325,7 +343,10 @@ public class WebBrowserService {
             Session s = sessions.get(browserId);
             if (s == null || !isHumanAccessible(s, userOwner))
                 throw new IllegalArgumentException("浏览器会话不存在或不属于当前用户");
-            if (s.frames == null) s.frames = new BrowserFrames(s.page);
+            if (s.frames == null) {
+                s.frames = new BrowserFrames(s.page, s.viewportWidth, s.viewportHeight,
+                        (dw, dh) -> calibrateChromeInset(s, dw, dh));
+            }
             BrowserFrames.Reader reader = s.frames.subscribe(audio);
             s.metadataDue = System.currentTimeMillis() + 1000;
             if (!pumping) {
@@ -375,7 +396,8 @@ public class WebBrowserService {
             s.blocked = view.blocked();
             publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "metadata", s.id, s.chat,
                     s.ownerKind(), "system", s.agentId(), "metadata", "", null, null,
-                    view.url(), view.title(), s.shared, s.blocked, null, System.currentTimeMillis()));
+                    view.url(), view.title(), s.shared, s.blocked, null, System.currentTimeMillis(),
+                    s.viewportWidth, s.viewportHeight));
         } catch (PlaywrightException | IllegalArgumentException ignored) {
             // A new navigation will schedule its own read. Never stop the live frames for this.
         }
@@ -406,14 +428,19 @@ public class WebBrowserService {
             boolean hasId = request.browserId() != null && !request.browserId().isBlank();
             boolean shared = request.shared() == null || request.shared();
             String chat = request.chatSessionId() != null && !request.chatSessionId().isBlank() ? request.chatSessionId() : null;
+            int width = clampViewport(request.viewportWidth(), DEFAULT_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, MAX_VIEWPORT_WIDTH);
+            int height = clampViewport(request.viewportHeight(), DEFAULT_VIEWPORT_HEIGHT, MIN_VIEWPORT_HEIGHT, MAX_VIEWPORT_HEIGHT);
             Session s;
             boolean creating;
             if (hasId && sessions.containsKey(request.browserId())) {
                 s = session(request.browserId(), userOwner);
                 if (request.shared() != null && s.owner.equals(userOwner)) s.shared = shared;
+                if (request.viewportWidth() != null && request.viewportHeight() != null) {
+                    applyViewportSize(s, width, height);
+                }
                 creating = false;
             } else {
-                s = newSession(userOwner, chat, shared);
+                s = newSession(userOwner, chat, shared, width, height);
                 creating = true;
             }
             WebDtos.Command cmd = new WebDtos.Command(s.id, "open", url, null, null, 0, null, null);
@@ -432,7 +459,7 @@ public class WebBrowserService {
             Session s = session(browserId, userOwner);
             boolean live = streaming && s.frames != null && s.frames.watching();
             if (streaming && "move".equals(command.action())) {
-                if (live) s.page.mouse().move(coordinate(command.x(), 1279), coordinate(command.y(), 799));
+                if (live) s.page.mouse().move(coordinate(command.x(), s.viewportWidth - 1), coordinate(command.y(), s.viewportHeight - 1));
                 return null;
             }
             boolean opening = "open".equals(command.action());
@@ -457,10 +484,95 @@ public class WebBrowserService {
             if (hasListeners()) {
                 publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "sharing", s.id, s.chat,
                         s.ownerKind(), "user", s.agentId(), "sharing", s.lastDetail,
-                        null, null, view.url(), view.title(), s.shared, view.blocked(), view.screenshot(), s.updatedAt));
+                        null, null, view.url(), view.title(), s.shared, view.blocked(), view.screenshot(), s.updatedAt,
+                        s.viewportWidth, s.viewportHeight));
             }
             return view;
         });
+    }
+
+    public WebDtos.LiveBrowserView updateViewport(String userOwner, String browserId,
+            int requestedWidth, int requestedHeight, boolean streaming) {
+        int width = clampViewport(requestedWidth, DEFAULT_VIEWPORT_WIDTH, MIN_VIEWPORT_WIDTH, MAX_VIEWPORT_WIDTH);
+        int height = clampViewport(requestedHeight, DEFAULT_VIEWPORT_HEIGHT, MIN_VIEWPORT_HEIGHT, MAX_VIEWPORT_HEIGHT);
+        return execute(() -> {
+            Session s = session(browserId, userOwner);
+            boolean live = streaming && s.frames != null && s.frames.watching();
+            boolean changed = applyViewportSize(s, width, height);
+            byte[] jpeg = changed ? s.page.screenshot(
+                    new Page.ScreenshotOptions().setType(ScreenshotType.JPEG).setQuality(70).setTimeout(8_000)) : null;
+            if (jpeg != null && live && s.frames != null) {
+                s.frames.push(jpeg);
+            }
+            String screen = jpeg != null ? Base64.getEncoder().encodeToString(jpeg) : null;
+            return new WebDtos.LiveBrowserView(s.id, s.chat, s.ownerKind(), s.agentId(), s.shared,
+                    s.page.url(), s.page.title(), List.of(), s.blocked, screen,
+                    s.lastAction, s.lastDetail, s.lastActor, s.lastX, s.lastY, s.updatedAt,
+                    s.viewportWidth, s.viewportHeight);
+        });
+    }
+
+    private boolean applyViewportSize(Session s, int width, int height) {
+        if (s.viewportWidth == width && s.viewportHeight == height) return false;
+        boolean watching = s.frames != null && s.frames.watching();
+        if (watching) {
+            s.frames.resize(width, height);
+        }
+        s.page.setViewportSize(width, height);
+        syncWindowBounds(s.page, width, height);
+        s.viewportWidth = width;
+        s.viewportHeight = height;
+        return true;
+    }
+
+    /**
+     * Headless full Chrome (--headless=new) includes native browser chrome (~87px on macOS) inside window bounds,
+     * which clips CDP Page.startScreencast vertically unless outer window bounds include that exact inset.
+     */
+    private void calibrateChromeInset(Session s, int deviceWidth, int deviceHeight) {
+        if (chromeInsetHeight >= 0 || browser == null) return;
+        int inset = s.viewportHeight - deviceHeight;
+        if (inset > 0 && inset <= 200) {
+            chromeInsetHeight = inset;
+            syncWindowBounds(s.page, s.viewportWidth, s.viewportHeight);
+        }
+    }
+
+    private void syncWindowBounds(Page page, int viewportWidth, int viewportHeight) {
+        if (browser == null) return;
+        try {
+            CDPSession cdp = page.context().newCDPSession(page);
+            try {
+                var target = cdp.send("Target.getTargetInfo");
+                String targetId = target.getAsJsonObject("targetInfo").get("targetId").getAsString();
+                CDPSession browserCdp = browser.newBrowserCDPSession();
+                try {
+                    var req = new com.google.gson.JsonObject();
+                    req.addProperty("targetId", targetId);
+                    var win = browserCdp.send("Browser.getWindowForTarget", req);
+                    int windowId = win.get("windowId").getAsInt();
+                    var setReq = new com.google.gson.JsonObject();
+                    setReq.addProperty("windowId", windowId);
+                    var bounds = new com.google.gson.JsonObject();
+                    int insetH = Math.max(0, chromeInsetHeight);
+                    bounds.addProperty("width", viewportWidth);
+                    bounds.addProperty("height", viewportHeight + insetH);
+                    setReq.add("bounds", bounds);
+                    browserCdp.send("Browser.setWindowBounds", setReq);
+                } finally {
+                    browserCdp.detach();
+                }
+            } finally {
+                cdp.detach();
+            }
+        } catch (RuntimeException ignored) {
+            // Mocked Playwright pages or Chromium builds without Browser.setWindowBounds safely ignore this.
+        }
+    }
+
+    private static int clampViewport(Integer value, int fallback, int min, int max) {
+        if (value == null) return fallback;
+        return Math.max(min, Math.min(max, value));
     }
 
     private static String parseAgentId(String owner) {
@@ -494,12 +606,12 @@ public class WebBrowserService {
                 case "read" -> { }
                 case "click" -> {
                     if (command.ref() == null && command.x() != null && command.y() != null) {
-                        page.mouse().click(coordinate(command.x(), 1279), coordinate(command.y(), 799),
+                        page.mouse().click(coordinate(command.x(), s.viewportWidth - 1), coordinate(command.y(), s.viewportHeight - 1),
                                 new Mouse.ClickOptions().setClickCount("double".equals(command.text()) ? 2 : 1));
                         break;
                     }
                     Locator target = target(page, command.ref());
-                    var meta = inspectLocator(target);
+                    var meta = inspectLocator(target, s.viewportWidth - 1, s.viewportHeight - 1);
                     if (meta != null) {
                         actionX = meta.x(); actionY = meta.y();
                         detail = describeAction(command, validatedUrl, meta.label());
@@ -509,7 +621,7 @@ public class WebBrowserService {
                 }
                 case "fill" -> {
                     Locator target = target(page, command.ref());
-                    var meta = inspectLocator(target);
+                    var meta = inspectLocator(target, s.viewportWidth - 1, s.viewportHeight - 1);
                     if (meta != null) {
                         actionX = meta.x(); actionY = meta.y();
                         detail = describeAction(command, validatedUrl, meta.label());
@@ -522,7 +634,7 @@ public class WebBrowserService {
                     if (command.ref() == null) page.keyboard().press(key);
                     else {
                         Locator target = target(page, command.ref());
-                        var meta = inspectLocator(target);
+                        var meta = inspectLocator(target, s.viewportWidth - 1, s.viewportHeight - 1);
                         if (meta != null) { actionX = meta.x(); actionY = meta.y(); }
                         target.press(key);
                     }
@@ -531,18 +643,18 @@ public class WebBrowserService {
                     if (command.text() == null || command.text().length() > 4000) throw new IllegalArgumentException("输入文字最多 4000 字符");
                     page.keyboard().insertText(command.text());
                 }
-                case "double_click" -> page.mouse().dblclick(coordinate(command.x(), 1279), coordinate(command.y(), 799));
+                case "double_click" -> page.mouse().dblclick(coordinate(command.x(), s.viewportWidth - 1), coordinate(command.y(), s.viewportHeight - 1));
                 case "drag" -> {
-                    double x = coordinate(command.x(), 1279), y = coordinate(command.y(), 799);
+                    double x = coordinate(command.x(), s.viewportWidth - 1), y = coordinate(command.y(), s.viewportHeight - 1);
                     if (command.deltaX() == null || command.deltaY() == null) throw new IllegalArgumentException("缺少拖动终点");
-                    double endX = coordinate(x + command.deltaX(), 1279), endY = coordinate(y + command.deltaY(), 799);
+                    double endX = coordinate(x + command.deltaX(), s.viewportWidth - 1), endY = coordinate(y + command.deltaY(), s.viewportHeight - 1);
                     page.mouse().move(x, y); page.mouse().down();
                     try { page.mouse().move(endX, endY, new Mouse.MoveOptions().setSteps(12)); }
                     finally { page.mouse().up(); }
                 }
                 case "scroll" -> {
-                    double sx = command.x() != null ? Math.max(0, Math.min(1279, command.x())) : 640;
-                    double sy = command.y() != null ? Math.max(0, Math.min(799, command.y())) : 400;
+                    double sx = command.x() != null ? Math.max(0, Math.min(s.viewportWidth - 1, command.x())) : s.viewportWidth / 2.0;
+                    double sy = command.y() != null ? Math.max(0, Math.min(s.viewportHeight - 1, command.y())) : s.viewportHeight / 2.0;
                     actionX = sx; actionY = sy;
                     double dx = wheelDelta(command.deltaX() == null ? 0 : command.deltaX());
                     double dy = wheelDelta(command.deltaY() == null ? ("up".equals(command.text()) ? -650 : 650) : command.deltaY());
@@ -564,7 +676,8 @@ public class WebBrowserService {
                     if (hasListeners()) {
                         publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "closed", s.id, s.chat,
                                 s.ownerKind(), actor, actorAgent, "close", "关闭网页标签",
-                                null, null, lastUrl, lastTitle, s.shared, false, null, System.currentTimeMillis()));
+                                null, null, lastUrl, lastTitle, s.shared, false, null, System.currentTimeMillis(),
+                                s.viewportWidth, s.viewportHeight));
                     }
                     return null;
                 }
@@ -591,7 +704,8 @@ public class WebBrowserService {
             if (hasListeners()) {
                 publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), creating ? "opened" : "action",
                         s.id, s.chat, s.ownerKind(), actor, actorAgent, command.action(), detail,
-                        actionX, actionY, view.url(), view.title(), s.shared, view.blocked(), view.screenshot(), now));
+                        actionX, actionY, view.url(), view.title(), s.shared, view.blocked(), view.screenshot(), now,
+                        s.viewportWidth, s.viewportHeight));
             }
             return requestScreenshot ? view : new WebDtos.BrowserView(view.browserId(), view.chatSessionId(),
                     view.url(), view.title(), view.text(), view.totalChars(), view.offset(),
@@ -604,11 +718,11 @@ public class WebBrowserService {
 
     private record LocatorMeta(Double x, Double y, String label) {}
 
-    private LocatorMeta inspectLocator(Locator locator) {
+    private LocatorMeta inspectLocator(Locator locator, int maxX, int maxY) {
         try {
             BoundingBox box = locator.boundingBox();
-            Double x = box != null ? Math.max(0, Math.min(1279, box.x + box.width / 2.0)) : null;
-            Double y = box != null ? Math.max(0, Math.min(799, box.y + box.height / 2.0)) : null;
+            Double x = box != null ? Math.max(0, Math.min(maxX, box.x + box.width / 2.0)) : null;
+            Double y = box != null ? Math.max(0, Math.min(maxY, box.y + box.height / 2.0)) : null;
             Object rawLabel = locator.evaluate("e => (e.getAttribute('aria-label') || e.innerText || e.placeholder || e.name || '').trim().slice(0, 48)");
             String label = rawLabel == null ? "" : String.valueOf(rawLabel).replaceAll("\\s+", " ").trim();
             return new LocatorMeta(x, y, label);
@@ -688,13 +802,15 @@ public class WebBrowserService {
                 s.page.screenshot(new Page.ScreenshotOptions().setType(ScreenshotType.JPEG).setQuality(65).setTimeout(8_000))) : null;
         return new WebDtos.LiveBrowserView(s.id, s.chat, s.ownerKind(), s.agentId(), s.shared,
                 s.page.url(), s.page.title(), List.of(), isBlocked(s, text), screen,
-                s.lastAction, s.lastDetail, s.lastActor, s.lastX, s.lastY, s.updatedAt);
+                s.lastAction, s.lastDetail, s.lastActor, s.lastX, s.lastY, s.updatedAt,
+                s.viewportWidth, s.viewportHeight);
     }
 
     private WebDtos.LiveBrowserView toLiveView(Session s, WebDtos.BrowserView view) {
         return new WebDtos.LiveBrowserView(s.id, s.chat, s.ownerKind(), s.agentId(), s.shared,
                 view.url(), view.title(), view.elements(), view.blocked(), view.screenshot(),
-                s.lastAction, s.lastDetail, s.lastActor, s.lastX, s.lastY, s.updatedAt);
+                s.lastAction, s.lastDetail, s.lastActor, s.lastX, s.lastY, s.updatedAt,
+                s.viewportWidth, s.viewportHeight);
     }
 
     private Locator target(Page page, String ref) {
@@ -878,7 +994,8 @@ public class WebBrowserService {
                 if (hasListeners()) {
                     publish(s, new WebDtos.BrowserEvent(eventSeq.incrementAndGet(), "closed", s.id, s.chat,
                             s.ownerKind(), "system", s.agentId(), "close", "会话超时已关闭",
-                            null, null, "", "", s.shared, false, null, System.currentTimeMillis()));
+                            null, null, "", "", s.shared, false, null, System.currentTimeMillis(),
+                            s.viewportWidth, s.viewportHeight));
                 }
             }
         }

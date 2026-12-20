@@ -26,13 +26,37 @@ public final class WebDtos {
     public record LiveBrowserView(String browserId, String chatSessionId, String ownerKind, String agentId,
                                   boolean shared, String url, String title, List<Element> elements,
                                   boolean blocked, String screenshot, String lastAction, String lastDetail,
-                                  String lastActor, Double lastX, Double lastY, long updatedAt) {}
+                                  String lastActor, Double lastX, Double lastY, long updatedAt,
+                                  int viewportWidth, int viewportHeight) {
+        public LiveBrowserView(String browserId, String chatSessionId, String ownerKind, String agentId,
+                               boolean shared, String url, String title, List<Element> elements,
+                               boolean blocked, String screenshot, String lastAction, String lastDetail,
+                               String lastActor, Double lastX, Double lastY, long updatedAt) {
+            this(browserId, chatSessionId, ownerKind, agentId, shared, url, title, elements, blocked,
+                    screenshot, lastAction, lastDetail, lastActor, lastX, lastY, updatedAt, 1280, 800);
+        }
+    }
     /** Real-time SSE event pushed whenever either Agent or User operates a Playwright tab. */
     public record BrowserEvent(long seq, String kind, String browserId, String chatSessionId,
                                String ownerKind, String actor, String agentId, String action,
                                String detail, Double x, Double y, String url, String title,
-                               boolean shared, boolean blocked, String screenshot, long at) {}
-    public record OpenBrowserRequest(String browserId, String url, String chatSessionId, Boolean shared) {}
+                               boolean shared, boolean blocked, String screenshot, long at,
+                               int viewportWidth, int viewportHeight) {
+        public BrowserEvent(long seq, String kind, String browserId, String chatSessionId,
+                            String ownerKind, String actor, String agentId, String action,
+                            String detail, Double x, Double y, String url, String title,
+                            boolean shared, boolean blocked, String screenshot, long at) {
+            this(seq, kind, browserId, chatSessionId, ownerKind, actor, agentId, action, detail,
+                    x, y, url, title, shared, blocked, screenshot, at, 1280, 800);
+        }
+    }
+    public record OpenBrowserRequest(String browserId, String url, String chatSessionId, Boolean shared,
+                                     Integer viewportWidth, Integer viewportHeight) {
+        public OpenBrowserRequest(String browserId, String url, String chatSessionId, Boolean shared) {
+            this(browserId, url, chatSessionId, shared, null, null);
+        }
+    }
+    public record ViewportRequest(Integer width, Integer height) {}
     public record SharingRequest(Boolean shared, String chatSessionId) {}
     public record Paragraph(String id, String text) {}
     public record MediaOptions(Boolean images, Boolean audio, Boolean video) {

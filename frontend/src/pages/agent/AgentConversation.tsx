@@ -89,12 +89,12 @@ function ConversationMessages({ sessionId, messageId }: { sessionId: string; mes
         <header className="agent-conversation__header">
           <div className="agent-conversation__participants">
             <span className="agent-conversation__participant">
-              <span aria-hidden="true"><PeerAvatar name={transcript.agentA.name} avatar={transcript.agentA.avatar} size="h-8 w-8" /></span>
+              <span aria-hidden="true"><PeerAvatar agentId={transcript.agentA.id} name={transcript.agentA.name} avatar={transcript.agentA.avatar} size="h-8 w-8" /></span>
               {transcript.agentA.name}
             </span>
             <span className="agent-conversation__divider" role="img" aria-label="与">↔</span>
             <span className="agent-conversation__participant">
-              <span aria-hidden="true"><PeerAvatar name={transcript.agentB.name} avatar={transcript.agentB.avatar} size="h-8 w-8" /></span>
+              <span aria-hidden="true"><PeerAvatar agentId={transcript.agentB.id} name={transcript.agentB.name} avatar={transcript.agentB.avatar} size="h-8 w-8" /></span>
               {transcript.agentB.name}
             </span>
           </div>

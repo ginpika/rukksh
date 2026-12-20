@@ -69,10 +69,24 @@ public class SiteSettingsController {
     @GetMapping("/api/site/icon/{size}")
     public ResponseEntity<byte[]> getIcon(@PathVariable int size,
                                           @RequestParam(value = "v", required = false) String version) {
-        Optional<SiteSettingsService.SiteIcon> icon = service.icon(size);
+        return iconResponse(service.icon(size), size, version, "", service.defaultStaticIconPath(size));
+    }
+
+    @GetMapping("/api/site/icon/maskable/{size}")
+    public ResponseEntity<byte[]> getMaskableIcon(@PathVariable int size,
+                                                  @RequestParam(value = "v", required = false) String version) {
+        return iconResponse(service.maskableIcon(size), size, version, "maskable-",
+                service.defaultStaticMaskableIconPath(size));
+    }
+
+    private ResponseEntity<byte[]> iconResponse(Optional<SiteSettingsService.SiteIcon> icon,
+                                                int size,
+                                                String version,
+                                                String etagPrefix,
+                                                String fallbackPath) {
         if (icon.isEmpty()) {
             return ResponseEntity.status(HttpStatus.FOUND)
-                    .location(URI.create(service.defaultStaticIconPath(size)))
+                    .location(URI.create(fallbackPath))
                     .cacheControl(CacheControl.noCache())
                     .build();
         }
@@ -81,7 +95,7 @@ public class SiteSettingsController {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.IMAGE_PNG);
         headers.set("X-Content-Type-Options", "nosniff");
-        headers.setETag("\"" + resolved.version() + "-" + size + "\"");
+        headers.setETag("\"" + etagPrefix + resolved.version() + "-" + size + "\"");
         headers.setCacheControl(immutable
                 ? "public, max-age=31536000, immutable"
                 : "no-cache");

@@ -551,7 +551,7 @@ CREATE INDEX IF NOT EXISTS idx_changeset_item ON changeset_item(changeset_id, id
 -- 智能体名册：一个具名、常驻的智能体（不是匿名 worker，也不按节拍派出）。
 -- builtin=1 的是内置 Agent（不可删除、默认存在）——它同时是首页对话的应答者与心跳的调度者，
 -- 由 AgentSeeder 启动播种；其余由人在「智能体」页配置，不由大模型自建。
--- 每位智能体自己那套提示词存在 agent_prompt_*（见下），未配的位回退到内置（全局提示词）。
+-- 每位智能体的提示词存在 agent_prompt_*（见下）。普通成员未配置身份时使用自己的名字。
 -- 能力面逐成员配工作空间：terminals 是它能碰的工作空间（term_target.id）——
 -- 绑定了即授予 run_command / list_terminals，且只在绑定的目标上可用。
 -- 工具本身不逐成员授权：所有智能体都自动获得全部可用的对话工具。
@@ -585,7 +585,7 @@ CREATE TABLE IF NOT EXISTS agent_prompt_version (
 CREATE INDEX IF NOT EXISTS idx_agent_prompt_version
   ON agent_prompt_version(agent_id, prompt_key, created_at);
 
--- 智能体的提示词位 → 生效版本（每个智能体每个位至多一行）：version_id 为空 = 回退内置（全局提示词）
+-- 智能体的提示词位 → 生效版本（每个智能体每个位至多一行），version_id 为空时使用该位的默认值。
 CREATE TABLE IF NOT EXISTS agent_prompt_binding (
   agent_id    TEXT NOT NULL,                  -- agent.id
   prompt_key  TEXT NOT NULL,

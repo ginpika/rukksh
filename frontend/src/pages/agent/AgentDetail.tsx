@@ -562,7 +562,7 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
     <fieldset className="ad-profile__body" disabled={busy}>
       <div className="ad-avatar">
         <button type="button" className="ad-avatar__button" aria-label="上传或更换头像" onClick={() => fileRef.current?.click()}>
-          <PeerAvatar name={draft.name || preview} avatar={draft.avatar} size="h-14 w-14" textClass="text-xl" />
+          <PeerAvatar agentId={peer?.id} name={draft.name || preview} avatar={draft.avatar} size="h-14 w-14" textClass="text-xl" />
           <span className="ad-avatar__overlay">更换</span>
         </button>
         <div>
@@ -572,7 +572,7 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
             </button>
             {draft.avatar && <button type="button" className="ad-linkbtn" onClick={() => changeProfile({ avatar: null })}>移除</button>}
           </div>
-          <p className="ad-hint">自动裁成方图并压缩</p>
+          <p className="ad-hint">{isNew && !draft.avatar ? '不上传时，创建后随机分配头像' : '自动裁成方图并压缩'}</p>
         </div>
         <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={onFile} />
       </div>
@@ -621,7 +621,7 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
     <div className={isNew ? 'ad-page ad-page--new' : 'ad-page'} data-page="agent">
       <header className="ad-hero">
         <div className="ad-hero__identity">
-          <PeerAvatar name={preview} avatar={profile.avatar} size="h-14 w-14" textClass="text-xl" />
+          <PeerAvatar agentId={peer?.id} name={preview} avatar={profile.avatar} size="h-14 w-14" textClass="text-xl" />
           <div className="ad-hero__text">
             <div className="ad-hero__title">
               <h1>{preview}</h1>
@@ -717,7 +717,7 @@ export default function AgentDetail({ peerId: requestedPeerId }: { peerId: strin
               {tab === 'tts' && <TtsPanel agentId={peer.id} embedded />}
               {tab === 'autonomy' && <AutonomyPanel key={peer.id} agent={peer.id} />}
               {tab === 'anchor' && <PeerAnchorPanel peerId={peer.id} peerName={peer.name} notify={notify} />}
-              {tab === 'prompt' && <PromptsPanel peerId={peer.id} embedded />}
+              {tab === 'prompt' && <PromptsPanel key={peer.name} peerId={peer.id} embedded />}
             </div>
           </section>
         )}

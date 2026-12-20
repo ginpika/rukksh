@@ -6,10 +6,52 @@ import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class ChatToolDetailsTest {
     private final ObjectMapper om = new ObjectMapper();
+
+    @Test void expressionsReachAttachedStreamsButAreNeverReplayedOrStoredAsMessages() {
+        var live = new ChatLiveStore();
+        var run = live.start("s", 42, "question");
+        var first = new ArrayList<String>();
+        var late = new ArrayList<String>();
+        var event = Map.of("agentId", "alice", "expression", "curious");
+        assertTrue(live.attach("s", (name, data) -> {
+            if ("expression".equals(name)) assertEquals(event, data);
+            return first.add(name);
+        }));
+        live.expression(run, event);
+        assertTrue(live.attach("s", (name, data) -> late.add(name)));
+        var snapshot = live.finish(run, "answer");
+        live.expression(run, event);
+        assertEquals(List.of("snapshot", "expression", "done"), first);
+        assertEquals(List.of("snapshot", "done"), late);
+        assertTrue(snapshot.interims().isEmpty());
+        assertTrue(snapshot.trace().isEmpty());
+    }
+
+    @Test void removingReactionsKeepsToolPairsAcrossBatchesWithoutMutatingTheLiveExchange() throws Exception {
+        var rounds = om.readTree("""
+                [{"role":"assistant","tool_calls":[{"id":"a","function":{"name":"express"}}]},
+                 {"role":"tool","tool_call_id":"a","content":"shown"},
+                 {"role":"assistant","tool_calls":[{"id":"a","function":{"name":"read_file"}},
+                                                   {"id":"b","function":{"name":"express"}},
+                                                   {"id":"c","function":{"name":"read_file"}}]},
+                 {"role":"tool","tool_call_id":"a","content":"first"},
+                 {"role":"tool","tool_call_id":"b","content":"shown"},
+                 {"role":"tool","tool_call_id":"c","content":"last"}]
+                """);
+        var input = new ArrayList<com.fasterxml.jackson.databind.JsonNode>();
+        rounds.forEach(input::add);
+        var stored = ChatTraceCodec.writeRounds(om, input);
+        assertFalse(stored.contains("express"));
+        assertEquals("first", ChatTraceCodec.readToolResult(om, stored, 0));
+        assertEquals("last", ChatTraceCodec.readToolResult(om, stored, 1));
+        assertEquals(3, input.get(2).path("tool_calls").size());
+        assertNull(ChatTraceCodec.writeRounds(om, input.subList(0, 2)));
+    }
 
     @Test void sameNameCallsRemainIndependentAcrossReconnectResetAndFinish() {
         var live = new ChatLiveStore();

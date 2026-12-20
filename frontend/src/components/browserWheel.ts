@@ -1,7 +1,15 @@
 export type BrowserWheel = { x: number; y: number; deltaX: number; deltaY: number }
+export type BrowserViewportSize = { width: number; height: number }
+
+const DEFAULT_VIEWPORT: BrowserViewportSize = { width: 1280, height: 800 }
 
 /** Capture wheel input only over the screenshot, coalescing events into serial browser operations. */
-export function bindBrowserWheel(surface: HTMLElement, send: (wheel: BrowserWheel) => Promise<void>, delay = 80) {
+export function bindBrowserWheel(
+  surface: HTMLElement,
+  send: (wheel: BrowserWheel) => Promise<void>,
+  delay = 80,
+  getViewport: () => BrowserViewportSize = () => DEFAULT_VIEWPORT,
+) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending = false, disposed = false
   let deltaX = 0, deltaY = 0, x = 640, y = 400
@@ -24,13 +32,18 @@ export function bindBrowserWheel(surface: HTMLElement, send: (wheel: BrowserWhee
     const bounds = surface.getBoundingClientRect()
     if (!bounds.width || !bounds.height) return
     event.preventDefault()
-    // Images may be scaled by the responsive layout; Playwright uses the 1280 × 800 viewport.
-    x = Math.max(0, Math.min(1279, Math.round((event.clientX - bounds.left) * 1280 / bounds.width)))
-    y = Math.max(0, Math.min(799, Math.round((event.clientY - bounds.top) * 800 / bounds.height)))
-    const unitX = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.width : 1
-    const unitY = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1
-    deltaX = clamp(deltaX + event.deltaX * unitX * 1280 / bounds.width, 8000)
-    deltaY = clamp(deltaY + event.deltaY * unitY * 800 / bounds.height, 8000)
+    const vp = getViewport()
+    const vw = vp.width > 0 ? vp.width : DEFAULT_VIEWPORT.width
+    const vh = vp.height > 0 ? vp.height : DEFAULT_VIEWPORT.height
+    const scale = Math.min(bounds.width / vw, bounds.height / vh)
+    const contentW = vw * scale
+    const contentH = vh * scale
+    x = Math.max(0, Math.min(vw - 1, Math.round((event.clientX - bounds.left) * vw / contentW)))
+    y = Math.max(0, Math.min(vh - 1, Math.round((event.clientY - bounds.top) * vh / contentH)))
+    const unitX = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? contentW : 1
+    const unitY = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? contentH : 1
+    deltaX = clamp(deltaX + event.deltaX * unitX * vw / contentW, 8000)
+    deltaY = clamp(deltaY + event.deltaY * unitY * vh / contentH, 8000)
     schedule()
   }
   surface.addEventListener('wheel', wheel, { passive: false })

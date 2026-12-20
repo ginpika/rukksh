@@ -142,7 +142,7 @@ try {
     assert.deepEqual(nameWrites, ['星港 AI 工作台'])
     assert.equal(await page.locator('meta[name="application-name"]').getAttribute('content'), '星港 AI 工作台')
     assert.equal(await page.locator('meta[name="apple-mobile-web-app-title"]').getAttribute('content'), '星港 AI 工作台')
-    assert.match(await page.locator('link[rel="manifest"]').getAttribute('href'), /^\/api\/site\/manifest\.webmanifest\?v=\d+$/)
+    assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), '/api/site/manifest.webmanifest')
 
     // 2. Upload custom site icon
     await panel.locator('input[type="file"]').setInputFiles(sampleIconPath)

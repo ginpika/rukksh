@@ -84,6 +84,8 @@ export function upsertLiveBrowserView(view: LiveBrowserView): LiveBrowserSession
     muted: prev?.muted ?? false,
     elements: view.elements?.length ? view.elements : (prev?.elements ?? []),
     screenshot: view.screenshot ?? prev?.screenshot ?? null,
+    viewportWidth: view.viewportWidth ?? prev?.viewportWidth ?? 1280,
+    viewportHeight: view.viewportHeight ?? prev?.viewportHeight ?? 800,
     agentPulse: prev?.agentPulse ?? (view.lastActor === 'agent' ? 1 : 0),
     actionLog: appendLog(prev?.actionLog ?? [], entry),
   }
@@ -99,6 +101,23 @@ export function muteLiveBrowser(browserId: string, muted: boolean): void {
   const session = sessions.get(browserId)
   if (!session) return
   sessions.set(browserId, { ...session, muted })
+  emit()
+}
+
+export function patchLiveBrowserViewport(
+  browserId: string,
+  viewportWidth: number,
+  viewportHeight: number,
+  screenshot: string | null,
+): void {
+  const session = sessions.get(browserId)
+  if (!session) return
+  sessions.set(browserId, {
+    ...session,
+    viewportWidth,
+    viewportHeight,
+    screenshot: screenshot ?? session.screenshot,
+  })
   emit()
 }
 
@@ -149,6 +168,8 @@ export function applyBrowserEvent(event: BrowserEvent): void {
     lastX: event.x,
     lastY: event.y,
     updatedAt: event.at || Date.now(),
+    viewportWidth: event.viewportWidth ?? prev?.viewportWidth ?? 1280,
+    viewportHeight: event.viewportHeight ?? prev?.viewportHeight ?? 800,
     agentPulse: (prev?.agentPulse ?? 0) + (event.actor === 'agent' ? 1 : 0),
     actionLog: appendLog(prev?.actionLog ?? [], entry),
   }

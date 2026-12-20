@@ -26,27 +26,28 @@ const settingsPayload = {
   rerank: { mode: 'off', llmModelId: 'm1', model: '' },
 }
 
-async function renderMockPageJpeg(title, subtitle, accent, ctaLabel) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+async function renderMockPageJpeg(title, subtitle, accent, ctaLabel, width = 1280, height = 800) {
+  const ctx = await browser.newContext({ viewport: { width, height } })
   const p = await ctx.newPage()
+  const compact = width < 640
   await p.setContent(`
-    <!doctype html><html lang="zh"><body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc;color:#0f172a;">
-      <header style="display:flex;align-items:center;justify-content:space-between;padding:24px 56px;background:#fff;border-bottom:1px solid #e2e8f0;">
-        <div style="font-size:20px;font-weight:700;color:${accent};">${title}</div>
-        <nav style="display:flex;gap:28px;color:#475569;font-size:15px;"><span>文档</span><span>架构</span><span>发布说明</span></nav>
+    <!doctype html><html lang="zh"><body style="margin:0;min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc;color:#0f172a;">
+      <header style="display:flex;align-items:center;justify-content:space-between;padding:${compact ? '16px 18px' : '22px 44px'};background:#fff;border-bottom:1px solid #e2e8f0;">
+        <div style="font-size:${compact ? '16px' : '19px'};font-weight:700;color:${accent};">${title}</div>
+        <nav style="display:flex;gap:${compact ? '14px' : '24px'};color:#475569;font-size:${compact ? '13px' : '14px'};"><span>文档</span><span>架构</span><span>发布说明</span></nav>
       </header>
-      <main style="max-width:920px;margin:64px auto;padding:0 32px;">
-        <span style="display:inline-block;padding:6px 14px;border-radius:999px;background:${accent}18;color:${accent};font-size:13px;font-weight:600;">Live Playwright Viewport</span>
-        <h1 style="font-size:46px;line-height:1.15;margin:18px 0 16px;">${title}</h1>
-        <p style="font-size:20px;line-height:1.6;color:#475569;max-width:680px;">${subtitle}</p>
-        <div style="margin-top:34px;display:flex;gap:16px;">
-          <button style="padding:14px 28px;border:0;border-radius:10px;background:${accent};color:#fff;font-size:16px;font-weight:600;">${ctaLabel}</button>
-          <button style="padding:14px 24px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font-size:16px;">阅读摘要</button>
+      <main style="max-width:920px;margin:${compact ? '24px auto' : '44px auto'};padding:0 ${compact ? '18px' : '32px'};">
+        <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:${accent}18;color:${accent};font-size:12px;font-weight:600;">Live Playwright Viewport · ${width}×${height}</span>
+        <h1 style="font-size:${compact ? '28px' : '40px'};line-height:1.18;margin:14px 0 12px;">${title}</h1>
+        <p style="font-size:${compact ? '15px' : '18px'};line-height:1.6;color:#475569;max-width:680px;">${subtitle}</p>
+        <div style="margin-top:24px;display:flex;flex-wrap:wrap;gap:12px;">
+          <button style="padding:12px 24px;border:0;border-radius:10px;background:${accent};color:#fff;font-size:15px;font-weight:600;">${ctaLabel}</button>
+          <button style="padding:12px 20px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;color:#0f172a;font-size:15px;">阅读摘要</button>
         </div>
-        <div style="margin-top:52px;display:grid;grid-template-columns:repeat(3,1fr);gap:20px;">
-          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:22px;"><h3 style="margin:0 0 8px;">实时画面共享</h3><p style="margin:0;color:#64748b;font-size:14px;line-height:1.5;">用户与 Agent 在同一 Playwright 会话中实时协作。</p></div>
-          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:22px;"><h3 style="margin:0 0 8px;">双向动作可视</h3><p style="margin:0;color:#64748b;font-size:14px;line-height:1.5;">点击、滚动、输入与页面跳转实时推送到内置标签页。</p></div>
-          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:22px;"><h3 style="margin:0 0 8px;">安全只读隔离</h3><p style="margin:0;color:#64748b;font-size:14px;line-height:1.5;">默认只允许公开 GET 浏览，隐私切换即时生效。</p></div>
+        <div style="margin-top:34px;display:grid;grid-template-columns:${compact ? '1fr' : 'repeat(3,1fr)'};gap:16px;">
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px;"><h3 style="margin:0 0 6px;font-size:16px;">实时画面共享</h3><p style="margin:0;color:#64748b;font-size:13.5px;line-height:1.5;">用户与 Agent 在同一 Playwright 会话中实时协作。</p></div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px;"><h3 style="margin:0 0 6px;font-size:16px;">双向动作可视</h3><p style="margin:0;color:#64748b;font-size:13.5px;line-height:1.5;">点击、滚动、输入与页面跳转实时推送到内置标签页。</p></div>
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px;"><h3 style="margin:0 0 6px;font-size:16px;">安全只读隔离</h3><p style="margin:0;color:#64748b;font-size:13.5px;line-height:1.5;">默认只允许公开 GET 浏览，隐私切换即时生效。</p></div>
         </div>
       </main>
     </body></html>
@@ -56,19 +57,33 @@ async function renderMockPageJpeg(title, subtitle, accent, ctaLabel) {
   return buf.toString('base64')
 }
 
+const mockJpegCache = new Map()
+async function cachedMockJpeg(kind, width, height) {
+  const key = `${kind}:${width}x${height}`
+  if (mockJpegCache.has(key)) return mockJpegCache.get(key)
+  const jpeg = kind === 'agent'
+    ? await renderMockPageJpeg(
+        'Rukksh Architecture Guide',
+        'Agent 正在自动检索并定位关键段落，用户可以实时观看操作光标并随时接管。',
+        '#0d9488',
+        '查看架构文档',
+        width,
+        height,
+      )
+    : await renderMockPageJpeg(
+        'Example Docs · AI 随行网页',
+        '用户直接点击 + 号在内置窗口中打开此页面，并开启 AI 随行让 Agent 随时阅读与操作。',
+        '#2563eb',
+        '查看核心章节',
+        width,
+        height,
+      )
+  mockJpegCache.set(key, jpeg)
+  return jpeg
+}
+
 try {
-  const userPageJpeg = await renderMockPageJpeg(
-    'Example Docs · AI 随行网页',
-    '用户直接点击 + 号在内置窗口中打开此页面，并开启 AI 随行让 Agent 随时阅读与操作。',
-    '#2563eb',
-    '查看核心章节',
-  )
-  const agentPageJpeg = await renderMockPageJpeg(
-    'Rukksh Architecture Guide',
-    'Agent 正在自动检索并定位关键段落，用户可以实时观看操作光标并随时接管。',
-    '#0d9488',
-    '查看架构文档',
-  )
+  const agentPageJpeg = await cachedMockJpeg('agent', 1280, 800)
 
   const project = { id: 'proj1', name: 'Rukksh 重构', status: 'active', kind: 'software', note: '', createdAt: Date.now(), updatedAt: Date.now() }
   const todo = { id: 't1', title: '确认内部窗口导航', note: '', projectId: project.id, projectName: project.name,
@@ -78,7 +93,7 @@ try {
     opens: [],
     interacts: [],
     sharings: [],
-    chatPrompts: [],
+    viewports: [],
   }
   let sseDeliverMode = 'idle'
 
@@ -143,14 +158,38 @@ try {
       const body = JSON.parse(req.postData() || '{}')
       recorded.opens.push(body)
       const id = body.browserId || 'user-tab-1'
+      const viewportWidth = body.viewportWidth || 1280
+      const viewportHeight = body.viewportHeight || 800
+      const screenshot = await cachedMockJpeg('user', viewportWidth, viewportHeight)
       const view = {
         browserId: id, chatSessionId: body.chatSessionId ?? 's1', ownerKind: 'user', agentId: null,
         shared: body.shared ?? true, url: body.url, title: 'Example Docs', elements: [],
-        blocked: false, screenshot: userPageJpeg, lastAction: 'open',
+        blocked: false, screenshot, lastAction: 'open',
         lastDetail: `打开 ${body.url}`, lastActor: 'user', lastX: null, lastY: null, updatedAt: Date.now(),
+        viewportWidth, viewportHeight,
       }
       liveStore.set(id, view)
       return json(view)
+    }
+    const viewportMatch = /^\/api\/web\/browser\/([^/]+)\/viewport$/.exec(p)
+    if (viewportMatch && req.method() === 'PATCH') {
+      const id = decodeURIComponent(viewportMatch[1])
+      const body = JSON.parse(req.postData() || '{}')
+      const width = Math.max(320, Math.min(2560, Math.round(body.width || 1280)))
+      const height = Math.max(240, Math.min(1600, Math.round(body.height || 800)))
+      recorded.viewports.push({ id, width, height, streaming: url.searchParams.get('streaming') === 'true' })
+      const existing = liveStore.get(id)
+      if (!existing) return route.fulfill({ status: 400, json: { error: '会话不存在' } })
+      if (!browser.isConnected()) return route.abort()
+      const screenshot = await cachedMockJpeg(existing.ownerKind === 'agent' ? 'agent' : 'user', width, height)
+      const next = {
+        ...existing,
+        screenshot,
+        viewportWidth: width,
+        viewportHeight: height,
+      }
+      liveStore.set(id, next)
+      return json(next)
     }
     const interactMatch = /^\/api\/web\/browser\/([^/]+)\/interact$/.exec(p)
     if (interactMatch && req.method() === 'POST') {
@@ -226,7 +265,26 @@ try {
     if (p === '/api/search') return json({ query: 'notes', graph: { nodes: [], edges: [] }, hits: [
       { kind: 'doc', title: '架构笔记', source: 'doc', sourceRef: 'doc:1', url: 'arch-notes', matched: [] },
     ] })
-    if (p === '/api/articles') return json({ total: 1, items: [{ url: 'arch-notes', title: '架构笔记', summary: '内部窗口设计说明', updatedAt: Date.now() }] })
+    if (p === '/api/articles') return json({
+      total: 3,
+      items: [
+        { url: 'arch-notes', title: '架构笔记', summary: '内部窗口设计说明', createdAt: Date.parse('2026-12-20T08:00:00Z'), updatedAt: Date.now() },
+        { url: 'context-engine', title: '上下文引擎与窗口准入笔记', summary: '微压缩与缓存锚点记录', createdAt: Date.parse('2026-12-18T10:30:00Z'), updatedAt: Date.now() },
+        { url: 'memory-tiers', title: '三类记忆分层设计', summary: '短期、会话与长期沉淀策略', createdAt: Date.parse('2026-12-16T14:20:00Z'), updatedAt: Date.now() },
+      ],
+    })
+    if (p === '/api/web/snapshots') return json([
+      {
+        id: 'snap-1', docId: 101, url: 'https://docs.example.com/architecture', title: 'Web Co-Browsing Architecture',
+        author: '', publishedAt: '', capturedAt: Date.parse('2026-12-19T12:00:00Z'), savedAt: Date.parse('2026-12-19T12:00:00Z'),
+        contentHash: 'h1', summary: '', rationale: '', claims: [], model: '', warnings: [], indexStatus: 'ready', enabled: true, sourceHtml: '', html: '',
+      },
+      {
+        id: 'snap-2', docId: 102, url: 'https://sqlite.org/fts5.html', title: 'SQLite FTS5 Full-Text Search',
+        author: '', publishedAt: '', capturedAt: Date.parse('2026-12-15T09:00:00Z'), savedAt: Date.parse('2026-12-15T09:00:00Z'),
+        contentHash: 'h2', summary: '', rationale: '', claims: [], model: '', warnings: [], indexStatus: 'ready', enabled: true, sourceHtml: '', html: '',
+      },
+    ])
     if (p === '/api/articles/arch-notes') return json({ url: 'arch-notes', title: '架构笔记', summary: '内部窗口设计说明', markdown: '# 架构笔记\n\n标签页管理测试内容。', updatedAt: Date.now() })
     if (p.endsWith('/prompts')) return json({ categories: [] })
     if (p.endsWith('/tts')) return json({ profileId: null })
@@ -322,12 +380,35 @@ try {
   assert.equal(await dashboardHome.locator('svg').count(), 1)
   assert.equal(await tabRegion.locator('.dash-tab').count(), 0)
   await tabRegion.getByRole('button', { name: '打开新网页标签' }).click()
-  await win.getByRole('heading', { name: '在内置浏览器中与 AI 一起浏览' }).waitFor()
+  const startUrlInput = win.getByRole('textbox', { name: '输入网页地址' })
+  await startUrlInput.waitFor()
   assert.equal(await dashboardHome.getAttribute('aria-current'), null)
+  const newTabText = await win.locator('.cb-start').innerText()
+  assert.doesNotMatch(
+    newTabText,
+    /Playwright 实时互联|在内置浏览器中与 AI 一起浏览|在这里打开的网页默认开启|常用站点|Dashboard 模块|中文维基百科|Agent 可阅读与协助操作/,
+    'minimalist new tab page should omit promotional badge, hero copy, card subtitles, and redundant module chips',
+  )
+  assert.deepEqual(
+    await win.locator('.cb-start__sites .cb-site-link').allInnerTexts(),
+    ['Wikipedia', 'GitHub', 'MDN', 'Hacker News'],
+  )
+  const draftShare = win.locator('.cb-share-chip')
+  assert.equal(await draftShare.getAttribute('aria-pressed'), 'true')
+  await draftShare.click()
+  assert.equal(await draftShare.getAttribute('aria-pressed'), 'false')
+  await draftShare.click()
+  assert.equal(await draftShare.getAttribute('aria-pressed'), 'true')
   await page.screenshot({ path: path.join(output, '02-browser-new-tab-light.png'), animations: 'disabled' })
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'dark' })
+  await page.screenshot({ path: path.join(output, '02-browser-new-tab-dark.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true)
+  await page.screenshot({ path: path.join(output, '02-browser-new-tab-390-dark.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 1440, height: 920 })
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'light' })
 
   // 4. Enter URL -> opens live Playwright webpage and replaces draft tab in-place.
-  const startUrlInput = win.getByRole('textbox', { name: '输入网页地址' })
   await startUrlInput.fill('example.com/docs')
   await win.getByRole('button', { name: '打开网页' }).click()
   await tabRegion.getByRole('button', { name: 'Example Docs', exact: true }).waitFor()
@@ -339,20 +420,50 @@ try {
   assert.equal(await externalLink.getAttribute('target'), '_blank')
   assert.match(await externalLink.getAttribute('rel'), /noreferrer/)
 
-  // Click live viewport image -> forwards mapped Playwright coordinates.
+  // Verify bottom copilot dock is removed and webpage renders full-bleed with no inner container.
+  assert.equal(await win.locator('.cb-dock, .cb-stage-wrap, .cb-viewport').count(), 0)
+  assert.equal(await win.getByRole('button', { name: '总结当前页面' }).count(), 0)
+  assert.equal(await win.getByRole('textbox', { name: '让 AI 随行阅读或操作当前网页' }).count(), 0)
+
+  // Click live viewport image -> forwards mapped Playwright coordinates and spans full pane below toolbar.
   const liveImg = win.locator('.cb-viewport__img')
   await liveImg.waitFor()
+  const fullBleed = await win.locator('.cb-pane').evaluate(pane => {
+    const toolbar = pane.querySelector('.cb-toolbar')?.getBoundingClientRect()
+    const stageEl = pane.querySelector('.cb-stage')
+    const stage = stageEl?.getBoundingClientRect()
+    const img = pane.querySelector('.cb-viewport__img')?.getBoundingClientRect()
+    const pr = pane.getBoundingClientRect()
+    const stageStyle = stageEl ? getComputedStyle(stageEl) : null
+    return {
+      pane: { left: pr.left, right: pr.right, bottom: pr.bottom },
+      toolbarBottom: toolbar?.bottom ?? 0,
+      stage: stage ? { left: stage.left, top: stage.top, right: stage.right, bottom: stage.bottom, width: stage.width, height: stage.height } : null,
+      img: img ? { left: img.left, top: img.top, right: img.right, bottom: img.bottom, width: img.width, height: img.height } : null,
+      stagePadding: stageStyle ? stageStyle.padding : null,
+    }
+  })
+  assert.ok(fullBleed.stage && fullBleed.img, 'stage and webpage image must be present')
+  assert.equal(fullBleed.stagePadding, '0px', 'stage must have zero padding so webpage renders edge-to-edge')
+  assert.ok(Math.abs(fullBleed.stage.left - fullBleed.pane.left) <= 1, 'stage left must align flush with pane')
+  assert.ok(Math.abs(fullBleed.stage.right - fullBleed.pane.right) <= 1, 'stage right must align flush with pane')
+  assert.ok(Math.abs(fullBleed.stage.top - fullBleed.toolbarBottom) <= 1, 'stage top must sit directly below toolbar')
+  assert.ok(Math.abs(fullBleed.stage.bottom - fullBleed.pane.bottom) <= 1, 'stage bottom must reach pane bottom')
+  assert.ok(Math.abs(fullBleed.img.left - fullBleed.stage.left) <= 1 && Math.abs(fullBleed.img.right - fullBleed.stage.right) <= 1, 'webpage image must span full stage width')
+  assert.ok(Math.abs(fullBleed.img.top - fullBleed.stage.top) <= 1 && Math.abs(fullBleed.img.bottom - fullBleed.stage.bottom) <= 1, 'webpage image must span full stage height')
+
   const imgBox = await liveImg.boundingBox()
   assert.ok(imgBox && imgBox.width > 300, 'live browser viewport image must render')
   await liveImg.click({ position: { x: Math.round(imgBox.width * 0.4), y: Math.round(imgBox.height * 0.5) } })
   assert.equal(recorded.interacts.length, 1)
   assert.equal(recorded.interacts[0].action, 'click')
   assert.equal(recorded.interacts[0].streaming, false)
-  assert.ok(recorded.interacts[0].x >= 480 && recorded.interacts[0].x <= 540)
+  const expectedClickX = Math.round((recorded.opens[0].viewportWidth || 1280) * 0.4)
+  assert.ok(Math.abs(recorded.interacts[0].x - expectedClickX) <= 12, `expected click x near ${expectedClickX}, got ${recorded.interacts[0].x}`)
 
   async function checkFloatingError(name) {
     await liveImg.evaluate(img => img.decode())
-    const geometry = () => win.locator('.cb-toolbar, .cb-stage-wrap, .cb-viewport__img, .cb-dock')
+    const geometry = () => win.locator('.cb-toolbar, .cb-stage, .cb-viewport__img')
       .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))
     const before = await geometry()
     await page.route('**/user-tab-1/interact*', route => route.fulfill({
@@ -380,14 +491,34 @@ try {
   await win.getByRole('button', { name: '仅自己可见', exact: true }).click()
   await win.getByRole('button', { name: 'AI 随行', exact: true }).waitFor()
   assert.equal(recorded.sharings.at(-1)?.shared, true)
-
-  // Ask AI directly from the inline Co-Browse Copilot dock -> shows streaming answer right in the tab!
-  const copilotInput = win.getByRole('textbox', { name: '让 AI 随行阅读或操作当前网页' })
-  await copilotInput.fill('帮我总结这个页面的三大特性')
-  await win.getByRole('button', { name: '发送 AI 随行指令' }).click()
-  await win.getByText(/实时画面共享、双向动作可视与安全只读隔离/).waitFor()
-  assert.ok(recorded.chatPrompts[0]?.input?.includes('browser_id=user-tab-1'))
   await page.screenshot({ path: path.join(output, '03-browser-user-copilot-light.png'), animations: 'disabled' })
+
+  // Maximize Dashboard window while viewing webpage -> viewport must resize to full 1440px width and restore cleanly.
+  const maxSync = page.waitForResponse(res => res.url().includes('/user-tab-1/viewport') && res.status() === 200)
+  await win.getByRole('button', { name: '最大化窗口' }).click()
+  await maxSync
+  await liveImg.evaluate(img => img.decode())
+  const maxBounds = await win.locator('.cb-pane').evaluate(pane => {
+    const stage = pane.querySelector('.cb-stage')?.getBoundingClientRect()
+    const img = pane.querySelector('.cb-viewport__img')
+    const imgRect = img?.getBoundingClientRect()
+    return {
+      stageWidth: stage?.width ?? 0,
+      imgWidth: imgRect?.width ?? 0,
+      naturalWidth: img instanceof HTMLImageElement ? img.naturalWidth : 0,
+      naturalHeight: img instanceof HTMLImageElement ? img.naturalHeight : 0,
+    }
+  })
+  assert.ok(maxBounds.stageWidth >= 1435, `maximized stage must span full viewport width, got ${maxBounds.stageWidth}`)
+  assert.ok(maxBounds.imgWidth >= 1435, `maximized webpage img must span full width, got ${maxBounds.imgWidth}`)
+  assert.ok(maxBounds.naturalWidth >= 1435, `maximized Playwright screenshot must re-render at full width, got ${maxBounds.naturalWidth}`)
+  await page.screenshot({ path: path.join(output, '03b-browser-maximized-light.png'), animations: 'disabled' })
+  const restoreSync = page.waitForResponse(res => res.url().includes('/user-tab-1/viewport') && res.status() === 200)
+  await win.getByRole('button', { name: '还原窗口大小' }).click()
+  await restoreSync
+  await liveImg.evaluate(img => img.decode())
+  const restoredWidth = await liveImg.evaluate(img => img instanceof HTMLImageElement ? img.naturalWidth : 0)
+  assert.ok(restoredWidth < 900, `restored Playwright screenshot must shrink back to normal window width, got ${restoredWidth}`)
 
   // 5. Also verify multi-tab Dashboard modules & quick menu ("更多标签页操作") still work cleanly.
   await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
@@ -501,8 +632,10 @@ try {
   await page.screenshot({ path: path.join(output, '04-home-live-ai-pill.png'), animations: 'disabled' })
 
   // Click live pill -> opens Dashboard window straight onto the Agent's live tab with animated AI cursor!
+  const agentViewportSync = page.waitForResponse(res => res.url().includes('/agent-tab-9/viewport') && res.status() === 200)
   await livePill.click()
   await win.waitFor()
+  await agentViewportSync
   await win.locator('[data-ai-cursor="true"]').waitFor()
   await win.getByText('AI 动作：点击「查看架构文档」').waitFor()
   assert.equal(await externalLink.getAttribute('href'), 'https://docs.rukksh.test/watch?v=public')
@@ -527,7 +660,10 @@ try {
   assert.equal(await win.evaluate(el => el.classList.contains('is-maximized')), false)
 
   await page.setViewportSize({ width: 390, height: 844 })
+  const mobileViewportSync = page.waitForResponse(res => res.url().includes('/user-tab-1/viewport') && res.status() === 200)
   await tabRegion.getByRole('button', { name: 'Example Docs', exact: true }).click()
+  await mobileViewportSync
+  assert.ok(recorded.viewports.some(v => v.id === 'user-tab-1' && v.width <= 392 && v.height >= 600), 'mobile viewport must sync to full narrow stage')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true)
   await page.screenshot({ path: path.join(output, '07-browser-mobile-dark.png'), animations: 'disabled' })
   await checkFloatingError('browser-error-mobile-dark.png')
@@ -598,7 +734,12 @@ try {
   await page.evaluate(() => { document.documentElement.dataset.scheme = 'dark' })
   await grid.locator('a[href="#/multi-agent/analyst"]').click()
   await win.getByRole('heading', { name: '提示词与上下文' }).waitFor()
-  await win.locator('.dash-win__crumb a').click()
+  assert.equal(await win.locator('.dash-win__crumbbar').count(), 0)
+  await page.screenshot({ path: path.join(output, '09-agent-detail-dark.png'), animations: 'disabled' })
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'light' })
+  await page.screenshot({ path: path.join(output, '09-agent-detail-light.png'), animations: 'disabled' })
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'dark' })
+  await tabRegion.getByRole('button', { name: '智能体', exact: true }).click()
   await grid.waitFor()
   await dashboardHome.press('Enter')
   await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
@@ -610,6 +751,7 @@ try {
   await filter.fill('项目列表')
   await filter.press('Enter')
   await win.locator('.work-projects__row').click()
+  assert.equal(await win.locator('.dash-win__crumbbar').count(), 0)
   const projectLink = win.locator('a[href="#/?groupProject=proj1"]')
   await projectLink.waitFor()
   await dashboardHome.click()
@@ -652,7 +794,129 @@ try {
   await page.goto(bareUrl)
   await page.locator('.sl-agents__dashboard').click()
   await launcher.getByRole('link', { name: '知识库' }).click()
-  await win.locator('a[href="#/articles"]').click()
+  const knowledgeHub = win.locator('.kn-hub')
+  await knowledgeHub.waitFor()
+  // Distinct from Dashboard's centered icon launcher: uses top-aligned workspace layout, not .dash-launcher.
+  assert.equal(await win.locator('[data-page="knowledge"] .dash-launcher').count(), 0)
+  await knowledgeHub.getByRole('heading', { name: '知识库', exact: true }).waitFor()
+  await knowledgeHub.locator('.kn-hub__row', { hasText: '架构笔记' }).waitFor()
+  const knowledgeDir = knowledgeHub.getByRole('navigation', { name: '知识库目录' })
+  assert.deepEqual(
+    await knowledgeDir.locator('.kn-hub__tile-body strong').allInnerTexts(),
+    ['文档', '网页快照', '知识图谱'],
+  )
+  assert.deepEqual(
+    await knowledgeDir.locator('.kn-hub__tile-body span').allInnerTexts(),
+    ['3 篇', '2 条', '实体关系'],
+  )
+  assert.equal(await knowledgeHub.locator('.kn-hub__actions a[href="#/import"]').count(), 1)
+  assert.equal(await knowledgeHub.locator('.kn-hub__actions a[href="#/analyze"]').count(), 1)
+  const knowledgeText = await knowledgeHub.innerText()
+  assert.doesNotMatch(
+    knowledgeText,
+    /从一份资料开始|收集、阅读与整理|浏览与探索|收集与加工|回到已有的知识|为知识库添入新的内容|翻阅已保存的文档|进入/,
+    'minimalist knowledge workspace should omit marketing copy, group subtitles, descriptions, and enter arrows',
+  )
+  const checkKnowledgeGrid = async count => {
+    const layout = await knowledgeDir.evaluate(el => ({
+      columns: getComputedStyle(el).gridTemplateColumns.split(' ').length,
+      overflow: el.scrollWidth - el.clientWidth,
+    }))
+    assert.equal(layout.columns, count)
+    assert.ok(layout.overflow <= 1)
+  }
+  await checkKnowledgeGrid(3)
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'light' })
+  await page.screenshot({ path: path.join(output, '10-knowledge-1440-light.png'), animations: 'disabled' })
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'dark' })
+  await page.screenshot({ path: path.join(output, '10-knowledge-1440-dark.png'), animations: 'disabled' })
+  // Switch recent feed tab to snapshots and verify rows render cleanly.
+  await knowledgeHub.getByRole('tab', { name: '最近快照', exact: true }).click()
+  await knowledgeHub.locator('.kn-hub__row', { hasText: 'Web Co-Browsing Architecture' }).waitFor()
+  await knowledgeHub.getByRole('tab', { name: '最近文档', exact: true }).click()
+  await knowledgeHub.locator('.kn-hub__row', { hasText: '架构笔记' }).waitFor()
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await checkKnowledgeGrid(1)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true)
+    if (width === 390) {
+      await page.screenshot({ path: path.join(output, '10-knowledge-390-dark.png'), animations: 'disabled' })
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 920 })
+  await knowledgeDir.locator('a[href="#/articles"]').click()
+  await tabRegion.getByRole('button', { name: '文档', exact: true }).waitFor()
+
+  // Verify tab right-click context menu: close tabs to the right & close other tabs.
+  const openQuickTool = async label => {
+    await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
+    await quickMenu.waitFor()
+    await quickMenu.getByRole('menuitem', { name: label, exact: true }).click()
+  }
+  await openQuickTool('系统设置')
+  await openQuickTool('IDE')
+  const tabTitles = () => tabRegion.locator('.dash-tab__title').allTextContents()
+  assert.deepEqual(await tabTitles(), ['Example Docs', '知识库', '文档', '系统设置', 'IDE'])
+
+  const tabMenu = page.getByRole('menu', { name: '标签页操作' })
+  const closeRightItem = tabMenu.getByRole('menuitem', { name: '关闭右侧标签页', exact: true })
+  const closeOtherItem = tabMenu.getByRole('menuitem', { name: '关闭其他标签页', exact: true })
+
+  // Rightmost tab: close-right disabled, close-other enabled, Escape closes menu without closing window.
+  await tabRegion.getByRole('button', { name: 'IDE', exact: true }).click({ button: 'right' })
+  await tabMenu.waitFor()
+  assert.equal(await closeRightItem.isDisabled(), true)
+  assert.equal(await closeOtherItem.isDisabled(), false)
+  await page.keyboard.press('Escape')
+  await tabMenu.waitFor({ state: 'detached' })
+  assert.equal(await win.isVisible(), true)
+
+  // Inactive middle tab: both enabled; capture light, dark, and 390px clamped screenshots.
+  await tabRegion.getByRole('button', { name: '文档', exact: true }).click({ button: 'right' })
+  await tabMenu.waitFor()
+  assert.equal(await closeRightItem.isDisabled(), false)
+  assert.equal(await closeOtherItem.isDisabled(), false)
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'light' })
+  await page.screenshot({ path: path.join(output, '11-tab-context-menu-light.png'), animations: 'disabled' })
+  await page.evaluate(() => { document.documentElement.dataset.scheme = 'dark' })
+  await page.screenshot({ path: path.join(output, '11-tab-context-menu-dark.png'), animations: 'disabled' })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await tabMenu.waitFor({ state: 'detached' })
+  await tabRegion.getByRole('button', { name: '文档', exact: true }).click({ button: 'right' })
+  await tabMenu.waitFor()
+  const narrowMenuBox = await tabMenu.boundingBox()
+  assert.ok(narrowMenuBox && narrowMenuBox.x >= 8 && narrowMenuBox.x + narrowMenuBox.width <= 390 - 8,
+    `context menu must clamp inside 390px viewport, got ${JSON.stringify(narrowMenuBox)}`)
+  await page.screenshot({ path: path.join(output, '11-tab-context-menu-390-dark.png'), animations: 'disabled' })
+
+  // Click "关闭右侧标签页" on inactive "文档" -> closes 系统设置 & 用量与统计, keeps left Playwright tab, activates 文档.
+  await closeRightItem.click()
+  await tabMenu.waitFor({ state: 'detached' })
+  assert.deepEqual(await tabTitles(), ['Example Docs', '知识库', '文档'])
+  assert.equal(await tabRegion.getByRole('button', { name: '文档', exact: true }).getAttribute('aria-current'), 'page')
+  assert.equal(recorded.interacts.some(i => i.id === 'user-tab-1' && i.action === 'close'), false)
+
+  // Restore desktop viewport, open 系统设置 again, right-click inactive 文档 -> "关闭其他标签页" closes left Playwright tab too.
+  await page.setViewportSize({ width: 1440, height: 920 })
+  await openQuickTool('系统设置')
+  assert.deepEqual(await tabTitles(), ['Example Docs', '知识库', '文档', '系统设置'])
+  await tabRegion.getByRole('button', { name: '文档', exact: true }).click({ button: 'right' })
+  await tabMenu.waitFor()
+  await closeOtherItem.click()
+  await tabMenu.waitFor({ state: 'detached' })
+  assert.deepEqual(await tabTitles(), ['文档'])
+  assert.equal(await tabRegion.getByRole('button', { name: '文档', exact: true }).getAttribute('aria-current'), 'page')
+  assert.equal(recorded.interacts.some(i => i.id === 'user-tab-1' && i.action === 'close'), true)
+
+  // Sole remaining tab: both items disabled; outside click dismisses menu.
+  await tabRegion.getByRole('button', { name: '文档', exact: true }).click({ button: 'right' })
+  await tabMenu.waitFor()
+  assert.equal(await closeRightItem.isDisabled(), true)
+  assert.equal(await closeOtherItem.isDisabled(), true)
+  await win.locator('.dash-win__pane').click({ position: { x: 40, y: 40 } })
+  await tabMenu.waitFor({ state: 'detached' })
+
   await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
   await quickMenu.getByRole('menuitem', { name: /关闭全部标签/ }).click()
   await win.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
@@ -666,13 +930,16 @@ try {
   const result = page.getByRole('link', { name: '架构笔记' })
   await result.click()
   await win.getByText('标签页管理测试内容。').waitFor()
-  await win.locator('.dash-win__crumb a[href="#/articles"]').click()
-  await win.locator('.kn-row').waitFor()
+  assert.equal(await win.locator('.dash-win__crumbbar').count(), 0)
+  await win.locator('a.kn-article__back[href="#/articles"]').click()
+  await win.locator('.kn-row').first().waitFor()
+  assert.equal(await win.locator('.dash-win__crumbbar').count(), 0)
   await page.keyboard.press('Escape')
   await win.waitFor({ state: 'detached' })
   assert.equal(page.url(), searchUrl)
   await result.waitFor()
   assert.deepEqual(errors, [])
+  await context.unrouteAll({ behavior: 'ignoreErrors' })
   await context.close()
   console.log('Dashboard internal window + built-in Playwright AI co-browsing end-to-end checks passed.')
 } finally {

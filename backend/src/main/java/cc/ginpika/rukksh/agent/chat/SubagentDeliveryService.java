@@ -9,7 +9,7 @@ import cc.ginpika.rukksh.agent.chat.turn.TurnStore;
 import cc.ginpika.rukksh.agent.chat.turn.TurnTrigger;
 import cc.ginpika.rukksh.agent.context.ChatProtocol;
 import cc.ginpika.rukksh.agent.subagent.SubagentScope;
-import cc.ginpika.rukksh.ai.core.prompt.PromptService;
+import cc.ginpika.rukksh.agent.member.AgentPromptService;
 import cc.ginpika.rukksh.ai.core.prompt.block.SubagentSummaryBlock;
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
 import cc.ginpika.rukksh.config.ContextProps;
@@ -57,7 +57,7 @@ public class SubagentDeliveryService {
     /** Turn 正本：子代理投回也要落一条 Turn，历史配对才完整 */
     private final TurnStore turnStore;
     private final ObjectMapper om;
-    private final PromptService prompts;
+    private final AgentPromptService prompts;
     private final SessionEventBus events;
     private final SubagentSynthesis synthesizer;
     private final SubagentScope scope;
@@ -74,7 +74,7 @@ public class SubagentDeliveryService {
     public SubagentDeliveryService(SettingsService settings, OpenAiChatClient client,
                                    HubSessionStore sessions, ChatMessageStore messages,
                                    TurnStore turnStore,
-                                   ObjectMapper om, PromptService prompts, SessionEventBus events,
+                                   ObjectMapper om, AgentPromptService prompts, SessionEventBus events,
                                    SubagentSynthesis synthesizer, SubagentScope scope,
                                    ContextProps contextProps, TransactionTemplate transactions) {
         this.settings = settings;
@@ -114,7 +114,7 @@ public class SubagentDeliveryService {
         }
         if (scope.retracted(event.execId())) return;
         ModelTarget target = settings.resolveChatModel(row.modelId());
-        ChatDtos.SubagentBrief brief = brief(target, event, report);
+        ChatDtos.SubagentBrief brief = brief(target, ChatSessionService.ownerOf(row.agentId()), event, report);
         if (!Boolean.TRUE.equals(transactions.execute(tx -> {
             if (scope.retracted(event.execId()) || sessions.findById(row.id()).isEmpty()) return false;
             recordReport(row.id(), body, ChatMessageStore.KIND_SUBAGENT, writeBrief(brief));
@@ -186,7 +186,7 @@ public class SubagentDeliveryService {
             return;
         }
         var resolved = SettingsService.ResolvedModel.resolve(settings, row.modelId());
-        String summary = synthesizer.synthesizeScoped(resolved.target(), prompts.chatSystem(row.promptId()),
+        String summary = synthesizer.synthesizeScoped(resolved.target(), ChatContextService.systemFor(prompts, row, row.promptId()),
                 resolved.contextWindow(), contextProps.outputReserve(resolved.target()), reports);
         var metadata = om.createObjectNode().put("runId", event.runId());
         var execIds = metadata.putArray("execIds");
@@ -250,7 +250,7 @@ public class SubagentDeliveryService {
     /** 合成器的上下文基底：system + 本会话最近有界历史（避免长会话全量灌入撑爆上下文窗口） */
     private List<OpenAiChatClient.ChatMessage> synthesisContext(HubRow row) {
         List<OpenAiChatClient.ChatMessage> msgs = new ArrayList<>();
-        msgs.add(new OpenAiChatClient.ChatMessage("system", prompts.chatSystem(row.promptId())));
+        msgs.add(new OpenAiChatClient.ChatMessage("system", ChatContextService.systemFor(prompts, row, row.promptId())));
         List<MessageRow> eligible = messages.listBySession(row.id()).stream()
                 .filter(this::legacySynthesisEligible).toList();
         int from = Math.max(0, eligible.size() - 16);
@@ -286,7 +286,7 @@ public class SubagentDeliveryService {
     }
 
     /** 气泡的标题与摘要：让模型把长报告压成一张卡片；未完成或摘要生成失败时本地兜底，绝不让投回失败 */
-    private ChatDtos.SubagentBrief brief(ModelTarget target, SubagentReportEvent event, String report) {
+    private ChatDtos.SubagentBrief brief(ModelTarget target, String agentId, SubagentReportEvent event, String report) {
         if (!"done".equals(event.status())) {
             return new ChatDtos.SubagentBrief(event.title(), failedText(event.error()),
                     event.status(), event.execId());
@@ -294,7 +294,7 @@ public class SubagentDeliveryService {
         try {
             String cardJson = client.chat(target, List.of(
                     new OpenAiChatClient.ChatMessage("system",
-                            prompts.resolve(SubagentSummaryBlock.KEY)),
+                            prompts.resolve(agentId, SubagentSummaryBlock.KEY)),
                     new OpenAiChatClient.ChatMessage("user", report)),
                     TokenUsageService.SOURCE_SUBAGENT).content();
             JsonNode card = om.readTree(stripJsonFence(cardJson));

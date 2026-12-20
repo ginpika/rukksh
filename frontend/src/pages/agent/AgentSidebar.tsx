@@ -4,11 +4,12 @@ import type { MaPeer, Project } from '../../api/client'
 import type { GroupView } from '../../api/groups'
 import { CORE_AGENT_ID, isCodingAgent } from '../../api/agentRuntime'
 import { siteIconHref, useSiteSettings } from '../../site/siteStore'
-import PeerAvatar from '../../components/PeerAvatar'
+import LiveAgentAvatar, { type AvatarActivity } from '../../components/LiveAgentAvatar'
+import { chatScope } from '../../components/agentExpressions'
 import GroupAvatar from './GroupAvatar'
 import './agentSidebar.css'
 
-export type AgentPreview = { lastInteractionAt: number; text?: string; unread?: boolean; running?: boolean }
+export type AgentPreview = { sessionId: string; lastInteractionAt: number; text?: string; unread?: boolean; running?: boolean }
 
 type Props = {
   mainAgent: MaPeer | null
@@ -19,6 +20,8 @@ type Props = {
   selectedAgentId: string | null
   selectedGroupId: string | null
   previews: Record<string, AgentPreview>
+  sessionId: string | null
+  avatarActivity: AvatarActivity
   loading: boolean
   error: boolean
   groupsLoading: boolean
@@ -122,6 +125,8 @@ export default function AgentSidebar({
   selectedAgentId,
   selectedGroupId,
   previews,
+  sessionId,
+  avatarActivity,
   loading,
   error,
   groupsLoading,
@@ -147,6 +152,12 @@ export default function AgentSidebar({
   const mainIcon = mainAgent?.avatar || siteIconHref(site, '/icon-128x128.png')
   const mainPreview = previews[CORE_AGENT_ID]
   const mainSelected = activeMode === 'agent' && selectedAgentId === null
+  function motion(selected: boolean, preview?: AgentPreview) {
+    const id = selected ? sessionId : preview?.sessionId
+    const activity: AvatarActivity = selected ? avatarActivity
+      : preview?.running ? 'thinking' : preview?.unread ? 'notify' : 'idle'
+    return { scope: id ? chatScope(id) : null, activity, animateIdle: selected, direction: 'right' as const }
+  }
   const conversations = [
     ...agents.map(agent => ({ agent, lastInteractionAt: previews[agent.id]?.lastInteractionAt ?? 0 })),
     ...groups.map(group => ({ group, lastInteractionAt: group.lastInteractionAt ?? group.updatedAt ?? group.createdAt ?? 0 })),
@@ -188,7 +199,7 @@ export default function AgentSidebar({
         onClick={() => onSelectAgent(null)}
       >
         <span className="sl-agents__primary-picture">
-          <img src={mainIcon} width="56" height="56" alt="" className={mainAgent?.avatar || site.customIcon ? 'is-custom' : ''} />
+          <LiveAgentAvatar agentId={CORE_AGENT_ID} avatar={mainIcon} size={56} {...motion(mainSelected, mainPreview)} />
           <span className="sl-agents__primary-badge" title="主 Agent">
             {mainPreview?.running
               ? <LoaderCircle size={12} strokeWidth={3} className="motion-safe:animate-spin" aria-hidden="true" />
@@ -220,7 +231,7 @@ export default function AgentSidebar({
               onClick={() => onSelectAgent(agent.id)}
             >
               <span className="sl-agents__peer-picture">
-                <PeerAvatar name={agent.name} avatar={agent.avatar} size="sl-agents__peer-avatar" textClass="sl-agents__peer-initial" bordered={false} />
+                <LiveAgentAvatar agentId={agent.id} avatar={agent.avatar} size={36} className="sl-agents__peer-avatar" {...motion(selected, preview)} />
                 {preview?.unread && <span className="sl-agents__unread" aria-label="有未读消息" />}
               </span>
               <span className="sl-agents__peer-copy">
@@ -250,7 +261,7 @@ export default function AgentSidebar({
               onClick={() => onSelectGroup(group.id)}
             >
               <span className="sl-agents__peer-picture">
-                <GroupAvatar members={group.members} size="md" />
+                <GroupAvatar members={group.members} size="md" direction="right" />
               </span>
               <span className="sl-agents__peer-copy">
                 <span className="sl-agents__peer-name">

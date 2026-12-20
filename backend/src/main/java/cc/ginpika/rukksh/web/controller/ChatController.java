@@ -251,6 +251,13 @@ public class ChatController {
         }
 
         @Override
+        public synchronized void expression(String agentId, String expression) {
+            var event = Map.of("agentId", agentId, "expression", expression);
+            live.expression(run, event);
+            send("expression", event);
+        }
+
+        @Override
         public synchronized void progress(long messageId, String content) {
             publishInterim(new ChatDtos.InterimReply(messageId, content, SpeakTool.KIND));
         }

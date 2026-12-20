@@ -114,7 +114,7 @@ self.addEventListener('fetch', event => {
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request).catch(() => new Response(OFFLINE_HTML, {
-        status: 503,
+        status: 200,
         headers: { 'Content-Type': 'text/html; charset=UTF-8' },
       })),
     )

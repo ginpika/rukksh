@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayInputStream;
+import javax.imageio.ImageIO;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -175,6 +177,80 @@ class BrowserFramesIntegrationTest {
                 assertEquals("Animation", tabs.getFirst().title());
             }
             assertNotNull(service.interactAsUser(owner, id, wheel, true).screenshot());
+        } finally {
+            service.close();
+            http.stop(0);
+        }
+    }
+
+    @Test void viewportResizeUpdatesScreencastAndScreenshotDimensions() throws Exception {
+        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String url = "http://127.0.0.1:" + http.getAddress().getPort() + "/";
+        http.createContext("/", exchange -> {
+            byte[] html = "<title>Resize</title><body style='margin:0;background:#fff'><div style='height:100vh'>ok</div></body>"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, html.length);
+            try (var output = exchange.getResponseBody()) { output.write(html); }
+        });
+        http.start();
+        var service = new WebBrowserService(new WebUrlPolicy() {
+            @Override public String validate(String raw) {
+                if (!url.equals(raw)) throw new IllegalArgumentException("Fixture only");
+                return raw;
+            }
+        }, new ObjectMapper(), System.getenv().getOrDefault("RUKKSH_WEB_EXECUTABLE_PATH", ""), true);
+        try {
+            String owner = "human:test";
+            var tab = service.openForUser(owner, new WebDtos.OpenBrowserRequest(null, url, null, true, 862, 645));
+            var openedImg = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode(tab.screenshot())));
+            System.out.printf("Opened screenshot: %dx%d%n", openedImg.getWidth(), openedImg.getHeight());
+            assertEquals(862, openedImg.getWidth());
+            assertEquals(645, openedImg.getHeight());
+            try (var reader = service.watch(owner, tab.browserId())) {
+                byte[] initial = null;
+                long initEnd = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+                while (System.nanoTime() < initEnd) {
+                    byte[] candidate = reader.next(300);
+                    if (candidate == null) continue;
+                    var img = ImageIO.read(new ByteArrayInputStream(candidate));
+                    System.out.printf("Initial frame: %dx%d%n", img.getWidth(), img.getHeight());
+                    if (img.getWidth() == 862 && img.getHeight() == 645) {
+                        initial = candidate;
+                        break;
+                    }
+                }
+                assertNotNull(initial, "expected calibrated initial frame matching 862x645 viewport");
+
+                var updated = service.updateViewport(owner, tab.browserId(), 1440, 835, true);
+                assertNotNull(updated.screenshot());
+                var updatedShot = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode(updated.screenshot())));
+                assertEquals(1440, updatedShot.getWidth());
+                assertEquals(835, updatedShot.getHeight());
+                byte[] resized = null;
+                long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (System.nanoTime() < end) {
+                    byte[] next = reader.next(300);
+                    if (next == null) continue;
+                    var img = ImageIO.read(new ByteArrayInputStream(next));
+                    System.out.printf("Resized frame: %dx%d%n", img.getWidth(), img.getHeight());
+                    if (img.getWidth() == 1440 && img.getHeight() == 835) {
+                        resized = next;
+                        break;
+                    }
+                }
+                assertNotNull(resized, "expected screencast frame matching resized 1440x835 viewport");
+                // Also verify subsequent CDP screencast frames after interaction stay 1440x835 (not clipped by chrome inset).
+                service.interactAsUser(owner, tab.browserId(),
+                        new WebDtos.Command(tab.browserId(), "scroll", null, null, null, 0, 100, 100, 0d, 10d), true);
+                byte[] scrolled = reader.next(1500);
+                if (scrolled != null) {
+                    var scrolledImg = ImageIO.read(new ByteArrayInputStream(scrolled));
+                    System.out.printf("After scroll frame: %dx%d%n", scrolledImg.getWidth(), scrolledImg.getHeight());
+                    assertEquals(1440, scrolledImg.getWidth());
+                    assertEquals(835, scrolledImg.getHeight());
+                }
+            }
         } finally {
             service.close();
             http.stop(0);

@@ -276,6 +276,12 @@ try {
   await createDialog.waitFor({state:'hidden'})
   await page.getByPlaceholder('和 小林 一起工作').waitFor()
   assert.deepEqual(creationRequests,[{name:'小助手'},{name:'小林'}])
+  const quickAvatar = sidebar.locator('.sl-agents__peer.is-active .sl-agents__peer-avatar')
+  await quickAvatar.locator('svg').waitFor()
+  const assigned = await quickAvatar.evaluate(el => ({ ...el.dataset }))
+  const heading = page.locator('.sl-chat__agent-heading .live-avatar')
+  assert.deepEqual(await heading.evaluate(el => ({ ...el.dataset })), assigned)
+  assert.ok(assigned.shape && assigned.color)
   assert.equal(new URL(page.url()).hash, '#/')
   await plus.click()
   await agentItem.click()
@@ -297,6 +303,9 @@ try {
   assert.equal(await ticks.count(), 0)
   assert.ok(await createGroup.isDisabled())
   const writer = members.getByRole('button', { name:'撰稿人' })
+  const still = await members.getByRole('button', { name:'小林' }).locator('img').getAttribute('src')
+  assert.notEqual(await writer.locator('img').getAttribute('src'), still)
+  assert.ok(decodeURIComponent(still).includes(assigned.color))
   await writer.click()
   assert.ok(await writer.locator('.sl-gmodal__tick').isVisible())
   assert.ok(await createGroup.isEnabled())
@@ -391,6 +400,9 @@ try {
         emit('speaker_start', {peerId:'builtin', peerName:'小助手'})
         emit('content', {peerId:'builtin', delta:'本轮临时正文'})
         emit('progress', progress)
+        emit('expression', { peerId:'builtin', expression:'curious' })
+        emit('expression', { peerId:'writer', expression:'sad' })
+        emit('expression', { peerId:'builtin', expression:'invalid' })
         emit('content', {peerId:'builtin', delta:'正在核对'})
         window.finishGroup = () => {
           emit('speaker_end', answer)
@@ -406,6 +418,9 @@ try {
   await prompt.fill('核对配置')
   await prompt.press('Enter')
   await page.locator('.sl-group .sl-chat__update').waitFor()
+  await page.locator('.sl-group__msg-avatar [data-expression="curious"] svg').waitFor()
+  assert.equal(await page.locator('.sl-group__member-chip [data-expression="curious"]').count(), 1)
+  assert.equal(await pinned.locator('[data-expression]').count(), 0)
   assert.equal(await page.locator('.sl-group__answer.is-live').innerText(), '正在核对')
   assert.equal(await page.getByText('本轮临时正文').count(), 0)
   assert.ok(await page.locator('.sl-group__user-text').last().evaluate(el =>
@@ -416,7 +431,44 @@ try {
   await page.evaluate(() => window.finishGroup())
   await refreshed
   await page.getByText('配置正确。').waitFor()
+  assert.equal(await page.locator('.sl-group__msg-avatar [data-expression]').count(), 0)
   assert.equal(await page.getByText(groupProgress.content).count(),1)
+
+  // A delayed event from a stopped speaker must not bring the avatar back to life.
+  await page.route('**/groups/a/stop', route => route.fulfill({ json: { stopped:true } }))
+  await page.evaluate(() => {
+    const original = window.fetch
+    window.fetch = (url, init) => {
+      if (!String(url).endsWith('/api/groups/a/stream')) return original(url, init)
+      window.fetch = original
+      const body = new ReadableStream({ start(controller) {
+        window.groupEvent = (name, data) => controller.enqueue(new TextEncoder().encode('event: ' + name + '\ndata: ' + JSON.stringify({ peerId:'builtin', ...data }) + '\n\n'))
+        window.groupEvent('user_message', { sessionId:'a', id:7, role:'user', content:'再查一次' })
+        window.groupEvent('speaker_start', { peerName:'小助手' })
+        window.groupEvent('tool', { name:'read_file', args:'{}' })
+        window.stopGroupStream = () => { window.groupEvent('done', { sessionId:'a', stopped:true }); controller.close() }
+      } })
+      return Promise.resolve(new Response(body, { headers:{ 'Content-Type':'text/event-stream' } }))
+    }
+  })
+  await prompt.fill('再查一次')
+  await prompt.press('Enter')
+  const liveGroupFace = page.locator('.sl-group__msg-avatar .live-avatar')
+  await page.locator('.sl-group__msg-avatar [data-activity="working"]').waitFor()
+  await page.evaluate(() => window.groupEvent('round', {}))
+  await page.locator('.sl-group__msg-avatar [data-state="thinking"]').waitFor()
+  await page.evaluate(() => window.groupEvent('expression', { expression:'happy' }))
+  await page.locator('.sl-group__msg-avatar [data-expression="happy"]').waitFor()
+  await page.locator('.sl-group__stop-btn').click()
+  await page.locator('.sl-group__msg-avatar .live-avatar:not([data-expression])').waitFor()
+  await page.evaluate(() => {
+    window.groupEvent('expression', { expression:'sad' })
+    window.groupEvent('content', { delta:'在途片段' })
+  })
+  await page.getByText('在途片段', { exact:true }).waitFor()
+  assert.equal(await liveGroupFace.getAttribute('data-expression'), null)
+  await page.evaluate(() => window.stopGroupStream())
+  await liveGroupFace.waitFor({ state:'hidden' })
 
   // Switch back to main Agent chat via sidebar and verify single-agent flows.
   await pinned.click()
@@ -490,10 +542,13 @@ try {
         const stream = new ReadableStream({ start(controller) {
           const emit = (name, data) => controller.enqueue(new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`))
           emit('meta', { sessionId, messageId })
+          window.reactFace = expression => emit('expression', { agentId:'builtin', expression })
+          window.toolActivity = running => emit('activity', { callId:'one', name:'now', target:'', running })
           emit('reasoning', { delta:'思考中' })
           if (!stopped) {
             emit('content', {delta:'临时草稿'})
             emit('interim', {messageId:16, kind:'progress', content:'找到了差异，接下来验证。'})
+            window.reactFace('excited')
             emit('round', {round:1})
           }
           if (message) emit('content', { delta:message })
@@ -519,8 +574,21 @@ try {
     await chatInput.fill(question)
     await chatInput.press('Enter')
     await page.locator(i ? '.sl-chat__stream' : '.sl-chat__thinking').waitFor()
+    if (!i) {
+      await page.locator('.sl-chat__agent-heading [data-state="thinking"]').waitFor()
+      await page.evaluate(() => window.toolActivity(true))
+      await page.locator('.sl-chat__agent-heading [data-activity="working"]').waitFor()
+      await page.evaluate(() => window.reactFace('happy'))
+      await page.locator('.sl-chat__agent-heading [data-expression="happy"] svg').waitFor()
+      await pinned.locator('[data-expression="happy"]').waitFor()
+      await page.evaluate(() => window.toolActivity(false))
+      await page.locator('.sl-chat__agent-heading [data-state="thinking"]').waitFor({ timeout: 6000 })
+    }
+    await page.evaluate(() => window.reactFace('wary'))
+    await page.locator('.sl-chat__agent-heading [data-expression="wary"]').waitFor()
     await button('停止回复').click()
     await stopped.nth(i).waitFor()
+    assert.equal(await heading.getAttribute('data-expression'), null)
     assert.equal(await page.locator('.sl-chat__thinking').count(), 0)
     assert.deepEqual(await page.locator('.sl-chat__answer').allInnerTexts(), i ? ['原始回复','已收到的部分内容'] : ['原始回复'])
     assert.equal(await button('复制回复').count(), i + 1)
@@ -530,6 +598,7 @@ try {
   await chatInput.press('Enter')
   await page.locator('.sl-chat__stream').waitFor()
   await page.getByText('找到了差异，接下来验证。', {exact:true}).waitFor()
+  assert.equal(await heading.getAttribute('data-expression'), 'excited')
   assert.equal(await page.getByText('临时草稿').count(), 0)
   await shot('chat-progress')
   await button('停止回复').click()

@@ -8,7 +8,7 @@ export default function CodingAgentProfileLink({ agent, working = false }: { age
   return (
     <a className="coding-agent-profile" href={agentProfileHref(agent?.id)}
       aria-label={`编辑${name}的头像、名字与人设`} title={`编辑 ${name} 的资料与模型`}>
-      <PeerAvatar name={name} avatar={agent?.avatar} size="h-6 w-6" textClass="text-xs" />
+      <PeerAvatar agentId={agent?.id} name={name} avatar={agent?.avatar} size="h-6 w-6" textClass="text-xs" />
       <span className="coding-agent-name">{name}</span>
       {working && <i className="coding-agent-pulse" aria-hidden="true" />}
     </a>

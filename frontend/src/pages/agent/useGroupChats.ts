@@ -15,11 +15,13 @@ import {
   type GroupRoutingMode,
   type GroupView,
 } from '../../api/groups'
+import { acknowledgeTurn, clearExpressions, groupScope, showExpression } from '../../components/agentExpressions'
 import { appendEvent, historyPage, rewindPreview } from '../groupTimeline'
 import type { ConfirmChatAction } from './useChatConfirmation'
 import type { GroupConfigPayload } from './GroupConfigModal'
 
 export type LiveGroupSpeaker = {
+  working: boolean
   peerId: string
   peerName: string
   avatar: string | null
@@ -88,6 +90,7 @@ export function useGroupChats({
   const [groups, setGroups] = useState<GroupView[]>([])
   const [metaState, setMetaState] = useState<'loading' | 'ready' | 'error'>('loading')
   const metaVersion = useRef(0)
+  const expressionStreams = useRef(new Map<string, AbortSignal>())
   const requests = useRef(new Map<string, number>())
 
   const [getMessages, setMessages] = useKeyedMap<GroupMessageView[]>(NO_MESSAGES)
@@ -189,10 +192,15 @@ export function useGroupChats({
     if (isGroupLocked(group) || getLoading(streamId) || getLoadFailed(streamId)) return
 
     let accepted = false
+    let speaker: string | null = null
+    const scope = groupScope(streamId)
+    clearExpressions(scope)
     requests.current.set(streamId, (requests.current.get(streamId) ?? 0) + 1)
     setPasses(streamId, NO_PASSES)
     setStreaming(streamId, true)
     const ac = new AbortController()
+    expressionStreams.current.set(streamId, ac.signal)
+    const canReact = () => expressionStreams.current.get(streamId) === ac.signal
     const markInteraction = (msg: GroupMessageView) => {
       if (msg.sessionId !== streamId) return
       setGroups(prev => prev.map(g => g.id === streamId ? { ...g, lastInteractionAt: msg.createdAt } : g))
@@ -211,7 +219,10 @@ export function useGroupChats({
             markInteraction(msg)
           },
           onSpeakerStart: s => {
+            speaker = s.peerId
+            if (canReact()) acknowledgeTurn(scope, speaker)
             setLive(streamId, {
+              working: false,
               peerId: s.peerId,
               peerName: s.peerName,
               avatar: s.avatar || null,
@@ -219,6 +230,12 @@ export function useGroupChats({
               content: '',
               trace: [],
             })
+          },
+          onExpression: (peerId, face) => {
+            if (peerId === speaker && canReact()) showExpression(scope, peerId, face)
+          },
+          onRound: peerId => {
+            setLive(streamId, prev => prev?.peerId === peerId ? { ...prev, working: false } : prev)
           },
           onReasoning: (_peerId, delta) => {
             setLive(streamId, prev => {
@@ -236,11 +253,12 @@ export function useGroupChats({
           onContent: (_peerId, delta) => {
             setLive(streamId, prev => (prev ? { ...prev, content: prev.content + delta } : prev))
           },
-          onTool: (_peerId, name, args) => {
+          onTool: (peerId, name, args) => {
             setLive(streamId, prev =>
-              prev
+              prev?.peerId === peerId
                 ? {
                     ...prev,
+                    working: true,
                     trace: [...prev.trace, { type: 'tool', text: null, name, args, round: null }],
                   }
                 : prev,
@@ -252,24 +270,29 @@ export function useGroupChats({
             setLive(streamId, prev => prev && prev.peerId === msg.peerId ? { ...prev, content: '' } : prev)
           },
           onSpeakerEnd: msg => {
+            speaker = null
             setLive(streamId, null)
             markInteraction(msg)
           },
           onPass: p => {
+            speaker = null
             setLive(streamId, null)
             setPasses(streamId, prev => [...prev, p.peerName])
           },
-          onError: msg => notifyRef.current(msg),
+          onDone: result => { if (result.stopped) clearExpressions(scope) },
+          onError: msg => { clearExpressions(scope); notifyRef.current(msg) },
         },
         ac.signal,
       )
       if (!accepted) notifyRef.current('未确认发送成功，已保留草稿，请核对群聊记录。')
     } catch (e) {
+      clearExpressions(scope)
       if (!(e instanceof DOMException && e.name === 'AbortError')) {
         notifyRef.current(errMsg(e))
       }
     } finally {
       setLive(streamId, null)
+      if (canReact()) expressionStreams.current.delete(streamId)
       setStreaming(streamId, false)
       void loadMeta()
     }
@@ -278,8 +301,13 @@ export function useGroupChats({
   const stop = useCallback(async (groupId: string) => {
     if (getStopping(groupId)) return
     setStopping(groupId, true)
+    const stream = expressionStreams.current.get(groupId)
     try {
       const result = await stopGroup(groupId)
+      if (result.stopped && stream === expressionStreams.current.get(groupId)) {
+        expressionStreams.current.delete(groupId)
+        clearExpressions(groupScope(groupId))
+      }
       notifyRef.current(result.stopped ? '已请求停止当前群聊发言' : '没有正在运行的发言')
       void loadMeta()
     } catch (e) {

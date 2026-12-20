@@ -20,7 +20,7 @@ import cc.ginpika.rukksh.agent.context.ChatProtocol;
 import cc.ginpika.rukksh.agent.runtime.ExecStore;
 import cc.ginpika.rukksh.agent.subagent.SubagentScope;
 import cc.ginpika.rukksh.agent.subagent.SubagentSynthesizer;
-import cc.ginpika.rukksh.ai.core.prompt.PromptService;
+import cc.ginpika.rukksh.agent.member.AgentPromptService;
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
 import cc.ginpika.rukksh.config.ContextProps;
 import cc.ginpika.rukksh.config.ModelTarget;
@@ -51,7 +51,7 @@ class SubagentDeliveryServiceTest {
     private final TurnStore turns = new TurnStore(jdbc);
     private final OpenAiChatClient client = mock(OpenAiChatClient.class);
     private final SettingsService settings = mock(SettingsService.class);
-    private final PromptService prompts = mock(PromptService.class);
+    private final AgentPromptService prompts = mock(AgentPromptService.class);
     private final SessionEventBus events = mock(SessionEventBus.class);
     private final SubagentScope scope = mock(SubagentScope.class);
     private final SubagentSynthesis synthesizer = spy(new SubagentSynthesizer(client, new ExecStore(jdbc), om));
@@ -65,7 +65,7 @@ class SubagentDeliveryServiceTest {
         sessions.insert(SESSION, "scope");
         when(settings.resolveChatModel(null)).thenReturn(TARGET);
         when(settings.chatContextWindow(null)).thenReturn(32768);
-        when(prompts.chatSystem(null)).thenReturn("main instructions");
+        when(prompts.builtinSystem(null)).thenReturn("main instructions");
     }
 
     @AfterEach
@@ -75,6 +75,8 @@ class SubagentDeliveryServiceTest {
 
     @Test
     void keepsFullReportInTranscriptAndSynthesizesOnlyFromThisBatch() throws Exception {
+        sessions.updateConfig(SESSION, null, "core-version", "member", null, null, null, null);
+        when(prompts.system("member")).thenReturn("member instructions");
         when(scope.visible(EXEC, SESSION)).thenReturn(true);
         messages.insert(SESSION, "user", "previous conversation", null, null, null, null, null);
         String full = "根因已核验。" + "报告细节 ".repeat(500) + "ARCHIVE_TAIL";
@@ -91,6 +93,7 @@ class SubagentDeliveryServiceTest {
                 .thenAnswer(call -> {
                     ObjectNode outbound = call.getArgument(1);
                     assertEquals(2, outbound.path("messages").size());
+                    assertTrue(outbound.path("messages").path(0).path("content").asText().startsWith("member instructions"));
                     String input = outbound.path("messages").path(1).path("content").asText();
                     assertTrue(input.contains("根因已核验"));
                     assertTrue(input.contains("message:" + saved.id()));

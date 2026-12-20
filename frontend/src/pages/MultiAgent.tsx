@@ -30,7 +30,7 @@ function MemberCard({ peer, working, stale }: {
   return (
     <a className="agent-roster__card" href={`#/multi-agent/${encodeURIComponent(peer.id)}`}>
       <span className="agent-roster__avatar">
-        <AgentAvatar name={peer.name} avatar={peer.avatar} size="h-14 w-14" textClass="text-lg" working={working} stale={stale} />
+        <AgentAvatar agentId={peer.id} name={peer.name} avatar={peer.avatar} size="h-14 w-14" textClass="text-lg" working={working} stale={stale} />
       </span>
       <span className="agent-roster__name" title={peer.name}>{peer.name}</span>
     </a>

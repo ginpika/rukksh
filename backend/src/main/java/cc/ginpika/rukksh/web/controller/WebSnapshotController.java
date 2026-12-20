@@ -91,6 +91,11 @@ public class WebSnapshotController {
         if(body==null||body.shared()==null)throw new IllegalArgumentException("缺少共享状态 shared");
         return browser.updateSharing(owner(request),id,body.shared(),body.chatSessionId());
     }
+    @PatchMapping("/browser/{id}/viewport") public WebDtos.LiveBrowserView updateViewport(HttpServletRequest request,@PathVariable String id,
+            @RequestBody WebDtos.ViewportRequest body,@RequestParam(defaultValue="false") boolean streaming){
+        if(body==null||body.width()==null||body.height()==null)throw new IllegalArgumentException("缺少视口尺寸 width / height");
+        return browser.updateViewport(owner(request),id,body.width(),body.height(),streaming);
+    }
     @GetMapping(value="/browser/stream",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(HttpServletRequest request){
         String userOwner=owner(request);

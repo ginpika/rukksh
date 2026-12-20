@@ -1,12 +1,15 @@
 import { UsersRound } from 'lucide-react'
+import { defaultAgentAvatar, type AvatarDirection } from '../../components/defaultAgentAvatar'
 import type { GroupMemberBrief } from '../../api/groups'
 
 export default function GroupAvatar({
   members,
   size = 'md',
+  direction,
 }: {
   members: GroupMemberBrief[]
   size?: 'sm' | 'md'
+  direction?: AvatarDirection
 }) {
   const sample = members.slice(0, 4)
   if (sample.length === 0) {
@@ -23,11 +26,7 @@ export default function GroupAvatar({
     >
       {sample.map(m => (
         <span key={m.id} className="sl-group-avatar__cell">
-          {m.avatar ? (
-            <img src={m.avatar} alt="" />
-          ) : (
-            <span>{(m.name.trim()[0] || '?').toUpperCase()}</span>
-          )}
+          <img src={m.avatar || defaultAgentAvatar(m.id, direction)} alt="" />
         </span>
       ))}
     </span>

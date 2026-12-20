@@ -63,11 +63,17 @@ class SiteSettingsTest {
         assertEquals("standalone", manifest.get("display"));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> icons = (List<Map<String, Object>>) manifest.get("icons");
-        assertEquals(2, icons.size());
+        assertEquals(4, icons.size());
         assertEquals("/icon-192x192.png", icons.get(0).get("src"));
         assertEquals("192x192", icons.get(0).get("sizes"));
+        assertEquals("any", icons.get(0).get("purpose"));
         assertEquals("/icon-512x512.png", icons.get(1).get("src"));
         assertEquals("512x512", icons.get(1).get("sizes"));
+        assertEquals("any", icons.get(1).get("purpose"));
+        assertEquals("/icon-maskable-192x192.png", icons.get(2).get("src"));
+        assertEquals("maskable", icons.get(2).get("purpose"));
+        assertEquals("/icon-maskable-512x512.png", icons.get(3).get("src"));
+        assertEquals("maskable", icons.get(3).get("purpose"));
     }
 
     @Test
@@ -112,10 +118,18 @@ class SiteSettingsTest {
         assertEquals(180, img180.getWidth());
         assertEquals(180, img180.getHeight());
 
+        SiteSettingsService.SiteIcon maskable192 = service.maskableIcon(192).orElseThrow();
+        BufferedImage imgMaskable = ImageIO.read(new ByteArrayInputStream(maskable192.bytes()));
+        assertEquals(192, imgMaskable.getWidth());
+        assertEquals(192, imgMaskable.getHeight());
+
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> icons = (List<Map<String, Object>>) service.manifest().get("icons");
+        assertEquals(4, icons.size());
         assertEquals("/api/site/icon/192?v=" + saved.iconVersion(), icons.get(0).get("src"));
         assertEquals("/api/site/icon/512?v=" + saved.iconVersion(), icons.get(1).get("src"));
+        assertEquals("/api/site/icon/maskable/192?v=" + saved.iconVersion(), icons.get(2).get("src"));
+        assertEquals("/api/site/icon/maskable/512?v=" + saved.iconVersion(), icons.get(3).get("src"));
 
         SiteSettingsService.SiteView reset = service.resetIcon();
         assertFalse(reset.customIcon());

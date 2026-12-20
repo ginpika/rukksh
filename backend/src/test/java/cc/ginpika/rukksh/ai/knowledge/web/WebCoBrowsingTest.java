@@ -303,6 +303,10 @@ class WebCoBrowsingTest {
                 new WebDtos.LiveBrowserView("tab-1", "chat-1", "user", null, false,
                         "https://fixture.test/", "Title", List.of(), false, "AQID",
                         "sharing", "已切换为仅自己可见", "user", null, null, 2000L));
+        when(mockBrowser.updateViewport("human:local-dev", "tab-1", 960, 640, true)).thenReturn(
+                new WebDtos.LiveBrowserView("tab-1", "chat-1", "user", null, true,
+                        "https://fixture.test/", "Title", List.of(), false, null,
+                        "open", "打开 https://fixture.test/", "user", null, null, 1000L, 960, 640));
         when(mockBrowser.subscribe(eq("human:local-dev"), any())).thenReturn(() -> {});
 
         mvc.perform(get("/api/web/browser/live").requestAttr(SsoInterceptor.ATTR, SsoUser.dev()))
@@ -312,7 +316,7 @@ class WebCoBrowsingTest {
 
         mvc.perform(post("/api/web/browser/open").requestAttr(SsoInterceptor.ATTR, SsoUser.dev())
                         .contentType("application/json")
-                        .content("{\"url\":\"https://fixture.test/\",\"shared\":true}"))
+                        .content("{\"url\":\"https://fixture.test/\",\"shared\":true,\"viewportWidth\":960,\"viewportHeight\":640}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.browserId").value("tab-1"));
 
@@ -328,7 +332,53 @@ class WebCoBrowsingTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.shared").value(false));
 
+        mvc.perform(patch("/api/web/browser/tab-1/viewport?streaming=true").requestAttr(SsoInterceptor.ATTR, SsoUser.dev())
+                        .contentType("application/json")
+                        .content("{\"width\":960,\"height\":640}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.viewportWidth").value(960))
+                .andExpect(jsonPath("$.viewportHeight").value(640));
+
         mvc.perform(get("/api/web/browser/stream").requestAttr(SsoInterceptor.ATTR, SsoUser.dev()))
                 .andExpect(request().asyncStarted());
+    }
+
+    @Test void viewportSyncUpdatesPageScreencastAndCoordinateBoundsWithoutReplacingActor() throws Exception {
+        var opened = service.openForUser("human:dev",
+                new WebDtos.OpenBrowserRequest(null, "https://fixture.test/docs", null, true, 900, 620));
+        assertEquals(900, opened.viewportWidth());
+        assertEquals(620, opened.viewportHeight());
+
+        Page page = pages.getFirst();
+        BrowserContext context = contexts.getFirst();
+        CDPSession cdp = mock(CDPSession.class);
+        when(page.context()).thenReturn(context);
+        when(context.newCDPSession(page)).thenReturn(cdp);
+        doAnswer(call -> { Thread.sleep(5); return null; }).when(page).waitForTimeout(anyDouble());
+
+        // Non-streaming resize updates Playwright viewport and captures a fresh screenshot.
+        var resized = service.updateViewport("human:dev", opened.browserId(), 1440, 900, false);
+        assertEquals(1440, resized.viewportWidth());
+        assertEquals(900, resized.viewportHeight());
+        assertNotNull(resized.screenshot());
+        assertEquals("open", resized.lastAction());
+        verify(page).setViewportSize(1440, 900);
+
+        // Coordinates beyond old 1280x800 are now valid inside the resized 1440x900 viewport.
+        service.interactAsUser("human:dev", opened.browserId(),
+                new WebDtos.Command(opened.browserId(), "click", null, null, null, 0, 1400, 860));
+        verify(page.mouse()).click(eq(1400d), eq(860d), any());
+
+        // Streaming resize restarts CDP screencast and also pushes a fresh screenshot for static pages.
+        try (var reader = service.watch("human:dev", opened.browserId())) {
+            var liveResized = service.updateViewport("human:dev", opened.browserId(), 390, 720, true);
+            assertEquals(390, liveResized.viewportWidth());
+            assertEquals(720, liveResized.viewportHeight());
+            assertNotNull(liveResized.screenshot());
+            assertArrayEquals(new byte[]{1, 2, 3}, reader.next(200));
+            verify(page).setViewportSize(390, 720);
+            verify(cdp, times(1)).send("Page.stopScreencast");
+            verify(cdp, times(2)).send(eq("Page.startScreencast"), any());
+        }
     }
 }

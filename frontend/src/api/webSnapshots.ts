@@ -29,6 +29,8 @@ export type LiveBrowserView = {
   lastX: number | null
   lastY: number | null
   updatedAt: number
+  viewportWidth?: number
+  viewportHeight?: number
 }
 export type BrowserEvent = {
   seq: number
@@ -48,12 +50,16 @@ export type BrowserEvent = {
   blocked: boolean
   screenshot: string | null
   at: number
+  viewportWidth?: number
+  viewportHeight?: number
 }
 export type OpenBrowserRequest = {
   browserId?: string | null
   url: string
   chatSessionId?: string | null
   shared?: boolean
+  viewportWidth?: number
+  viewportHeight?: number
 }
 export type Paragraph = { id: string; text: string }
 export type MediaOptions = { images: boolean; audio: boolean; video: boolean }
@@ -86,6 +92,7 @@ export const openLiveBrowser = (request: OpenBrowserRequest) => requestJson<Live
 export type BrowserInput = BrowserCommand | { action: 'move'; x: number; y: number }
 export const interactLiveBrowser = (id: string, command: BrowserInput, streaming = false) => requestJson<LiveBrowserView | null>(`/api/web/browser/${encodeURIComponent(id)}/interact${streaming ? '?streaming=true' : ''}`, { method: 'POST', body: JSON.stringify(command) })
 export const updateBrowserSharing = (id: string, shared: boolean, chatSessionId?: string | null) => requestJson<LiveBrowserView>(`/api/web/browser/${encodeURIComponent(id)}/sharing`, { method: 'PATCH', body: JSON.stringify({ shared, chatSessionId: chatSessionId ?? null }) })
+export const updateBrowserViewport = (id: string, width: number, height: number, streaming = false) => requestJson<LiveBrowserView>(`/api/web/browser/${encodeURIComponent(id)}/viewport${streaming ? '?streaming=true' : ''}`, { method: 'PATCH', body: JSON.stringify({ width, height }) })
 
 /** Subscribe to real-time Playwright co-browsing SSE stream using apiFetch (works in web & Tauri shell). */
 export async function streamBrowserEvents(

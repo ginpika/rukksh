@@ -12,7 +12,7 @@
   .sl-chat .sl-chat__agent-heading { gap: 4px; padding-inline: 2px; }
 }
 @media (max-width: 420px) {
-  .sl-chat__agent-heading .sl-chat__agent-avatar { display: none; }
+  .sl-chat__agent-heading > svg { display: none; }
 }
 
 .session-panel {

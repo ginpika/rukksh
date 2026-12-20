@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronRight, Ellipsis, Plus, X } from 'lucide-react'
+import { ArrowRightToLine, Ellipsis, ListX, Plus, X } from 'lucide-react'
 import { interactLiveBrowser } from '../../api/webSnapshots'
 import { AppIcon } from '../../components/AppIcon'
 import { removeLiveBrowser, useLiveBrowsers } from '../../components/browserLive'
@@ -36,12 +36,12 @@ import {
   DASHBOARD_QUICK_LINKS,
   DASHBOARD_TOOLS,
   bindDraftBrowserTab,
-  breadcrumbsForDashboardRoute,
   browserIdFromRoute,
   browserTabHref,
   closeAllDashboardTabs,
   closeDashboardTab,
   closeOtherDashboardTabs,
+  closeRightDashboardTabs,
   isDraftBrowserRoute,
   openOrActivateDashboardTab,
   renameDashboardTab,
@@ -335,9 +335,132 @@ function QuickTabMenu({
   )
 }
 
+function TabContextMenu({
+  x,
+  y,
+  hasRightTabs,
+  hasOtherTabs,
+  onCloseRight,
+  onCloseOther,
+  onClose,
+}: {
+  x: number
+  y: number
+  hasRightTabs: boolean
+  hasOtherTabs: boolean
+  onCloseRight: () => void
+  onCloseOther: () => void
+  onClose: () => void
+}) {
+  const menuRef = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number }>(() => ({ left: x, top: y }))
+
+  useLayoutEffect(() => {
+    const place = () => {
+      const el = menuRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const pad = 8
+      const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad))
+      const top = Math.max(pad, Math.min(y, window.innerHeight - rect.height - pad))
+      setPos(prev => (prev.left === left && prev.top === top ? prev : { left, top }))
+    }
+    place()
+  }, [x, y])
+
+  useEffect(() => {
+    menuRef.current?.focus({ preventScroll: true })
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node
+      if (menuRef.current?.contains(target)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        onClose()
+        return
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+      const items = Array.from(
+        menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [],
+      )
+      if (!items.length) return
+      event.preventDefault()
+      const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement)
+      let nextIndex = 0
+      if (event.key === 'ArrowDown') {
+        nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0
+      } else if (event.key === 'ArrowUp') {
+        nextIndex = currentIndex > 0 ? currentIndex - 1 : items.length - 1
+      } else if (event.key === 'End') {
+        nextIndex = items.length - 1
+      }
+      items[nextIndex].focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('resize', onClose)
+    window.addEventListener('blur', onClose)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('resize', onClose)
+      window.removeEventListener('blur', onClose)
+    }
+  }, [onClose])
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      tabIndex={-1}
+      className="rukksh-surface dash-tab-menu"
+      role="menu"
+      aria-label="标签页操作"
+      style={{ left: pos.left, top: pos.top }}
+      onContextMenu={event => event.preventDefault()}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        className="dash-tab-menu__item"
+        disabled={!hasRightTabs}
+        onClick={() => {
+          onCloseRight()
+          onClose()
+        }}
+      >
+        <ArrowRightToLine size={14} aria-hidden="true" />
+        <span>关闭右侧标签页</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="dash-tab-menu__item"
+        disabled={!hasOtherTabs}
+        onClick={() => {
+          onCloseOther()
+          onClose()
+        }}
+      >
+        <ListX size={14} aria-hidden="true" />
+        <span>关闭其他标签页</span>
+      </button>
+    </div>,
+    document.body,
+  )
+}
+
 export default function DashboardWindow({ tabState, setTabState, onClose }: Props) {
   const [maximized, setMaximized] = useState(false)
   const [quickOpen, setQuickOpen] = useState(false)
+  const [tabContextMenu, setTabContextMenu] = useState<{
+    tabId: string
+    x: number
+    y: number
+    stripScrollLeft: number
+  } | null>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
   const paneRef = useRef<HTMLDivElement>(null)
@@ -357,6 +480,12 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
   const homeTab = tabs.find(tab => tab.pinned) ?? tabs[0]
   const dynamicTabs = useMemo(() => tabs.filter(tab => !tab.pinned), [tabs])
   const openRoutes = useMemo(() => new Set(dynamicTabs.map(tab => tab.route)), [dynamicTabs])
+  const contextTabIndex = tabContextMenu
+    ? dynamicTabs.findIndex(tab => tab.id === tabContextMenu.tabId)
+    : -1
+  const activeContextMenu = contextTabIndex >= 0 && tabContextMenu ? tabContextMenu : null
+  const hasRightTabs = contextTabIndex >= 0 && contextTabIndex < dynamicTabs.length - 1
+  const hasOtherTabs = contextTabIndex >= 0 && dynamicTabs.length > 1
 
   // Keep the active tab scrolled into view inside the horizontal tab strip.
   useEffect(() => {
@@ -382,11 +511,13 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
 
   const activateTab = useCallback((tab: DashboardTab) => {
     setQuickOpen(false)
+    setTabContextMenu(null)
     openHref(tab.href)
   }, [openHref])
 
   const openNewBrowserTab = useCallback(() => {
     setQuickOpen(false)
+    setTabContextMenu(null)
     draftBrowserSeq += 1
     openHref(browserTabHref(`new-${draftBrowserSeq}`))
   }, [openHref])
@@ -404,20 +535,41 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
   }, [])
 
   const handleCloseTab = useCallback((tabId: string) => {
+    setTabContextMenu(null)
     scrollByTabRef.current.delete(tabId)
     const closing = tabStateRef.current.tabs.find(tab => tab.id === tabId)
     if (closing) closePlaywrightTabIfReal(closing.route)
     setTabState(current => closeDashboardTab(current, tabId).state)
   }, [closePlaywrightTabIfReal, setTabState])
 
-  const handleCloseOther = useCallback(() => {
+  const handleCloseOther = useCallback((keepId: string) => {
+    setTabContextMenu(null)
     for (const tab of tabStateRef.current.tabs) {
-      if (!tab.pinned && tab.id !== activeTab.id) closePlaywrightTabIfReal(tab.route)
+      if (!tab.pinned && tab.id !== keepId) {
+        scrollByTabRef.current.delete(tab.id)
+        closePlaywrightTabIfReal(tab.route)
+      }
     }
-    setTabState(current => closeOtherDashboardTabs(current, activeTab.id).state)
-  }, [activeTab.id, closePlaywrightTabIfReal, setTabState])
+    setTabState(current => closeOtherDashboardTabs(current, keepId).state)
+  }, [closePlaywrightTabIfReal, setTabState])
+
+  const handleCloseRight = useCallback((pivotId: string) => {
+    setTabContextMenu(null)
+    const currentTabs = tabStateRef.current.tabs
+    const index = currentTabs.findIndex(tab => tab.id === pivotId)
+    if (index < 0) return
+    for (let i = index + 1; i < currentTabs.length; i += 1) {
+      const tab = currentTabs[i]
+      if (!tab.pinned) {
+        scrollByTabRef.current.delete(tab.id)
+        closePlaywrightTabIfReal(tab.route)
+      }
+    }
+    setTabState(current => closeRightDashboardTabs(current, pivotId).state)
+  }, [closePlaywrightTabIfReal, setTabState])
 
   const handleCloseAll = useCallback(() => {
+    setTabContextMenu(null)
     for (const tab of tabStateRef.current.tabs) {
       if (!tab.pinned) closePlaywrightTabIfReal(tab.route)
     }
@@ -441,10 +593,6 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
     closeWindow: onClose,
   }), [tabs, activeTab.id, activeTab.href, setTabTitle, openHref, handleCloseTab, handleCloseAll, onClose])
 
-  const breadcrumbs = useMemo(
-    () => breadcrumbsForDashboardRoute(route, activeTab.title),
-    [route, activeTab.title],
-  )
   const bleed = isBleedRoute(route)
   const workSurface = isWorkRoute(route)
 
@@ -466,6 +614,11 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
       <div
         ref={stripRef}
         className="dash-tabs__strip"
+        onScroll={event => {
+          if (tabContextMenu && Math.abs(event.currentTarget.scrollLeft - tabContextMenu.stripScrollLeft) > 1) {
+            setTabContextMenu(null)
+          }
+        }}
         onWheel={event => {
           const el = stripRef.current
           if (!el || el.scrollWidth <= el.clientWidth) return
@@ -477,6 +630,7 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
       >
         {dynamicTabs.map(tab => {
           const isActive = tab.id === activeTab.id
+          const isContextTarget = activeContextMenu?.tabId === tab.id
           const bid = browserIdFromRoute(tab.route)
           const liveSession = bid && !isDraftBrowserRoute(tab.route) ? liveById.get(bid) : undefined
           const tabLabel = liveSession?.title?.trim() || tab.title
@@ -486,7 +640,17 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
             <div
               key={tab.id}
               data-active-tab={isActive ? 'true' : undefined}
-              className={`dash-tab${isActive ? ' is-active' : ''}${isAgentLive ? ' is-ai-live' : ''}`}
+              className={`dash-tab${isActive ? ' is-active' : ''}${isAgentLive ? ' is-ai-live' : ''}${isContextTarget ? ' is-menu-open' : ''}`}
+              onContextMenu={event => {
+                event.preventDefault()
+                setQuickOpen(false)
+                setTabContextMenu({
+                  tabId: tab.id,
+                  x: event.clientX,
+                  y: event.clientY,
+                  stripScrollLeft: stripRef.current?.scrollLeft ?? 0,
+                })
+              }}
             >
               <button
                 type="button"
@@ -541,7 +705,10 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
         aria-haspopup="menu"
         aria-expanded={quickOpen}
         title="快捷打开模块或管理标签"
-        onClick={() => setQuickOpen(open => !open)}
+        onClick={() => {
+          setTabContextMenu(null)
+          setQuickOpen(open => !open)
+        }}
       >
         <Ellipsis size={15} aria-hidden="true" />
       </button>
@@ -555,9 +722,22 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
           onNewBrowserTab={openNewBrowserTab}
           onSelectTool={openToolHref}
           onSelectHome={() => activateTab(homeTab)}
-          onCloseOther={handleCloseOther}
+          onCloseOther={() => handleCloseOther(activeTab.id)}
           onCloseAll={handleCloseAll}
           onClose={() => setQuickOpen(false)}
+        />
+      )}
+
+      {activeContextMenu && (
+        <TabContextMenu
+          key={`${activeContextMenu.tabId}:${activeContextMenu.x}:${activeContextMenu.y}`}
+          x={activeContextMenu.x}
+          y={activeContextMenu.y}
+          hasRightTabs={hasRightTabs}
+          hasOtherTabs={hasOtherTabs}
+          onCloseRight={() => handleCloseRight(activeContextMenu.tabId)}
+          onCloseOther={() => handleCloseOther(activeContextMenu.tabId)}
+          onClose={() => setTabContextMenu(null)}
         />
       )}
     </div>
@@ -575,21 +755,6 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
           onClose={onClose}
           className={`dash-win${workSurface ? ' work-surface' : ''}`}
         >
-          {breadcrumbs.length > 0 && (
-            <nav className="dash-win__crumbbar" aria-label="页面路径">
-              {breadcrumbs.map((crumb, index) => (
-                <span key={`${crumb.label}-${index}`} className="dash-win__crumb">
-                  {index > 0 && <ChevronRight size={13} aria-hidden="true" />}
-                  {crumb.href ? (
-                    <a href={crumb.href}>{crumb.label}</a>
-                  ) : (
-                    <span aria-current="page">{crumb.label}</span>
-                  )}
-                </span>
-              ))}
-            </nav>
-          )}
-
           <div
             ref={paneRef}
             className={`dash-win__pane sl-page__main scrollbar-slim${bleed ? ' is-bleed' : ''}`}

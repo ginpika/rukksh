@@ -168,6 +168,16 @@ public class GroupChatController {
                     }
 
                     @Override
+                    public void onExpression(String peerId, String expression) {
+                        send(emitter, alive, "expression", Map.of("peerId", peerId, "expression", expression));
+                    }
+
+                    @Override
+                    public void onRound(String peerId) {
+                        send(emitter, alive, "round", Map.of("peerId", peerId));
+                    }
+
+                    @Override
                     public void onProgress(GroupDtos.GroupMessageView message) {
                         send(emitter, alive, "progress", message);
                     }

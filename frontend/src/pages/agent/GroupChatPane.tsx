@@ -5,6 +5,8 @@ import { GROUP_ROUTING_OPTIONS, type GroupRoutingMode, type GroupView } from '..
 import { AppIcon } from '../../components/AppIcon'
 import ChatMarkdown from '../../components/ChatMarkdown'
 import PeerAvatar from '../../components/PeerAvatar'
+import LiveAgentAvatar, { type AvatarActivity } from '../../components/LiveAgentAvatar'
+import { groupScope } from '../../components/agentExpressions'
 import { RukkshAppearanceButton } from '../../components/RukkshAppearance'
 import { Select } from '../../components/Select'
 import GroupAvatar from './GroupAvatar'
@@ -146,6 +148,9 @@ export default function GroupChatPane({
   const peerById = useMemo(() => new Map(peers.map(p => [p.id, p])), [peers])
   const projectById = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
 
+  const scope = activeGroupId ? groupScope(activeGroupId) : null
+  const activity: AvatarActivity = !live || stopping ? 'idle'
+    : live.working ? 'working' : live.content ? 'speaking' : 'thinking'
   const busy = streaming || !!activeGroup?.running
   const locked = activeGroup ? isGroupLocked(activeGroup) : false
   const canSend = !!activeGroup && !locked && !loading && !loadFailed
@@ -290,7 +295,7 @@ export default function GroupChatPane({
           )}
           {activeGroup ? (
             <div className="sl-group__identity">
-              <GroupAvatar members={activeGroup.members} size="sm" />
+              <GroupAvatar members={activeGroup.members} size="sm" direction="front" />
               <div className="sl-group__title-wrap">
                 <div className="sl-group__title-row">
                   <h2 className="sl-group__title">{activeGroup.title || '未命名群聊'}</h2>
@@ -377,7 +382,8 @@ export default function GroupChatPane({
               }}
               className="sl-group__member-chip"
             >
-              <PeerAvatar name={m.name} avatar={m.avatar} size="h-4 w-4" textClass="text-[10px]" bordered={false} />
+              <LiveAgentAvatar agentId={m.id} avatar={m.avatar} size={20} scope={scope}
+                activity={live?.peerId === m.id ? activity : 'idle'} />
               <span>{m.name}</span>
               {m.role && <small>· {m.role}</small>}
             </button>
@@ -494,7 +500,7 @@ export default function GroupChatPane({
                   >
                     {!isUser && (
                       <div className="sl-group__msg-avatar">
-                        <PeerAvatar name={msg.peerName ?? '成员'} avatar={peer?.avatar ?? null} size="h-8 w-8" />
+                        <PeerAvatar agentId={msg.peerId} name={msg.peerName ?? '成员'} avatar={peer?.avatar ?? null} size="h-8 w-8" />
                       </div>
                     )}
                     <div className="sl-group__msg-col">
@@ -579,7 +585,8 @@ export default function GroupChatPane({
               {live && (
                 <article className="sl-group__msg">
                   <div className="sl-group__msg-avatar">
-                    <PeerAvatar name={live.peerName} avatar={live.avatar} size="h-8 w-8" />
+                    <LiveAgentAvatar agentId={live.peerId} avatar={live.avatar || peerById.get(live.peerId)?.avatar}
+                      size={32} scope={scope} activity={activity} animateIdle={!occluded} />
                   </div>
                   <div className="sl-group__msg-col">
                     <div className="sl-group__msg-meta">
@@ -651,7 +658,7 @@ export default function GroupChatPane({
                       i === Math.min(mention.index, mentionCandidates.length - 1) ? ' is-active' : ''
                     }`}
                   >
-                    <PeerAvatar name={m.name} avatar={m.avatar} size="h-5 w-5" textClass="text-[10px]" bordered={false} />
+                    <PeerAvatar agentId={m.id} name={m.name} avatar={m.avatar} size="h-5 w-5" textClass="text-[10px]" bordered={false} />
                     <span className="sl-group__mention-name">{m.name}</span>
                     {m.role && <span className="sl-group__mention-role">{m.role}</span>}
                   </button>

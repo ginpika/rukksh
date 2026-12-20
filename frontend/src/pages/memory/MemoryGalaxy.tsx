@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { defaultAgentAvatar } from '../../components/defaultAgentAvatar'
 import { AppIcon } from '../../components/AppIcon'
 import { hashId, type Pt } from '../../components/graphLayout'
 import { types, type GalaxyGraph, type GalaxyNode } from './galaxyModel'
@@ -56,10 +57,10 @@ export default function MemoryGalaxy({ graph, active, onPick }: Props) {
     for (const { a, b } of edges) { degrees[a]++; degrees[b]++ }
     const ranking = nodes.map((_, i) => i).sort((a, b) => degrees[b] - degrees[a])
     const images = new Map<string, HTMLImageElement>()
-    for (const node of nodes) if (node.kind === 'agent' && node.avatar?.startsWith('data:image/')) {
+    for (const node of nodes) if (node.kind === 'agent' && node.ref !== 'shared') {
       const img = new Image()
       img.onload = redraw
-      img.src = node.avatar
+      img.src = node.avatar?.startsWith('data:image/') ? node.avatar : defaultAgentAvatar(node.ref)
       images.set(node.id, img)
     }
     const style = getComputedStyle(el)
@@ -145,6 +146,7 @@ export default function MemoryGalaxy({ graph, active, onPick }: Props) {
           const img = images.get(node.id)
           if (img?.naturalWidth) {
             ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip()
+            ctx.fillStyle = bg; fill(x, y, r)
             ctx.drawImage(img, x - r, y - r, 2 * r, 2 * r); ctx.restore()
           } else {
             ctx.font = '600 11px system-ui'; ctx.fillStyle = bg; ctx.textAlign = 'center'

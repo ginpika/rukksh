@@ -34,8 +34,7 @@ import org.springframework.stereotype.Service;
  *   <li><b>写</b>——版本 / 生效绑定 / 拼装顺序的 CRUD，全部落在 {@code agent_prompt_*} 上。</li>
  * </ul>
  *
- * <p><b>回退链</b>：成员自己绑定的版本 → 全局（提示词页绑定 → 内置）。刚建出来的成员什么都不用配，
- * 于是它和首页对话一样说话；一旦在它的内部页改了，就只影响它自己。
+ * <p>普通成员优先使用自己的版本。未配置时，身份按成员名称生成，其余提示词沿用全局配置。
  *
  * <p><b>圆桌上下文（{@link PromptLibrary#CTX_ROUNDTABLE}）也是逐成员的</b>：它现在是一份普通提示词位，
  * 存在 {@code agent_prompt_*} 里（每个成员可各持一份协作规程），不再全桌共用一份。
@@ -70,7 +69,7 @@ public class AgentPromptService {
      * 含内置 / 版本 / 当前生效项）+ 运行时素材。结构与提示词页完全一致，前端因此复用同一套编排 UI。
      */
     public PromptDtos.PromptsView view(String peerId) {
-        requirePeer(peerId);
+        var member = requirePeer(peerId);
         Map<String, String> bindings = new HashMap<>();
         for (AgentPromptStore.BindingRow b : store.bindings(peerId)) {
             bindings.put(b.promptKey(), b.versionId());
@@ -86,7 +85,7 @@ public class AgentPromptService {
                         || PromptLibrary.CAT_SKILLS.equals(c.key()))
                 .map(c -> new PromptDtos.CategoryView(c.key(), c.name(), c.description(),
                         c.contextKeys().stream()
-                                .map(key -> contextViewOf(peerId, key, bindings, versions))
+                                .map(key -> contextViewOf(member, key, bindings, versions))
                                 .flatMap(Optional::stream)
                                 .toList()))
                 .toList();
@@ -95,18 +94,14 @@ public class AgentPromptService {
 
     /** 某上下文在这一页的视图：内置 Agent（人设即全局）取全局那份，其余取这位成员自己那份 */
     private Optional<PromptDtos.ContextView> contextViewOf(
-            String peerId, String contextKey, Map<String, String> bindings,
+            AgentStore.AgentRow member, String contextKey, Map<String, String> bindings,
             Map<String, List<PromptDtos.VersionView>> versions) {
-        return PromptLibrary.context(contextKey).map(ctx -> isBuiltin(peerId)
+        return PromptLibrary.context(contextKey).map(ctx -> isBuiltin(member.id())
                 ? prompts.contextView(ctx.key())
-                : toContextView(peerId, ctx, bindings, versions));
+                : toContextView(member, ctx, bindings, versions));
     }
 
-    /**
-     * 某成员某提示词位当前生效的正文：成员自己绑定的版本 → 全局（提示词页绑定 → 内置）。
-     * 绑定已失效（版本被删）时同样回退全局，与全局侧的约定一致；内置 Agent 的人设就是全局提示词，
-     * 也直接取全局。
-     */
+    /** 仅主控体读取全局人格。普通成员未绑定或绑定失效时，使用该成员的默认身份。 */
     public String resolve(String peerId, String slotKey) {
         if (isBuiltin(peerId)) {
             return prompts.resolve(slotKey);
@@ -118,6 +113,9 @@ public class AgentPromptService {
                     && row.get().promptKey().equals(slotKey)) {
                 return row.get().content();
             }
+        }
+        if (IdentityBlock.KEY.equals(slotKey)) {
+            return peers.peer(peerId).map(AgentStore.AgentRow::name).map(IdentityBlock::memberDefault).orElse("");
         }
         return composer.resolve(slotKey);
     }
@@ -187,11 +185,11 @@ public class AgentPromptService {
         }
         requireOwnedVersion(peerId, id);
         store.deleteVersion(id);
-        /* 版本被删 → 指向它的绑定落回全局 */
+        /* 版本被删，恢复该提示词位的默认值。 */
         store.clearBindingsOfVersion(id);
     }
 
-    /** 选定某成员某提示词位生效的版本；versionId 为空或 builtin = 回退全局 */
+    /** 选定生效版本，versionId 为空或 builtin 时恢复默认值。 */
     public void bind(String peerId, String slotKey, PromptDtos.BindRequest req) {
         requirePeer(peerId);
         requireSlot(slotKey);
@@ -276,16 +274,25 @@ public class AgentPromptService {
         return AgentDirectory.isBuiltin(peerId);
     }
 
-    private PromptDtos.ContextView toContextView(String peerId, PromptContext ctx,
+    private PromptDtos.ContextView toContextView(AgentStore.AgentRow member, PromptContext ctx,
                                                  Map<String, String> bindings,
                                                  Map<String, List<PromptDtos.VersionView>> versions) {
         List<PromptDtos.SlotView> parts = composer
-                .orderedParts(ctx.key(), store.orders(peerId, ctx.key())).stream()
-                .map(b -> new PromptDtos.SlotView(b.key(), b.name(), b.description(),
-                        PromptLibrary.CTX_IDE.equals(ctx.key()) ? composer.resolve(b.key()) : composer.builtinOf(b.key()),
-                        PromptLibrary.CTX_IDE.equals(ctx.key()) ? "global" : IdentityBlock.KEY.equals(b.key()) ? "env" : "code",
-                        blankToNull(bindings.get(b.key())),
-                        versions.getOrDefault(b.key(), List.of())))
+                .orderedParts(ctx.key(), store.orders(member.id(), ctx.key())).stream()
+                .map(b -> {
+                    var choices = versions.getOrDefault(b.key(), List.of());
+                    String active = bindings.get(b.key());
+                    String selected = choices.stream().anyMatch(v -> v.id().equals(active)) ? active : null;
+                    if (IdentityBlock.KEY.equals(b.key())) {
+                        return new PromptDtos.SlotView(b.key(), b.name(),
+                                "默认身份随成员名字更新。可在这里单独设定与用户的关系、语气和偏好。",
+                                IdentityBlock.memberDefault(member.name()), "member", selected, choices);
+                    }
+                    boolean ide = PromptLibrary.CTX_IDE.equals(ctx.key());
+                    return new PromptDtos.SlotView(b.key(), b.name(), b.description(),
+                            ide ? composer.resolve(b.key()) : composer.builtinOf(b.key()),
+                            ide ? "global" : "code", selected, choices);
+                })
                 .toList();
         List<PromptDtos.RuntimeView> runtime = ctx.runtime().stream()
                 .map(r -> new PromptDtos.RuntimeView(r.key(), r.name(), r.description()))
@@ -322,7 +329,4 @@ public class AgentPromptService {
         return row;
     }
 
-    private static String blankToNull(String s) {
-        return s == null || s.isBlank() ? null : s;
-    }
 }

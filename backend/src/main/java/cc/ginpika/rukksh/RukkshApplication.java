@@ -16,6 +16,9 @@ public class RukkshApplication {
         SpringApplication app = new SpringApplication(RukkshApplication.class);
         app.setDefaultProperties(Map.of(
                 "spring.application.name", Branding.applicationName(),
+                // 与 /api/health 的 dev 判定一致。源码重启时无需等 SSE 连接结束。
+                "server.shutdown", RukkshApplication.class.getPackage().getImplementationVersion() == null
+                        ? "immediate" : "graceful",
                 "rukksh.default-db-path", defaultDatabasePath(Path.of("../data")).toString()));
         app.run(args);
     }

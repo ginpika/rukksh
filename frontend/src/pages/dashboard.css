@@ -49,6 +49,7 @@
   border-radius: .75rem;
   background: var(--sl-side);
   color: var(--sl-fg-2);
+  transition: background 140ms ease, color 140ms ease;
 }
 
 .dash-tool:is(:hover, :focus-visible) .dash-tool__icon {
@@ -75,5 +76,11 @@
 @container (max-width: 22rem) {
   .dash-launcher .dash-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-tool__icon {
+    transition: none;
   }
 }

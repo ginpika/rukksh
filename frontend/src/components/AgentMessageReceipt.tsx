@@ -1,5 +1,6 @@
 import { agentConversationHref } from '../shell/routes'
 import { AppIcon } from './AppIcon'
+import { defaultAgentAvatar } from './defaultAgentAvatar'
 import './agentMessageReceipt.css'
 
 type Receipt = { id: number; recipientId: string; recipientName: string }
@@ -31,7 +32,7 @@ export default function AgentMessageReceipt({ sessionId, content, peers }: {
       <span>已发送消息给</span>
       <span className="agent-message-receipt__agent">
         <span className="agent-message-receipt__avatar" aria-hidden="true">
-          {avatar ? <img src={avatar} alt="" /> : <AppIcon name="agent" size={12} />}
+          <img src={avatar || defaultAgentAvatar(recipientId)} alt="" />
         </span>
         <span className="agent-message-receipt__name">{recipientName}</span>
       </span>

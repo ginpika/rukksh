@@ -61,6 +61,10 @@ export function bindBrowserFrames(id: string, canvas: HTMLCanvasElement, audio: 
         const bitmap = await createImageBitmap(new Blob([frame], { type: 'image/jpeg' }))
         try {
           if (ac.signal.aborted) return
+          if (bitmap.width > 0 && bitmap.height > 0 && (canvas.width !== bitmap.width || canvas.height !== bitmap.height)) {
+            canvas.width = bitmap.width
+            canvas.height = bitmap.height
+          }
           ctx!.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
           if (!presented) {
             presented = true

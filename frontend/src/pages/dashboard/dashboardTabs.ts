@@ -23,11 +23,6 @@ export type DashboardQuickLink = {
   keywords: string[]
 }
 
-export type DashboardBreadcrumb = {
-  label: string
-  href?: string
-}
-
 export type DashboardTab = {
   /** Stable tab identity (normalized route path without query string) */
   id: string
@@ -333,51 +328,6 @@ export function resolveDashboardTab(hash: string): DashboardTab {
   }
 }
 
-export function breadcrumbsForDashboardRoute(route: string, currentTitle?: string): DashboardBreadcrumb[] {
-  if (route === '/memory/ops') {
-    return [{ label: '记忆', href: '#/memory' }, { label: '运行时观察' }]
-  }
-  if (route === '/todos/projects') {
-    return [{ label: '项目与待办', href: '#/todos' }, { label: '项目' }]
-  }
-  if (route === '/todos/tasks') {
-    return [{ label: '项目与待办', href: '#/todos' }, { label: '待办' }]
-  }
-  if (route === '/articles' || route === '/snapshots' || route === '/graph' || route === '/import' || route === '/analyze') {
-    const labels: Record<string, string> = {
-      '/articles': '文档',
-      '/snapshots': '网页快照',
-      '/graph': '知识图谱',
-      '/import': '文档导入',
-      '/analyze': '文档分析',
-    }
-    return [{ label: '知识库', href: '#/knowledge' }, { label: labels[route] }]
-  }
-  if (/^\/article\/(.+)$/.test(route)) {
-    return [
-      { label: '知识库', href: '#/knowledge' },
-      { label: '文档', href: '#/articles' },
-      { label: currentTitle || '文档详情' },
-    ]
-  }
-  if (/^\/snapshots\/([^/]+)$/.test(route)) {
-    return [
-      { label: '知识库', href: '#/knowledge' },
-      { label: '网页快照', href: '#/snapshots' },
-      { label: currentTitle || '快照详情' },
-    ]
-  }
-  const agentMatch = /^\/multi-agent\/(.+)$/.exec(route)
-  if (agentMatch) {
-    const peerId = decodeURIComponent(agentMatch[1])
-    return [
-      { label: '智能体', href: '#/multi-agent' },
-      { label: currentTitle || (peerId === 'new' ? '新建成员' : '智能体详情') },
-    ]
-  }
-  return []
-}
-
 export function createInitialDashboardTabs(initialHash?: string): DashboardTabState {
   const homeTab = resolveDashboardTab(DASHBOARD_HOME_HREF)
   if (!initialHash) {
@@ -446,10 +396,35 @@ export function closeOtherDashboardTabs(
   keepId: string,
 ): { state: DashboardTabState; nextHref: string | null } {
   const nextTabs = state.tabs.filter(tab => tab.pinned || tab.id === keepId)
+  if (nextTabs.length === state.tabs.length) {
+    return { state, nextHref: null }
+  }
   const activeStillOpen = nextTabs.some(tab => tab.id === state.activeId)
   const nextActive = activeStillOpen
     ? nextTabs.find(tab => tab.id === state.activeId)!
     : nextTabs.find(tab => tab.id === keepId) ?? nextTabs[0]
+  return {
+    state: { tabs: nextTabs, activeId: nextActive.id },
+    nextHref: activeStillOpen ? null : nextActive.href,
+  }
+}
+
+export function closeRightDashboardTabs(
+  state: DashboardTabState,
+  pivotId: string,
+): { state: DashboardTabState; nextHref: string | null } {
+  const index = state.tabs.findIndex(tab => tab.id === pivotId)
+  if (index < 0) {
+    return { state, nextHref: null }
+  }
+  const nextTabs = state.tabs.filter((tab, i) => i <= index || tab.pinned)
+  if (nextTabs.length === state.tabs.length) {
+    return { state, nextHref: null }
+  }
+  const activeStillOpen = nextTabs.some(tab => tab.id === state.activeId)
+  const nextActive = activeStillOpen
+    ? nextTabs.find(tab => tab.id === state.activeId)!
+    : state.tabs[index]
   return {
     state: { tabs: nextTabs, activeId: nextActive.id },
     nextHref: activeStillOpen ? null : nextActive.href,

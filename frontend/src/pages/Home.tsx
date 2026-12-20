@@ -2253,6 +2253,7 @@ export default function Home({ connErr }: Props) {
                                 }`}
                               >
                                 <PeerAvatar
+                                  agentId={p.id}
                                   name={p.name}
                                   avatar={p.avatar}
                                   size="h-11 w-11"

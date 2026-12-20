@@ -189,6 +189,13 @@ public class ChatLiveStore {
         }
     }
 
+    /** Fan out to attached clients without replaying an old reaction in the snapshot. */
+    public void expression(Run run, Map<String, String> event) {
+        synchronized (run) {
+            if (run.running) broadcast(run, "expression", event);
+        }
+    }
+
     public void interim(Run run, ChatDtos.InterimReply reply) {
         synchronized (run) {
             if (SpeakTool.KIND.equals(reply.kind())) {

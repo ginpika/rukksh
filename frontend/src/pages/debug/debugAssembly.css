@@ -30,7 +30,7 @@
 .debug-assembly-model {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: .25rem .5rem;
   min-width: 0;
 }
@@ -39,11 +39,16 @@
   align-items: center;
   gap: .375rem;
   color: var(--sl-muted);
+  line-height: 1.5;
+}
+.debug-assembly-model > span > svg {
+  flex-shrink: 0;
 }
 .debug-assembly-model strong {
   font-family: var(--ui-font-mono, monospace);
   font-size: .875rem;
   font-weight: 600;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 

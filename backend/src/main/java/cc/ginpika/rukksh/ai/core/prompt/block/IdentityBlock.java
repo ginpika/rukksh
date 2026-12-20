@@ -6,13 +6,18 @@ import java.util.Set;
 import org.springframework.stereotype.Component;
 
 /**
- * 对话身份：对话 system 的第一块。没有代码内置——内置来自 .env 的 LLM_SYSTEM_PROMPT，
- * 故 {@link #builtin()} 返回 null，由 PromptService 兜底。
+ * 主控体的默认身份来自 LLM_SYSTEM_PROMPT。普通成员的默认身份只取其展示名。
  */
 @Component
 public class IdentityBlock implements PromptBlock {
 
     public static final String KEY = "identity";
+
+    public static String memberDefault(String name) {
+        String displayName = name.replaceAll("\\p{Cntrl}", " ")
+                .replace('<', '＜').replace('>', '＞').replace('「', '『').replace('」', '』');
+        return "你是智能体「" + displayName + "」。";
+    }
 
     @Override
     public String key() {

@@ -329,7 +329,7 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
           onChange={onChooseAgent} options={members.map(item => ({
             value: item.id,
             label: item.name,
-            icon: <span aria-hidden="true"><PeerAvatar name={item.name} avatar={item.avatar} size="h-6 w-6" textClass="text-xs" /></span>,
+            icon: <span aria-hidden="true"><PeerAvatar agentId={item.id} name={item.name} avatar={item.avatar} size="h-6 w-6" textClass="text-xs" /></span>,
           }))} />
       </div>
     ) : <CodingAgentProfileLink agent={member ?? { id: memberId, name: '成员不可用', modelId: null }} working={working} />}

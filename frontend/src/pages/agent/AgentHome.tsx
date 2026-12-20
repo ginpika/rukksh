@@ -18,7 +18,9 @@ import { subscribeSessionEvents } from '../../components/sessionEvents'
 import { AGENT_MESSAGE_SENT, backfillSettledReply, isBackgroundReply, mergeAgentMessageReceipts, mergeLiveChat, positionStopNotices } from '../../components/settledChat'
 import { questionTurn } from '../../components/userQuestion'
 import { attachLive, clearLive, getLive, setActiveChatSession, startChat, steerActiveChat, stopChat, useLiveChat, type ChatMsg, type LiveChat } from '../../components/chatLive'
-import { siteIconHref, useSiteSettings } from '../../site/siteStore'
+import LiveAgentAvatar, { type AvatarActivity } from '../../components/LiveAgentAvatar'
+import { chatScope } from '../../components/agentExpressions'
+import { useSiteSettings } from '../../site/siteStore'
 import { CodingSurface as HomeCoding } from '../Coding'
 import { useChatCoding } from './useChatCoding'
 import ChatChangeCard from './ChatChangeCard'
@@ -774,7 +776,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
       }
       let accepted = false
       startChat({
-        sessionId: id, text: value || '请查看附件。', modelId: modelId || undefined,
+        sessionId: id, agentId: agentId ?? CORE_AGENT_ID, text: value || '请查看附件。', modelId: modelId || undefined,
         reasoningEffort: supportedEffort, onSettled: settledId => {
           if (!accepted && !withAttachments && getLive(settledId)?.error) {
             setDrafts(prev => prev[destination] ? prev : writeComposerDraft(prev, destination, raw))
@@ -1065,10 +1067,13 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const composerDisabled = loading || messageError
   const composerPlaceholder = dictation.listening ? '正在听你说…' : uploadingAttachments ? '正在接收附件…'
     : busy ? '继续提问或调整当前任务…' : `和 ${agentName} 一起工作`
-  const agentAvatar = currentAgent?.avatar || (!selectedAgentId ? siteIconHref(site, '/icon-64x64.png') : null)
-  const avatarBadge = <span className="sl-chat__agent-avatar" aria-hidden="true">
-    {agentAvatar ? <img src={agentAvatar} alt="" /> : agentName.trim()[0]?.toUpperCase()}
-  </span>
+  const last = view[latestTurn]
+  const avatarActivity: AvatarActivity = live?.stopping ? 'idle'
+    : busy ? live?.activeTools.length ? 'working' : live?.content ? 'speaking' : 'thinking'
+    : last && !last.stopped && questionTurn(last) ? 'waiting' : 'idle'
+  const avatarBadge = <LiveAgentAvatar className="sl-chat__agent-avatar" size={narrow ? 26 : 31} direction="front"
+    agentId={selectedAgentId ?? CORE_AGENT_ID} avatar={currentAgent?.avatar} animateIdle={!occluded}
+    scope={sessionId ? chatScope(sessionId) : null} activity={avatarActivity} />
   const recentSessions = useMemo(() => sessions.toSorted(newestFirst), [sessions])
   const agentPreviews = useMemo(() => {
     const result: Record<string, AgentPreview> = {}
@@ -1078,7 +1083,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
       const snapshot = getLive(session.id)
       const local = session.id === sessionId ? view.findLast(message => message.kind !== AGENT_MESSAGE_SENT)?.content : snapshot?.content
       const running = session.generating || snapshot?.running === true
-      if (!current) result[key] = { lastInteractionAt: interactionTime(session), text: previewSnippet(local) || previewSnippet(previews[session.id]) || previewSnippet(session.title), unread: Boolean(session.unread), running }
+      if (!current) result[key] = { sessionId: session.id, lastInteractionAt: interactionTime(session), text: previewSnippet(local) || previewSnippet(previews[session.id]) || previewSnippet(session.title), unread: Boolean(session.unread), running }
       else { current.unread ||= Boolean(session.unread); current.running ||= running }
     }
     return result
@@ -1136,6 +1141,8 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
           selectedAgentId={coding ? (coding.agentId === CORE_AGENT_ID ? null : coding.agentId) : selectedAgentId}
           selectedGroupId={groupChats.activeGroupId ?? selectedGroupId}
           previews={agentPreviews}
+          sessionId={coding ? null : sessionId}
+          avatarActivity={coding ? 'idle' : avatarActivity}
           loading={peersLoading}
           error={peersError}
           groupsLoading={groupChats.metaState === 'loading'}

@@ -422,7 +422,7 @@ public class ChatContextService {
                                           int contextWindow, String plannedQuery, boolean preview) {
         // 最近一条用户输入作为知识与记忆召回查询；工具面保持前缀稳定。
         String userQuery = plannedQuery == null ? latestUserText(row) : plannedQuery;
-        String systemBase = systemFor(row, promptId);
+        String systemBase = systemFor(peerPrompts, row, promptId);
         if (tools.find(SpeakTool.NAME).isPresent()) systemBase += "\n\n" + SpeakTool.GUIDANCE;
         String user = UserScope.get();
         boolean hasUser = user != null && !user.isBlank();
@@ -478,7 +478,8 @@ public class ChatContextService {
                 ContextRequest.Surface.CHAT, MemoryIdentity.ofNarrative(narrative), temporary, preview);
     }
 
-    private String systemFor(HubRow row, String promptId) {
+    /** 普通回复和子代理汇总共用会话归属，只有主控体接受会话级全局人格覆盖。 */
+    static String systemFor(AgentPromptService peerPrompts, HubRow row, String promptId) {
         String agentId = ChatSessionService.ownerOf(row.agentId());
         return AgentDirectory.isBuiltin(agentId)
                 ? peerPrompts.builtinSystem(promptId)

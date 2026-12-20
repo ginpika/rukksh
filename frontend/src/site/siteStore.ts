@@ -123,16 +123,6 @@ export function applySiteToDocument(site: SiteSettingsView): void {
       appleTouch.setAttribute('href', target)
     }
   }
-
-  const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]')
-  if (manifestLink) {
-    const target = site.updatedAt
-      ? `/api/site/manifest.webmanifest?v=${site.updatedAt}`
-      : '/api/site/manifest.webmanifest'
-    if (manifestLink.getAttribute('href') !== target) {
-      manifestLink.setAttribute('href', target)
-    }
-  }
 }
 
 export function applySiteSettings(next: SiteSettingsView): SiteSettingsView {
@@ -176,7 +166,7 @@ export function getSiteSettings(): SiteSettingsView {
 }
 
 export function useSiteSettings(): SiteSettingsView {
-  return useSyncExternalStore(subscribeSiteSettings, getSiteSettings)
+  return useSyncExternalStore(subscribeSiteSettings, getSiteSettings, getSiteSettings)
 }
 
 export function siteIconHref(site: SiteSettingsView, fallback: '/icon-64x64.png' | '/icon-128x128.png' | '/icon-256x256.png' = '/icon-64x64.png'): string {

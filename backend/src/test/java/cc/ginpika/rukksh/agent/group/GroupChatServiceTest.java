@@ -14,6 +14,7 @@ import cc.ginpika.rukksh.ai.core.MemoryExec;
 import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
+import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.llm.OpenAiChatClient;
 import cc.ginpika.rukksh.ai.memory.MemoryIngest;
@@ -63,7 +64,7 @@ class GroupChatServiceTest {
         final ProjectStore projects = new ProjectStore(jdbc);
         final AgentDirectory agents = mock(AgentDirectory.class);
         final AgentPromptService prompts = mock(AgentPromptService.class);
-        final ToolRegistry tools = new ToolRegistry(List.of(new ClientEnvironmentTool(), new SpeakTool()), om);
+        final ToolRegistry tools = new ToolRegistry(List.of(new ClientEnvironmentTool(), new SpeakTool(), new ExpressTool()), om);
         final TerminalService terminal = mock(TerminalService.class);
         final ChatToolDispatcher dispatcher = mock(ChatToolDispatcher.class);
         final SettingsService settings = mock(SettingsService.class);
@@ -142,12 +143,15 @@ class GroupChatServiceTest {
             var events = new ArrayList<String>();
             var progress = f.om.createObjectNode().put("role", "assistant");
             progress.putArray("tool_calls").addObject().put("type", "function").put("id", "p")
-                    .putObject("function").put("name", "speak").put("arguments", "{\"text\":\"已读日志，继续核对\"}");
+                    .putObject("function").put("name", "speak").put("arguments", "{\"text\":\"已读日志，继续核对\",\"expression\":\"curious\"}");
+            progress.withArray("tool_calls").addObject().put("type", "function").put("id", "face")
+                    .putObject("function").put("name", "express").put("arguments", "{\"expression\":\"wary\"}");
             when(f.llm.chatRaw(any(), any(), any(), anyString(), any())).thenAnswer(inv -> {
                 assertTrue(ToolRegistry.exposed(inv.getArgument(1), "speak"));
+                assertTrue(ToolRegistry.exposed(inv.getArgument(1), "express"));
                 return new OpenAiChatClient.RawResult(progress, "{}", "tool_calls");
             }).thenAnswer(inv -> {
-                assertEquals(List.of("arch:已读日志，继续核对"), events);
+                assertEquals(List.of("arch:已读日志，继续核对", "arch:curious", "arch:wary"), events);
                 assertEquals("progress", f.service.listMessages(group.id()).getLast().kind());
                 return f.control("qa", "请核对配置");
             }).thenAnswer(inv -> {
@@ -157,6 +161,9 @@ class GroupChatServiceTest {
             });
             var result = f.service.sendMessage(group.id(), new GroupDtos.SendRequest("@架构师 检查", null, "auto", 2),
                     new GroupChatService.StreamListener() {
+                        @Override public void onExpression(String peerId, String face) {
+                            events.add(peerId + ":" + face);
+                        }
                         @Override public void onProgress(GroupDtos.GroupMessageView message) {
                             events.add(message.peerId() + ":" + message.content());
                         }
@@ -164,7 +171,7 @@ class GroupChatServiceTest {
                             events.add("end:" + message.peerId());
                         }
                     });
-            assertEquals(List.of("arch:已读日志，继续核对", "end:arch", "end:qa"), events);
+            assertEquals(List.of("arch:已读日志，继续核对", "arch:curious", "arch:wary", "end:arch", "end:qa"), events);
             assertEquals(List.of("arch", "qa"), result.speakers());
             assertEquals(2, result.speeches());
             assertEquals(4, f.service.rewind(group.id(), result.userMessageId()));

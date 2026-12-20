@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
@@ -18,6 +19,7 @@ import cc.ginpika.rukksh.ai.core.UserScope;
 import cc.ginpika.rukksh.ai.core.MemoryIdentity;
 import cc.ginpika.rukksh.ai.core.MemoryScopeCtx;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
+import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.ai.core.tool.chat.RequestUserInputTool;
 import cc.ginpika.rukksh.ai.core.tool.doc.FetchWebTool;
 import cc.ginpika.rukksh.ai.core.tool.doc.ReadDocumentTool;
@@ -49,6 +51,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -554,7 +557,7 @@ public class ChatTurnRunner implements ChatExecution {
                         }
                         JsonNode function = call.path("function");
                         String name = function.path("name").asText();
-                        if (sink == null || exec != ChatTurnRunner.this || SpeakTool.NAME.equals(name)) {
+                        if (sink == null || exec != ChatTurnRunner.this || SpeakTool.handles(name)) {
                             return execute(call, name);
                         }
                         String callId = activityIds.get(call);
@@ -568,25 +571,31 @@ public class ChatTurnRunner implements ChatExecution {
                     }
 
                     private String execute(JsonNode call, String name) {
-                        if (exec == ChatTurnRunner.this && !cc.ginpika.rukksh.ai.core.tool.ToolRegistry.exposed(body,name)) {
-                            return cc.ginpika.rukksh.ai.core.tool.ToolResult.denied("工具未加载或不可用，请核对本轮工具目录");
+                        if (exec == ChatTurnRunner.this && !ToolRegistry.exposed(body, name)) {
+                            return ToolResult.denied("工具未加载或不可用，请核对本轮工具目录");
                         }
                         String taskRef = taskId > 0 ? Long.toString(taskId) : null;
-                        if (exec == ChatTurnRunner.this && SpeakTool.NAME.equals(name)) {
-                            return toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call,
-                                    () -> SpeakTool.send(om, call, text -> {
+                        if (exec == ChatTurnRunner.this && SpeakTool.handles(name)) {
+                            Supplier<ToolResult> send =
+                                    () -> SpeakTool.send(om, call, (text, face) -> {
+                                        if (text == null && sink == null) return false;
                                         Runnable publish = () -> {
                                             ensureRunning(stopFlag);
-                                            long id = messages.insert(row.id(), "assistant", text, null, null, null,
-                                                    SpeakTool.KIND, turnKey);
-                                            if (id <= 0) throw new IllegalStateException("进展消息保存失败");
-                                            partialContent.setLength(0);
-                                            if (sink != null) sink.progress(id, text);
+                                            if (text != null) {
+                                                long id = messages.insert(row.id(), "assistant", text, null, null, null,
+                                                        SpeakTool.KIND, turnKey);
+                                                if (id <= 0) throw new IllegalStateException("进展消息保存失败");
+                                                partialContent.setLength(0);
+                                                if (sink != null) sink.progress(id, text);
+                                            }
+                                            if (face != null && sink != null) sink.expression(scopeAgent, face);
                                         };
                                         if (steering != null) return steering.publishProgress(publish);
                                         publish.run();
                                         return true;
-                                    }));
+                                    });
+                            return ExpressTool.NAME.equals(name) ? send.get().content()
+                                    : toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call, send);
                         }
                         if (ClientEnvironmentTool.NAME.equals(name)) {
                             return toolExecs.record(row.id(), taskRef, subagentBatch[0], call, environment::json);

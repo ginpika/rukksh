@@ -24,7 +24,7 @@ public class AgentPromptStore {
                              long updatedAt) {
     }
 
-    /** 绑定行：versionId 为空 = 回退全局（提示词页绑定 → 内置） */
+    /** versionId 为空时，由 AgentPromptService 解析该成员的默认值。 */
     public record BindingRow(String promptKey, String versionId) {
     }
 
@@ -77,7 +77,7 @@ public class AgentPromptStore {
                 peerId);
     }
 
-    /** 某成员某提示词位选定的版本；无行 / 行在但值为空都返回空（空 = 回退全局） */
+    /** 某成员某提示词位选定的版本，缺失或空值均表示未绑定。 */
     public Optional<String> binding(String peerId, String promptKey) {
         List<String> rows = jdbc.query("SELECT version_id FROM agent_prompt_binding WHERE agent_id = ? "
                         + "AND prompt_key = ?",
@@ -92,7 +92,7 @@ public class AgentPromptStore {
                 peerId, promptKey, versionId, System.currentTimeMillis());
     }
 
-    /** 版本被删除时清掉指向它的绑定（落回全局；保留行，避免重复识别） */
+    /** 版本被删除时清掉指向它的绑定，保留行。 */
     public void clearBindingsOfVersion(String versionId) {
         jdbc.update("UPDATE agent_prompt_binding SET version_id = NULL, updated_at = ? "
                 + "WHERE version_id = ?", System.currentTimeMillis(), versionId);

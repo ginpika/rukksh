@@ -94,6 +94,6 @@ public class DesktopTokenFilter extends OncePerRequestFilter {
         }
         return "/api/site".equals(raw)
                 || "/api/site/manifest.webmanifest".equals(raw)
-                || raw.matches("^/api/site/icon/[0-9]+$");
+                || raw.matches("^/api/site/icon/(maskable/)?[0-9]+$");
     }
 }

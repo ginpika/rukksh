@@ -73,11 +73,12 @@
   border-radius: 10px;
 }
 
-.dash-tab:not(.is-active):hover::before {
+.dash-tab:not(.is-active):hover::before,
+.dash-tab:not(.is-active).is-menu-open::before {
   background: color-mix(in srgb, var(--sl-fg) 10%, transparent);
 }
 
-.dash-tab:not(.is-active, :hover) + .dash-tab:not(.is-active, :hover)::after {
+.dash-tab:not(.is-active, :hover, .is-menu-open) + .dash-tab:not(.is-active, :hover, .is-menu-open)::after {
   content: '';
   left: -2px;
   width: 1px;
@@ -442,49 +443,75 @@
   color: var(--sl-danger);
 }
 
-/* Compact breadcrumb strip for nested sub-pages. */
-.dash-win__crumbbar {
+/* Right-click context menu for Dashboard tabs. */
+.dash-tab-menu {
+  position: fixed;
+  z-index: 165;
   display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-height: 34px;
-  padding: 5px clamp(1rem, 3vw, 1.75rem);
-  border-bottom: 1px solid var(--sl-line);
-  background: color-mix(in srgb, var(--sl-side) 65%, var(--sl-bg));
-  color: var(--sl-muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.dash-win__crumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.dash-win__crumb a {
-  color: var(--sl-muted);
-  text-decoration: none;
-  border-radius: 4px;
-  padding: 1px 4px;
-}
-
-.dash-win__crumb a:hover {
-  background: var(--sl-hover);
+  flex-direction: column;
+  gap: 2px;
+  min-width: 172px;
+  max-width: calc(100vw - 16px);
+  padding: 5px;
+  border: 1px solid var(--sl-line);
+  border-radius: 10px;
+  background: var(--sl-panel);
   color: var(--sl-fg);
+  box-shadow: var(--sl-shadow-popover);
+  outline: none;
+  animation: dash-tab-menu-in 110ms ease-out;
 }
 
-.dash-win__crumb > span {
-  padding: 1px 4px;
+@keyframes dash-tab-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-tab-menu {
+    animation: none;
+  }
+}
+
+.dash-tab-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--sl-fg);
-  font-weight: 550;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 13px;
+  text-align: left;
   white-space: nowrap;
-  max-width: 24rem;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.dash-tab-menu__item > svg {
+  flex: none;
+  color: var(--sl-muted);
+}
+
+.dash-tab-menu__item:not(:disabled):hover,
+.dash-tab-menu__item:not(:disabled):focus-visible {
+  background: var(--sl-hover);
+  outline: none;
+}
+
+.dash-tab-menu__item:disabled {
+  color: var(--sl-muted);
+  opacity: .46;
+  cursor: not-allowed;
 }
 
 /* Active tab page viewport. */

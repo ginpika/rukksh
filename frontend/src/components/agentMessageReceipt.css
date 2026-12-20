@@ -35,7 +35,7 @@
   overflow: hidden;
   border-radius: 50%;
   color: var(--c-accent-fg);
-  background: var(--c-accent);
+  background: transparent;
 }
 
 .agent-message-receipt__avatar img {

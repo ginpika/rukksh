@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.ai.core.tool;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 import cc.ginpika.rukksh.ai.core.tool.plan.WriteTodosTool;
@@ -39,6 +40,7 @@ public class ToolRegistry {
     public static final Set<String> CORE_CHAT_TOOLS = Set.of(
             LoadToolsTool.NAME,
             SpeakTool.NAME,
+            ExpressTool.NAME,
             ClientEnvironmentTool.NAME,
             "read_context_source",
             ConversationTools.SEARCH, ConversationTools.READ, ConversationTools.REFERENCE,

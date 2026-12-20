@@ -134,11 +134,11 @@ export default function GroupConfigModal({
                   >
                     {quickCreate ? (
                       <span className="sl-gmodal__avatar">
-                        <PeerAvatar name={p.name} avatar={p.avatar} size="h-10 w-10" textClass="text-[15px]" />
+                        <PeerAvatar agentId={p.id} name={p.name} avatar={p.avatar} size="h-10 w-10" textClass="text-[15px]" />
                         {checked && <Check className="sl-gmodal__tick" size={16} strokeWidth={3.5} aria-hidden="true" />}
                       </span>
                     ) : (
-                      <PeerAvatar name={p.name} avatar={p.avatar} size="h-6 w-6" textClass="text-[11px]" />
+                      <PeerAvatar agentId={p.id} name={p.name} avatar={p.avatar} size="h-6 w-6" textClass="text-[11px]" />
                     )}
                     <span className="sl-gmodal__member-copy">
                       <strong>{p.name}</strong>

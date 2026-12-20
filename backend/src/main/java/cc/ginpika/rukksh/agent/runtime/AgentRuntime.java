@@ -1,6 +1,7 @@
 package cc.ginpika.rukksh.agent.runtime;
 
 import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
+import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
 
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.agent.chat.ChatTrace;
@@ -319,6 +320,7 @@ public class AgentRuntime {
             }
             @Override public void requested(int round, JsonNode call) {
                 String name = call.path("function").path("name").asText("");
+                if (ExpressTool.NAME.equals(name)) return; // UI-only, no tool row or activity in chat.
                 String args = call.path("function").path("arguments").asText("");
                 if (ClientEnvironmentTool.NAME.equals(name)) privateCalls.put(call.path("id").asText(""),ClientEnvironmentTool.REDACTED);
                 if (ConversationTools.handles(name) || "manage_project".equals(name))

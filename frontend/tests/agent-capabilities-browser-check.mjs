@@ -77,13 +77,22 @@ try {
     if (url.pathname === '/api/agents/builtin/rag-recalls') return json(recalls.filter(row => !url.searchParams.has('channel') || row.channel === url.searchParams.get('channel')))
     if (url.pathname.endsWith('/anchor')) return json({ anchor: null, graph: { nodes: [], edges: [] } })
     if (url.pathname === '/api/coding/capabilities') return json({ enabled: true, agent: peers.find(p => p.id === 'builtin') })
+    if (url.pathname === '/api/coding/runs/profile') return json({
+      id: 'profile', agentId: 'builtin', repositoryId: 'p1', prompt: '检查资料',
+      status: 'COMPLETED', attempt: 1, createdAt: 1, updatedAt: 1,
+    })
     if (url.pathname === '/api/coding/projects/p1/git') return json(gitInfo)
     if (url.pathname === '/api/coding/projects') return json([{ id: 'p1', name: '角色配置验收', workspaceId: 'one', workspaceName: '开发环境', directory: '.', rootPath: '/opt/workspace', kind: 'ssh', enabled: true }])
     if (url.pathname.endsWith('/files')) return json({ entries: [], path: '.' })
     if (url.pathname.endsWith('/prompts')) return json({ categories: [
       { key: 'chat', name: '对话', description: '用于这位智能体的日常对话。', contexts: [{
         key: 'chat', name: '系统提示词', description: '模型按以下顺序读取提示词。', runtime: [{ key: 'memory', name: '记忆与资料', description: '对话时按需填入。' }],
-        parts: ['身份与职责', '上下文增强', '工具使用约定'].map((name, index) => ({ key: `prompt_${index}`, name, description: '', builtin: '示例提示词', builtinSource: 'code', versions: [] })),
+        parts: ['身份与职责', '上下文增强', '工具使用约定'].map((name, index) => {
+          const peer = peers.find(p => p.id === url.pathname.split('/').at(-2))
+          if (index || !peer) return { key: `prompt_${index}`, name, description: '', builtin: '示例提示词', builtinSource: 'code', versions: [] }
+          return { key: 'identity', name, description: '', activeVersionId: null, versions: [],
+            builtin: peer.builtin ? '主控体专属人格' : `你是智能体「${peer.name}」。`, builtinSource: peer.builtin ? 'env' : 'member' }
+        }),
       }] },
       { key: 'skills', name: 'Skills · 状态化提示词', description: '进入编程任务时启用。', contexts: [{ key: 'ide', name: '编程任务', description: '普通聊天不加载。', parts: [{ key: 'coding_skill', name: '编程 Skill', description: '编程任务规程', builtin: '保留调查、实施、验证与交付规程。', builtinSource: 'code', versions: [] }], runtime: [] }] },
     ] })
@@ -198,6 +207,7 @@ try {
   await page.getByRole('heading', { name: '我的编码任务' }).waitFor()
   await mainTabs.getByRole('tab', { name: '提示词', exact: true }).click()
   await page.getByText('身份与职责', { exact: true }).waitFor()
+  await page.getByText('内置 .env', { exact: true }).waitFor()
   await page.screenshot({ path: path.join(output, 'prompt-1440.png'), fullPage: true })
   await page.setViewportSize({ width: 390, height: 844 })
   await editProfile.click()
@@ -250,7 +260,37 @@ try {
   await page.getByRole('heading', { name: '提示词与上下文' }).waitFor()
   assert.equal(new URL(page.url()).hash, '#/multi-agent/new')
   await page.getByRole('heading', { name: '新建验收成员', exact: true }).waitFor()
+  const checkMemberIdentity = async name => {
+    const identity = page.locator('.prompt-slot').filter({ hasText: '身份与职责' })
+    await identity.getByText('成员默认身份', { exact: true }).waitFor()
+    await identity.getByRole('button', { name: '查看提示词' }).click()
+    const viewer = page.locator('.ui-float-window')
+    await viewer.getByText('身份与职责 · 成员默认身份', { exact: true }).waitFor()
+    assert.equal(await viewer.locator('textarea').inputValue(), `你是智能体「${name}」。`)
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({ state: 'detached' })
+  }
+  await checkMemberIdentity('新建验收成员')
   assert.equal(Object.hasOwn(creates.at(-1), 'terminals'), false)
+  assert.equal(Object.hasOwn(creates.at(-1), 'avatar'), false)
+  const heroAvatar = page.locator('.ad-hero__identity > img')
+  const assigned = await heroAvatar.getAttribute('src')
+  assert.match(assigned, /^data:image\/svg\+xml,/)
+  await editProfile.click()
+  await profileName.fill('重命名验收成员')
+  await profileDialog.locator('input[type=file]').setInputFiles(path.join(dist, 'icon-64x64.png'))
+  await profileDialog.getByRole('button', { name: '移除', exact: true }).waitFor()
+  await saveProfile.click()
+  await page.getByRole('heading', { name: '重命名验收成员', exact: true }).waitFor()
+  await checkMemberIdentity('重命名验收成员')
+  assert.match(await heroAvatar.getAttribute('src'), /^data:image\/jpeg;base64,/)
+  await editProfile.click()
+  await profileDialog.getByRole('button', { name: '移除', exact: true }).click()
+  assert.equal(await profileDialog.locator('.ad-avatar__button img').getAttribute('src'), assigned)
+  await saveProfile.click()
+  await profileDialog.waitFor({ state: 'detached' })
+  assert.equal(await heroAvatar.getAttribute('src'), assigned)
+  assert.equal(saves.at(-1).body.avatar, '')
   await page.setViewportSize({ width: 1440, height: 1000 })
   await open('builtin-coding')
   assert.deepEqual(await mainTabs.getByRole('tab').allTextContents(), memberTabs)
@@ -266,7 +306,14 @@ try {
   await page.keyboard.press('Escape')
   assert.equal(await controls.getAttribute('aria-expanded'), 'false')
 
-  await page.goto('http://agent-capabilities.test/#/coding?project=p1')
+  // 新任务用成员选择器，已有任务才显示可点击的资料链接。
+  const openTask = async () => {
+    const url = 'http://agent-capabilities.test/#/coding?project=p1&run=profile'
+    // 内部标签切换保留地址，重复打开同一深链需要重载。
+    if (page.url() === url) await page.reload()
+    else await page.goto(url)
+  }
+  await openTask()
   await page.getByRole('link', { name: '编辑核心助手的头像、名字与人设', exact: true }).click()
   await page.getByRole('heading', { name: '核心助手', exact: true }).waitFor()
   await page.getByRole('tab', { name: '提示词', exact: true }).click()
@@ -283,6 +330,9 @@ try {
   assert.ok(saves.at(-1).body.avatar.startsWith('data:image/jpeg;base64,'))
   const savedAvatar = saves.at(-1).body.avatar
   await page.getByRole('link', { name: '编程工作台', exact: true }).click()
+  const picker = page.getByRole('combobox', { name: '编程成员', exact: true })
+  assert.equal(await picker.locator('img').getAttribute('src'), savedAvatar)
+  await openTask()
   const profileLink = page.getByRole('link', { name: '编辑牧濑红莉栖的头像、名字与人设', exact: true })
   await profileLink.waitFor()
   assert.equal(await profileLink.locator('img').getAttribute('src'), savedAvatar)
@@ -335,6 +385,8 @@ try {
   assert.equal(new URL(page.url()).hash, '#/coding?start=1')
   const agentTab = ide.getByRole('button', { name: 'Agent 对话', exact: true })
   if (await agentTab.isVisible()) await agentTab.click()
+  assert.equal(await picker.locator('img').getAttribute('src'), savedAvatar)
+  await openTask()
   await profileLink.waitFor()
   assert.equal(await profileLink.locator('img').getAttribute('src'), savedAvatar)
   await profileLink.click()
@@ -344,8 +396,10 @@ try {
   await page.getByText('「牧濑红莉栖」的资料已保存', { exact: true }).waitFor()
   assert.equal(saves.at(-1).body.avatar, '')
   await page.getByRole('link', { name: '编程工作台', exact: true }).click()
+  assert.equal(await picker.locator('img').getAttribute('src'), '/icon-64x64.png')
+  await openTask()
   await profileLink.waitFor()
-  assert.equal(await profileLink.locator('img').count(), 0)
+  assert.equal(await profileLink.locator('img').getAttribute('src'), '/icon-64x64.png')
   assert.equal(await profileLink.locator('.coding-agent-name').textContent(), '牧濑红莉栖')
   assert.deepEqual(errors, [])
   console.log('Agent detail: current tabs, keyboard navigation, responsive layout, profile creation and coding profile flows passed.')
