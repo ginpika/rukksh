@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.agent.chat.store.ChatMessageStore;
 import cc.ginpika.rukksh.agent.chat.store.HubSessionStore;
 import cc.ginpika.rukksh.agent.chat.turn.TurnStore;
@@ -203,6 +204,7 @@ public class ChatCompactionService {
         long replaced = existing == null ? 0 : handoffCost(existing);
         for (var m : rows) {
             if (m.id() > newCutoff) break;
+            if (SpeakTool.KIND.equals(m.kind())) continue; // 过程提示不作为任务结果进入摘要
             String content = messageText(m);
             String digest = summarizeToolRounds(m.toolRounds());
             turn.append("\n[message:").append(m.id()).append(" ").append(m.role()).append("] ")

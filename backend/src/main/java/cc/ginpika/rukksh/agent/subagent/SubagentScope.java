@@ -50,7 +50,7 @@ public class SubagentScope {
                           SELECT 1 FROM chat_message m
                           WHERE m.id = CAST(SUBSTR(ref.value, 9) AS INTEGER) AND m.session_id = s.id
                             AND m.role IN ('user', 'assistant')
-                            AND COALESCE(m.kind, '') NOT IN ('subagent', 'subagent_batch', 'steer', 'steer_reply')
+                            AND COALESCE(m.kind, '') NOT IN ('subagent', 'subagent_batch', 'steer', 'steer_reply', 'progress')
                             AND NOT EXISTS (
                                 SELECT 1 FROM memory_retracted_source r WHERE r.ref = 'chat_message:' || m.id
                             )

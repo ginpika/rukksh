@@ -264,6 +264,7 @@ function createStreamBuffer(sessionId: string) {
         patch(sessionId, cur => ({ ...appendSteer(cur, message), content: '', progressMs: undefined }))
       },
       onInterim(message: InterimReply) {
+        if (message.kind === 'progress') flushNow(true)
         patch(sessionId, cur => cur.interims.some(reply => reply.messageId === message.messageId)
           ? cur : { ...cur, interims: [...cur.interims, message] })
       },

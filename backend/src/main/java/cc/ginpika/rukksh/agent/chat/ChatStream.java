@@ -51,14 +51,9 @@ public interface ChatStream {
     default void reset(int round) {
     }
 
-    /**
-     * 又开口说了一段：text 就是这一段话本身。
-     *
-     * <p><b>只有圆桌用得上</b>（默认空实现，对话页不会收到）：那里成员可以边说边想，
-     * 一次发言由好几个段落组成——每段各占一个气泡，所以「一段的边界」得有个独立信号，
-     * 不能混在 {@link #delta} 里靠换行去猜。它一旦出现，此前的正文就到此为止。
-     */
-    default void speech(String text) {
+    /** Agent 主动发出的进展。独立显示，不结束本轮。 */
+    default void progress(long messageId, String content) {
+        interim(messageId, content);
     }
 
     /** 用户主动停止且无任何正文产出：向上抛出中断生成，Controller 静默收尾（不推 error 事件） */

@@ -9,7 +9,7 @@ function startsTurn(message: MessageRole): boolean {
 }
 
 function finishesTurn(message: MessageRole): boolean {
-  return message.role === 'assistant' && !isBackgroundReply(message) && message.kind !== 'steer_reply'
+  return message.role === 'assistant' && !isBackgroundReply(message) && message.kind !== 'steer_reply' && message.kind !== 'progress'
 }
 
 export function isBackgroundReply(message: MessageRole): boolean {
@@ -56,7 +56,7 @@ export function mergeLiveChat(history: ChatMsg[], live: LiveChat): ChatMsg[] {
     ...(live.userAttachments?.length ? { attachments: live.userAttachments } : {}),
   }]
   messages.push(...live.steers.map(({ messageId, input }): ChatMsg => ({ id: messageId, role: 'user', content: input, kind: 'steer' })))
-  messages.push(...live.interims.map(({ messageId, content }): ChatMsg => ({ id: messageId, role: 'assistant', content, kind: 'steer_reply' })))
+  messages.push(...live.interims.map(({ messageId, content, kind }): ChatMsg => ({ id: messageId, role: 'assistant', content, kind: kind ?? 'steer_reply' })))
   const merged = mergeById(history, messages)
   // A stop before the first token has no persisted assistant row, even if reasoning arrived.
   if (!live.running && !live.content.trim() && live.stopped) {
@@ -100,7 +100,7 @@ export function backfillSettledReply(history: ChatMsg[], live: LiveChat, rows: S
   if (localUser < 0) return history
   const nextUser = rows.findIndex((row, index) => index > userIndex && startsTurn(row))
   const turnRows = rows.slice(userIndex + 1, nextUser < 0 ? rows.length : nextUser)
-  const deliveries = turnRows.filter(isBackgroundReply).map(backgroundRow)
+  const deliveries = turnRows.filter(row => isBackgroundReply(row) || row.kind === 'progress').map(backgroundRow)
   const replyIndex = turnRows.findIndex(finishesTurn)
   const reply = turnRows[replyIndex]
   if (!reply) {

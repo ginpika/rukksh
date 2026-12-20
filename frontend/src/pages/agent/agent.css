@@ -162,6 +162,12 @@
 .sl-chat__thread { width: 100%; max-width: var(--sl-composer-width); margin: 0 auto; padding: 25px clamp(32px, 5vw, 84px) 24px; }
 .sl-chat__turn { margin: 0 0 30px; }
 .sl-chat__turn--user { display: flex; justify-content: flex-end; margin: 8px 0 30px; }
+.sl-chat__turn.is-progress { margin-bottom: 18px; }
+.sl-chat__update {
+  max-width: 100%; padding: 7px 13px; border-left: 2px solid var(--sl-accent);
+  border-radius: 0 9px 9px 0; background: color-mix(in srgb, var(--sl-accent) 5%, transparent);
+  color: var(--sl-fg-2); font-size: 14px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .sl-chat__turn--assistant { display: flex; flex-direction: column; align-items: flex-start; }
 .sl-chat__bubble { max-width: 60%; padding: 11px 17px; border: 1px solid var(--sl-line); border-radius: 16px 16px 4px 16px; background: var(--sl-bubble); color: var(--sl-fg); font-size: 15px; line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sl-chat__answer { width: 100%; min-width: 0; color: var(--sl-fg); font-size: 15px; line-height: 1.85; overflow-wrap: anywhere; }

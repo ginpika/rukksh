@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 
 import cc.ginpika.rukksh.shared.error.DomainException;
@@ -422,6 +423,7 @@ public class ChatContextService {
         // 最近一条用户输入作为知识与记忆召回查询；工具面保持前缀稳定。
         String userQuery = plannedQuery == null ? latestUserText(row) : plannedQuery;
         String systemBase = systemFor(row, promptId);
+        if (tools.find(SpeakTool.NAME).isPresent()) systemBase += "\n\n" + SpeakTool.GUIDANCE;
         String user = UserScope.get();
         boolean hasUser = user != null && !user.isBlank();
         boolean temporary = sessions.memoryOff(row.id());

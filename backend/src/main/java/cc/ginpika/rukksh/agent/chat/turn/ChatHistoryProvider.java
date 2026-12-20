@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat.turn;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.agent.chat.ChatAttachments;
 import cc.ginpika.rukksh.agent.chat.ChatLiveStore;
 import cc.ginpika.rukksh.agent.chat.ChatTrace;
@@ -190,6 +191,8 @@ public class ChatHistoryProvider implements ContextProvider {
         int pendingIndex = -1;
         String pendingKey = null;
         for (MessageRow m : rows) {
+            // speak already appears in the native tool exchange. Never pair its display row as a final reply.
+            if (SpeakTool.KIND.equals(m.kind())) continue;
             if (isInterjection(m) && interjections.containsKey(m.meta())) {
                 continue;
             }

@@ -90,7 +90,7 @@ public class ChatContextSources {
                   SELECT 1 FROM chat_turn ct LEFT JOIN task t ON t.id = ct.task_id
                   WHERE ct.session_id = s.id AND ct.task_id IS NOT NULL
                     AND (ct.trigger_message_id = m.id OR ct.reply_message_id = m.id OR
-                         (m.kind IN ('steer', 'steer_reply') AND EXISTS (
+                         (m.kind IN ('steer', 'steer_reply', 'progress') AND EXISTS (
                               SELECT 1 FROM chat_message u
                               WHERE u.id = ct.trigger_message_id AND u.session_id = s.id AND u.meta = m.meta
                          )))
@@ -151,7 +151,7 @@ public class ChatContextSources {
                 (? IS NOT NULL AND (
                     EXISTS (SELECT 1 FROM chat_turn st WHERE st.session_id = s.id
                         AND (st.trigger_message_id = m.id OR st.reply_message_id = m.id) AND st.scene_id = ?)
-                    OR (m.kind IN ('steer', 'steer_reply') AND EXISTS (
+                    OR (m.kind IN ('steer', 'steer_reply', 'progress') AND EXISTS (
                         SELECT 1 FROM chat_turn sj JOIN chat_message su ON su.id = sj.trigger_message_id
                             AND su.session_id = sj.session_id
                         WHERE sj.session_id = s.id AND sj.scene_id = ? AND su.meta = m.meta))
@@ -160,7 +160,7 @@ public class ChatContextSources {
                     SELECT 1 FROM chat_turn st2 WHERE st2.session_id = s.id
                       AND (st2.trigger_message_id = m.id OR st2.reply_message_id = m.id)
                       AND st2.scene_id IS NOT NULL)
-                  AND NOT (m.kind IN ('steer', 'steer_reply') AND EXISTS (
+                  AND NOT (m.kind IN ('steer', 'steer_reply', 'progress') AND EXISTS (
                       SELECT 1 FROM chat_turn st3 JOIN chat_message u3 ON u3.id = st3.trigger_message_id
                           AND u3.session_id = st3.session_id
                       WHERE st3.session_id = s.id AND st3.scene_id IS NOT NULL AND u3.meta = m.meta)))

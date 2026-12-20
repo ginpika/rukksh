@@ -44,7 +44,7 @@ public final class ChatDtos {
     public record SteerMessage(long messageId, String input) {
     }
 
-    public record InterimReply(long messageId, String content) {
+    public record InterimReply(long messageId, String content, String kind) {
     }
 
     /** 重置临时正文后仍应展示的思考和工具记录。 */

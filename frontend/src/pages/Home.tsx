@@ -2122,6 +2122,8 @@ export default function Home({ connErr }: Props) {
                     canRewind={!live}
                     onRewind={onRewind}
                   />
+                ) : m.kind === 'progress' ? (
+                  <div key={m.id} className="sl-chat__update">{m.content}</div>
                 ) : m.kind === 'subagent' ? (
                   /* 子代理结论：专属气泡，只显示标题+摘要，点开弹窗看全文 */
                   <SubagentBubble key={m.id ?? `i${i}`} msg={m} onOpen={setReportView} />

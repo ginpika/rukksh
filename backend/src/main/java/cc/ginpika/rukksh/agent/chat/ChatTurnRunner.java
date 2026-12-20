@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 import cc.ginpika.rukksh.shared.error.DomainException;
@@ -352,14 +353,14 @@ public class ChatTurnRunner implements ChatExecution {
            临时角色与确认约束随装配进入，普通段与已结束任务段不默认回放。 */
         Long turnScene = plannedChat ? chatContext.activeSceneId(row.id()) : null;
         // The key travels with the messages when branching, where their database IDs are reassigned.
-        String turnKey = steerable ? ChatMessageStore.STEER_TURN_PREFIX + UUID.randomUUID() : null;
+        String turnKey = (steerable || plannedChat) ? ChatMessageStore.STEER_TURN_PREFIX + UUID.randomUUID() : null;
         long userMsgId;
         if (!attachments.isEmpty()) {
             userMsgId = messages.insert(row.id(), "user", input, null, null, null, null, turnKey,
                     om.valueToTree(attachments).toString());
             recordMemoryMessage(row, userMsgId, "user", input);
         } else {
-            userMsgId = steerable ? recordChatMessage(row, "user", input, null, null, null, turnKey)
+            userMsgId = turnKey != null ? recordChatMessage(row, "user", input, null, null, null, turnKey)
                     : exec.recordUserInput(row, input);
         }
         /* 这一轮的 Turn 落一行：提问与它的回答显式配对，并挂上刚开的会话任务（执行信封）。
@@ -553,7 +554,7 @@ public class ChatTurnRunner implements ChatExecution {
                         }
                         JsonNode function = call.path("function");
                         String name = function.path("name").asText();
-                        if (sink == null || exec != ChatTurnRunner.this) {
+                        if (sink == null || exec != ChatTurnRunner.this || SpeakTool.NAME.equals(name)) {
                             return execute(call, name);
                         }
                         String callId = activityIds.get(call);
@@ -571,6 +572,22 @@ public class ChatTurnRunner implements ChatExecution {
                             return cc.ginpika.rukksh.ai.core.tool.ToolResult.denied("工具未加载或不可用，请核对本轮工具目录");
                         }
                         String taskRef = taskId > 0 ? Long.toString(taskId) : null;
+                        if (exec == ChatTurnRunner.this && SpeakTool.NAME.equals(name)) {
+                            return toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call,
+                                    () -> SpeakTool.send(om, call, text -> {
+                                        Runnable publish = () -> {
+                                            ensureRunning(stopFlag);
+                                            long id = messages.insert(row.id(), "assistant", text, null, null, null,
+                                                    SpeakTool.KIND, turnKey);
+                                            if (id <= 0) throw new IllegalStateException("进展消息保存失败");
+                                            partialContent.setLength(0);
+                                            if (sink != null) sink.progress(id, text);
+                                        };
+                                        if (steering != null) return steering.publishProgress(publish);
+                                        publish.run();
+                                        return true;
+                                    }));
+                        }
                         if (ClientEnvironmentTool.NAME.equals(name)) {
                             return toolExecs.record(row.id(), taskRef, subagentBatch[0], call, environment::json);
                         }

@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.web.controller;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.web.support.ClientEnvironmentReader;
 import cc.ginpika.rukksh.agent.chat.ChatTurnRunner;
 import cc.ginpika.rukksh.agent.chat.ChatAttachments;
@@ -246,7 +247,15 @@ public class ChatController {
 
         @Override
         public synchronized void interim(long messageId, String content) {
-            var reply = new ChatDtos.InterimReply(messageId, content);
+            publishInterim(new ChatDtos.InterimReply(messageId, content, "steer_reply"));
+        }
+
+        @Override
+        public synchronized void progress(long messageId, String content) {
+            publishInterim(new ChatDtos.InterimReply(messageId, content, SpeakTool.KIND));
+        }
+
+        private void publishInterim(ChatDtos.InterimReply reply) {
             live.interim(run, reply);
             send("interim", reply);
         }

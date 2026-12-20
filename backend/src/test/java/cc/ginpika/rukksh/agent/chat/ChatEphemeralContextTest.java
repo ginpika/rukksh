@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import cc.ginpika.rukksh.agent.chat.store.ChatMessageStore;
 import cc.ginpika.rukksh.agent.chat.store.HubSessionStore;
 import cc.ginpika.rukksh.agent.chat.store.HubSessionStore.HubRow;
@@ -19,6 +20,7 @@ import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventBus;
 import cc.ginpika.rukksh.ai.computer.terminal.TerminalService;
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolRegistry;
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.ai.core.tool.ToolValidator;
 import cc.ginpika.rukksh.ai.core.tool.terminal.RunCommandTool;
@@ -82,7 +84,7 @@ class ChatEphemeralContextTest {
         var prompts = mock(AgentPromptService.class);
         when(prompts.builtinSystem(null)).thenReturn("保留对话已确认的约定。");
         var projects = mock(ProjectStore.class);
-        var tools = new ToolRegistry(List.of(new RunCommandTool(), new ClientEnvironmentTool()), om);
+        var tools = new ToolRegistry(List.of(new RunCommandTool(), new ClientEnvironmentTool(), new SpeakTool()), om);
         props.setReserveOutputTokens(512);
         props.setCompressHistory(false);
         var history = new ChatHistoryProvider(messages, turns, new ChatLiveStore(), om, props);
@@ -336,7 +338,7 @@ class ChatEphemeralContextTest {
                     toolResult(body, "env" + (n - 1)));
             return answer("已读取");
         });
-        var request = new cc.ginpika.rukksh.agent.chat.dto.ChatDtos.ChatRequest(SESSION, "设备", null, null);
+        var request = new ChatDtos.ChatRequest(SESSION, "设备", null, null);
         assertEquals("已读取", runner.chatFromClient(request, request.input(), ACTOR, null, List.of(), snapshot).message());
         assertEquals("已读取", chat("另一次访问"));
         assertEquals(4, calls.get());
@@ -344,6 +346,107 @@ class ChatEphemeralContextTest {
         assertEquals(2, jdbc.queryForObject("select count(*) from tool_execution where result = ?", Integer.class,
                 ClientEnvironmentTool.REDACTED));
         assertFalse(ChatContextSources.preservesToolResult(ClientEnvironmentTool.NAME));
+    }
+
+    @Test
+    void speakPublishesInOrderWithoutSteeringOrEndingTheToolBatch() {
+        props.setDeferredTools(true);
+        var store = new ChatLiveStore();
+        var events = new ArrayList<String>();
+        var stream = new ChatStream() {
+            ChatLiveStore.Run run;
+            @Override public boolean steerable() { return true; }
+            @Override public String actorId() { return ACTOR; }
+            @Override public void meta(String session, long id) { run = store.start(session, id, "查一下"); }
+            @Override public void round(int round) { store.round(run, round); }
+            @Override public void progress(long id, String text) {
+                assertEquals(id, messages.listBySession(SESSION).getLast().id());
+                events.add(text);
+                store.interim(run, new ChatDtos.InterimReply(id, text, "progress"));
+            }
+        };
+        when(client.chatRaw(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            ObjectNode body = inv.getArgument(1);
+            recordOutbound(body, inv.getArgument(5));
+            assertTrue(ToolRegistry.exposed(body, "speak"));
+            assertTrue(body.path("messages").toString().contains("自主调用 speak"));
+            var response = toolCall("a", "speak", om.createObjectNode().put("text", "先看日志"));
+            var batch = (com.fasterxml.jackson.databind.node.ArrayNode) response.message().path("tool_calls");
+            batch.add(toolCall("b", ClientEnvironmentTool.NAME, om.createObjectNode()).message().path("tool_calls").get(0));
+            batch.add(toolCall("c", "speak", om.createObjectNode().put("text", "接着核对配置")).message().path("tool_calls").get(0));
+            return response;
+        }).thenAnswer(inv -> {
+            ObjectNode body = inv.getArgument(1);
+            recordOutbound(body, inv.getArgument(5));
+            assertEquals(List.of("先看日志", "接着核对配置"), events);
+            assertEquals(2, store.snapshot(SESSION).interims().size());
+            assertTrue(toolResult(body, "a").contains("已发送"));
+            assertTrue(toolResult(body, "c").contains("已发送"));
+            assertFalse(toolResult(body, "b").contains("尚未执行"));
+            return answer("配置正确");
+        });
+        assertEquals("配置正确", runner.chatStream(SESSION, "查一下", null, null, stream).message());
+        var rows = messages.listBySession(SESSION);
+        assertEquals(4, rows.size());
+        assertEquals("progress", rows.get(1).kind());
+        assertEquals(rows.getFirst().meta(), rows.get(2).meta());
+        assertEquals(rows.getLast().id(), jdbc.queryForObject("SELECT reply_message_id FROM chat_turn", Long.class));
+        assertEquals(1, new ChatHistoryProvider(messages, new TurnStore(jdbc), new ChatLiveStore(), om, props)
+                .turns(SESSION).size());
+    }
+
+    @Test
+    void stoppingAfterProgressKeepsOnlyTheDeliveredMessage() {
+        var stream = new ChatStream() {
+            long trigger;
+            @Override public boolean steerable() { return true; }
+            @Override public String actorId() { return ACTOR; }
+            @Override public void meta(String session, long id) { trigger = id; }
+            @Override public void progress(long id, String text) {
+                assertEquals("确认了第一项", text);
+                assertTrue(runner.requestStop(SESSION, trigger, ACTOR));
+            }
+        };
+        when(client.chatRaw(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            recordOutbound(inv.getArgument(1), inv.getArgument(5));
+            var response = toolCall("a", "speak", om.createObjectNode().put("text", "确认了第一项"));
+            ((com.fasterxml.jackson.databind.node.ArrayNode) response.message().path("tool_calls"))
+                    .add(toolCall("b", "speak", om.createObjectNode().put("text", "继续下一项")).message().path("tool_calls").get(0));
+            return response;
+        });
+        assertThrows(ChatStream.ChatCancelledException.class,
+                () -> runner.chatStream(SESSION, "逐项确认", null, null, stream));
+        var rows = messages.listBySession(SESSION);
+        assertEquals(2, rows.size());
+        assertEquals("progress", rows.getLast().kind());
+        assertTrue(new TurnStore(jdbc).cancelledMessageIds(SESSION).contains(stream.trigger));
+        assertNull(jdbc.queryForObject("SELECT reply_message_id FROM chat_turn", Long.class));
+    }
+
+    @Test
+    void speakIsForegroundOnlyAndCannotAddressAnotherSession() {
+        var tools = new ToolRegistry(List.of(new SpeakTool()), om);
+        var chat = cc.ginpika.rukksh.ai.core.tool.ToolSurface.CHAT;
+        assertTrue(tools.readOnlyToolsOf(chat).isEmpty());
+        assertTrue(tools.toolsOf(List.of("speak"), chat).isEmpty());
+        assertFalse(tools.isParallelizable("speak"));
+        var call = toolCall("a", "speak", om.createObjectNode().put("text", "进展").put("sessionId", "other"));
+        assertEquals(ToolResult.Status.FAILED, SpeakTool.send(om, call.message().path("tool_calls").get(0),
+                text -> fail("unexpected delivery")).status());
+    }
+
+    @Test
+    void malformedProgressDoesNotGenerateAMessage() {
+        when(client.chatRaw(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            recordOutbound(inv.getArgument(1), inv.getArgument(5));
+            return toolCall("a", "speak", om.createObjectNode().put("text", "  "));
+        }).thenAnswer(inv -> {
+            recordOutbound(inv.getArgument(1), inv.getArgument(5));
+            assertTrue(toolResult(inv.getArgument(1), "a").contains("failed"));
+            return answer("完成");
+        });
+        assertEquals("完成", chat("核对"));
+        assertEquals(2, messages.listBySession(SESSION).size());
     }
 
     private String chat(String input) {

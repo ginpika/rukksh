@@ -164,6 +164,7 @@ export type GroupStreamCallbacks = {
   onReasoning?: (peerId: string, delta: string) => void
   onContent?: (peerId: string, delta: string) => void
   onTool?: (peerId: string, name: string, args: string) => void
+  onProgress?: (msg: GroupMessageView) => void
   onSpeakerEnd?: (msg: GroupMessageView) => void
   onPass?: (peer: { peerId: string; peerName: string }) => void
   onDone?: (result: GroupTurnResult) => void
@@ -220,6 +221,9 @@ export async function streamGroupChat(
           break
         case 'tool':
           callbacks.onTool?.(payload.peerId, payload.name ?? '', payload.args ?? '')
+          break
+        case 'progress':
+          callbacks.onProgress?.(payload as GroupMessageView)
           break
         case 'speaker_end':
           callbacks.onSpeakerEnd?.(payload as GroupMessageView)

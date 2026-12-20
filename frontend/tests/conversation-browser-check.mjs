@@ -323,6 +323,50 @@ try {
   assert.deepEqual(actions[0],{messageId:2,lastMessageId:2})
   await shot('home-group-desktop')
 
+  // A progress event must render without ending the speaker, then survive a history refresh.
+  const reloadedGroup = page.waitForResponse('**/groups/a/messages?*')
+  await open('甲组')
+  await reloadedGroup
+  await page.getByText('甲组原文').waitFor()
+  const groupProgress = { ...groupMessage('a',5,'已定位到配置文件，接着核对。'), role:'peer', peerId:'builtin', peerName:'小助手', kind:'progress' }
+  const groupFinal = { ...groupProgress, id:6, content:'配置正确。', kind:null }
+  await page.evaluate(({ progress, answer }) => {
+    const original = window.fetch
+    window.fetch = (url, init) => {
+      if (!String(url).endsWith('/api/groups/a/stream')) return original(url, init)
+      const body = new ReadableStream({ start(controller) {
+        const emit = (name, data) => controller.enqueue(new TextEncoder().encode('event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'))
+        emit('user_message', {sessionId:'a', id:4, role:'user', content:'核对配置'})
+        emit('speaker_start', {peerId:'builtin', peerName:'小助手'})
+        emit('content', {peerId:'builtin', delta:'本轮临时正文'})
+        emit('progress', progress)
+        emit('content', {peerId:'builtin', delta:'正在核对'})
+        window.finishGroup = () => {
+          emit('speaker_end', answer)
+          emit('done', {sessionId:'a',speeches:1})
+          controller.close()
+          window.fetch = original
+        }
+      } })
+      return Promise.resolve(new Response(body, { headers:{ 'Content-Type':'text/event-stream' } }))
+    }
+  }, { progress:groupProgress, answer:groupFinal })
+  await button('回退重发').first().waitFor()
+  await prompt.fill('核对配置')
+  await prompt.press('Enter')
+  await page.locator('.sl-group .sl-chat__update').waitFor()
+  assert.equal(await page.locator('.sl-group__answer.is-live').innerText(), '正在核对')
+  assert.equal(await page.getByText('本轮临时正文').count(), 0)
+  assert.ok(await page.locator('.sl-group__user-text').last().evaluate(el =>
+    el.clientHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))))
+  await shot('group-progress')
+  history.a.push(groupMessage('a',4,'核对配置'),groupProgress,groupFinal)
+  const refreshed = page.waitForResponse('**/groups/a/messages?*')
+  await page.evaluate(() => window.finishGroup())
+  await refreshed
+  await page.getByText('配置正确。').waitFor()
+  assert.equal(await page.getByText(groupProgress.content).count(),1)
+
   // Switch back to main Agent chat via sidebar and verify single-agent flows.
   await pinned.click()
   await button('回答依据').waitFor()
@@ -396,6 +440,11 @@ try {
           const emit = (name, data) => controller.enqueue(new TextEncoder().encode(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`))
           emit('meta', { sessionId, messageId })
           emit('reasoning', { delta:'思考中' })
+          if (!stopped) {
+            emit('content', {delta:'临时草稿'})
+            emit('interim', {messageId:16, kind:'progress', content:'找到了差异，接下来验证。'})
+            emit('round', {round:1})
+          }
           if (message) emit('content', { delta:message })
           end = id => {
             if (id !== messageId) throw new Error('stopped the wrong turn')
@@ -429,17 +478,24 @@ try {
   await chatInput.fill('同时完成')
   await chatInput.press('Enter')
   await page.locator('.sl-chat__stream').waitFor()
+  await page.getByText('找到了差异，接下来验证。', {exact:true}).waitFor()
+  assert.equal(await page.getByText('临时草稿').count(), 0)
+  await shot('chat-progress')
   await button('停止回复').click()
   await page.locator('.sl-chat__stream').waitFor({state:'detached'})
   assert.equal(await stopped.count(), 2, 'a completed reply must not be labeled as stopped')
   await page.getByText('正常完成', {exact:true}).waitFor()
   transcript.push({ id:12, role:'user', content:'等待回复', stopped:true }, { id:13, role:'user', content:'部分生成' },
-    { id:14, role:'assistant', content:'已收到的部分内容', stopped:true })
+    { id:14, role:'assistant', content:'已收到的部分内容', stopped:true },
+    { id:15, role:'user', content:'同时完成' }, { id:16, role:'assistant', kind:'progress', content:'找到了差异，接下来验证。' },
+    { id:17, role:'assistant', content:'正常完成' })
   await page.setViewportSize({width:375,height:812})
   await page.emulateMedia({ colorScheme:'dark' })
   await page.reload()
   await stopped.nth(1).waitFor()
-  assert.equal(await page.locator('.sl-chat__answer').count(), 2)
+  assert.equal(await page.locator('.sl-chat__answer').count(), 3)
+  assert.equal(await page.locator('.sl-chat__update').count(), 1)
+  assert.equal(await page.locator('.is-progress button').count(), 0)
   await shot('chat-stopped-mobile')
   transcript.splice(2)
   await page.emulateMedia({ colorScheme:'light' })

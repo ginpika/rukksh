@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.ai.core.tool;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 import cc.ginpika.rukksh.ai.core.tool.plan.WriteTodosTool;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,6 +38,7 @@ public class ToolRegistry {
     /** 单聊默认常驻展开的高频核心工具集（稳定集合，其余走按需加载） */
     public static final Set<String> CORE_CHAT_TOOLS = Set.of(
             LoadToolsTool.NAME,
+            SpeakTool.NAME,
             ClientEnvironmentTool.NAME,
             "read_context_source",
             ConversationTools.SEARCH, ConversationTools.READ, ConversationTools.REFERENCE,

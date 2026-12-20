@@ -21,8 +21,10 @@ export default memo(function ReplyProgress({ sessionId, message, activeTools }: 
   const { streaming, trace, reasoning, content } = message
   // Some providers return only reasoning, which the server then promotes to the answer.
   const matchesAnswer = (text?: string | null) => !streaming && !!content && text?.trim() === content.trim()
-  const segments = trace?.filter(step => step.type === 'tool' || (step.text?.trim() && !matchesAnswer(step.text))) ?? []
-  const tools = segments.filter(step => step.type === 'tool')
+  // Keep the original tool ordinals for the detail endpoint even when speak has its own bubble.
+  const tools = trace?.filter(step => step.type === 'tool') ?? []
+  const ordinals = new Map(tools.map((step, index) => [step, index]))
+  const segments = trace?.filter(step => step.type === 'tool' ? step.name !== 'speak' : step.text?.trim() && !matchesAnswer(step.text)) ?? []
   const activeByStep = new Map(activeTools?.map(tool => [
     tools.findLast(step => step.callId ? step.callId === tool.callId : step.name === tool.name), tool,
   ]))
@@ -34,13 +36,12 @@ export default memo(function ReplyProgress({ sessionId, message, activeTools }: 
 
   const working = !!streaming && (!content.trim() || !!activeTools?.length)
   const label = working ? activeTools?.length ? '正在使用工具' : '正在思考' : durationLabel(message)
-  let nextTool = 0
   return <Disclosure key={working ? 'working' : 'answer'} initialOpen={working} label={label}>
     {legacy && <Reasoning text={legacy} live={streaming} />}
     {segments.map((step, index) => {
       if (step.type === 'reasoning') return <Reasoning key={index} text={step.text ?? ''}
         live={streaming && !content && index === segments.length - 1} />
-      const ordinal = nextTool++
+      const ordinal = ordinals.get(step)!
       const active = activeByStep.get(step)
       return <ToolStep key={`tool-${ordinal}`} name={step.name} active={active}>
         <ToolDetails step={step} sessionId={sessionId} messageId={message.id} index={ordinal}

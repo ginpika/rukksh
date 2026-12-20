@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.group;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 
 import cc.ginpika.rukksh.agent.context.ContextFragment;
@@ -160,8 +161,9 @@ public class GroupContextAssembler {
                     && speaker.id().equals(row.peerId());
             String who = "user".equals(row.role()) ? "用户"
                     : row.peerName() == null || row.peerName().isBlank() ? "成员" : row.peerName();
+            String content = SpeakTool.KIND.equals(row.kind()) ? "【阶段进展】" + row.content() : row.content();
             var message = messages.addObject().put("role", self ? "assistant" : "user")
-                    .put("content", self ? row.content() : "[" + who + "] " + row.content());
+                    .put("content", self ? content : "[" + who + "] " + content);
             fragments.add(new ContextFragment(current ? Layer.TASK : Layer.WORK,
                     current ? "group_input" : "group_history", Trust.TRANSCRIPT, List.of(), List.of(message)));
         }
@@ -202,7 +204,7 @@ public class GroupContextAssembler {
                                            java.util.function.BooleanSupplier current) {
         long prevCutoff = previous == null ? 0L : previous.cutoffMessageId();
         List<GroupMessageRow> active = history.stream()
-                .filter(m -> m.id() > prevCutoff && !"event".equals(m.role())
+                .filter(m -> m.id() > prevCutoff && !"event".equals(m.role()) && !SpeakTool.KIND.equals(m.kind())
                         && m.content() != null && !m.content().isBlank())
                 .toList();
         if (active.size() <= KEEP_RECENT_ON_COMPACT) {
@@ -239,6 +241,9 @@ public class GroupContextAssembler {
                 ? peerPrompts.builtinSystem(null)
                 : peerPrompts.system(speaker.id());
         StringBuilder sb = new StringBuilder(base == null ? "" : base.strip());
+        if (tools.find(SpeakTool.NAME).isPresent()) {
+            sb.append("\n\n").append(SpeakTool.GUIDANCE).append("群内所有人都能看到进展，发出后仍由你继续处理。");
+        }
         sb.append("\n\n---\n\n【多智能体群聊协作协议】\n");
         sb.append("你正在一个多智能体群聊中，你的身份是「").append(speaker.name()).append("」");
         if (speaker.role() != null && !speaker.role().isBlank()) {

@@ -1290,6 +1290,12 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
                   if (message.kind === AGENT_MESSAGE_SENT) {
                     return sessionId ? <AgentMessageReceipt key={message.id} sessionId={sessionId} content={message.content} peers={peersById} /> : null
                   }
+                  if (message.kind === 'progress') {
+                    return <article key={message.id} data-message-id={message.id} className="sl-chat__turn sl-chat__turn--assistant is-progress" aria-label={`${agentName} 的进展`}>
+                      <div className="sl-chat__update">{message.content}</div>
+                      {message.stopped && <span className="sl-chat__stopped" role="status"><CircleStop size={15} aria-hidden="true" />你已停止生成</span>}
+                    </article>
+                  }
                   const turn = message.stopped ? null : questionTurn(message)
                   /* 手机端：点气泡直接进全屏阅读。流式中的回复先不开放，避免点开时内容还在长；
                      气泡里的链接 / 按钮 / 输入控件和文本选择由 canExpandBubble 让行。 */

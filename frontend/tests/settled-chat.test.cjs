@@ -111,3 +111,30 @@ test('a project delivery does not finish a chat turn or replace the assistant re
   const settled = backfillSettledReply(merged, live, [user, card, row(12, 'assistant', 'answer')])
   assert.deepEqual(settled.map(m => m.id), [10, 11, 12])
 })
+
+test('progress survives a new round, snapshot overlap, user steering and final backfill', () => {
+  const first = row(11, 'assistant', '检查中', { kind: 'progress' })
+  const steer = row(12, 'user', '也看一下配置', { kind: 'steer' })
+  const second = row(13, 'assistant', '已找到配置', { kind: 'progress' })
+  const active = { ...live, running: true, steers: [{ messageId: 12, input: steer.content }],
+    interims: [first, second].map(m => ({ messageId: m.id, content: m.content, kind: m.kind })) }
+  const start = history()[0]
+  const merged = mergeLiveChat([start, first], active)
+  assert.deepEqual(merged.map(m => m.content), ['question', first.content, steer.content, second.content, 'answer'])
+  assert.equal(merged.at(-1).streaming, true)
+  const done = backfillSettledReply(history(), live, [start, first, steer, second, row(14, 'assistant', 'answer')])
+  assert.deepEqual(done.map(m => m.id), [10, 11, 12, 13, 14])
+  assert.equal(done[3].kind, 'progress')
+})
+
+test('stopping after a progress update keeps it without creating a final answer', () => {
+  const stopped = { ...live, stopped: true, content: '', interims: [{ messageId: 11, content: '正在查证', kind: 'progress' }] }
+  const rows = [row(10, 'user', 'question', { stopped: true }), row(11, 'assistant', '正在查证', { kind: 'progress' })]
+  for (const messages of [mergeLiveChat([], stopped), backfillSettledReply([history()[0]], stopped, rows)]) {
+    const display = positionStopNotices(messages)
+    assert.equal(display.length, 2)
+    assert.equal(display[1].kind, 'progress')
+    assert.equal(display[1].stopped, true)
+    assert.equal(display[0].stopped, false)
+  }
+})

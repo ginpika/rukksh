@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.chat;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -190,6 +191,10 @@ public class ChatLiveStore {
 
     public void interim(Run run, ChatDtos.InterimReply reply) {
         synchronized (run) {
+            if (SpeakTool.KIND.equals(reply.kind())) {
+                run.content.setLength(0);
+                run.progressMs = null;
+            }
             run.interims.add(reply);
             broadcast(run, "interim", reply);
         }

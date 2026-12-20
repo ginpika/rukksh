@@ -342,6 +342,13 @@ final class ChatSteering implements ModelLoop.Steering {
                 contextPlan == null ? null : MemoryLiveContext.current());
     }
 
+    // Serialize with stop and submit. The native tool exchange already carries the text to the model.
+    synchronized boolean publishProgress(Runnable publish) {
+        if (!accepting || hasPending() || toolContext == null) return false;
+        publish.run();
+        return true;
+    }
+
     private void startInterim() {
         cancelInterim();
         ObjectNode body = toolContext.body().deepCopy();

@@ -174,7 +174,7 @@ export function useGroupChats({
       setContextModal(activeGroupId, null)
       void loadMessages(activeGroupId)
     }
-  }, [activeGroupId, activeStreaming, activeGroup?.running, loadMessages, setContextModal])
+  }, [activeGroupId, activeStreaming, activeGroup?.running, activeGroup?.messageCount, loadMessages, setContextModal])
 
   const isGroupStreaming = useCallback((id: string) => getStreaming(id), [getStreaming])
   const isGroupLocked = useCallback((group: GroupView) => {
@@ -245,6 +245,11 @@ export function useGroupChats({
                   }
                 : prev,
             )
+          },
+          onProgress: msg => {
+            if (msg.sessionId !== streamId || msg.kind !== 'progress') return
+            markInteraction(msg)
+            setLive(streamId, prev => prev && prev.peerId === msg.peerId ? { ...prev, content: '' } : prev)
           },
           onSpeakerEnd: msg => {
             setLive(streamId, null)

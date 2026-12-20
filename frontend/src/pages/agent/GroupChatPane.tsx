@@ -482,7 +482,9 @@ export default function GroupChatPane({
                 }
                 const isUser = msg.role === 'user'
                 const peer = msg.peerId ? peerById.get(msg.peerId) : undefined
-                const hasTrace = Boolean((msg.trace && msg.trace.length > 0) || msg.reasoning)
+                const progress = msg.kind === 'progress'
+                const trace = msg.trace?.filter(step => step.name !== 'speak')
+                const hasTrace = Boolean(trace?.length || msg.reasoning)
                 const traceOpen = expandedTrace.has(msg.id)
                 return (
                   <article
@@ -509,7 +511,7 @@ export default function GroupChatPane({
                             回退重发
                           </button>
                         )}
-                        {!isUser && (
+                        {!isUser && !progress && (
                           <button
                             type="button"
                             className="sl-group__msg-action"
@@ -535,13 +537,13 @@ export default function GroupChatPane({
                             />
                             <span>
                               思考与工具过程
-                              {msg.trace ? `（${msg.trace.length} 段）` : ''}
+                              {trace ? `（${trace.length} 段）` : ''}
                             </span>
                           </button>
                           {traceOpen && (
                             <div className="sl-group__trace-body">
-                              {msg.trace && msg.trace.length > 0 ? (
-                                msg.trace.map((seg, i) =>
+                              {trace && trace.length > 0 ? (
+                                trace.map((seg, i) =>
                                   seg.type === 'tool' ? (
                                     <div key={i} className="sl-group__trace-tool">
                                       工具调用：{seg.name}({seg.args})
@@ -561,7 +563,9 @@ export default function GroupChatPane({
                       )}
 
                       <div className={isUser ? 'sl-chat__bubble sl-group__bubble' : 'sl-chat__answer sl-group__answer'}>
-                        {isUser ? (
+                        {progress ? (
+                          <div className="sl-chat__update" aria-label="进展">{msg.content}</div>
+                        ) : isUser ? (
                           <div className="sl-group__user-text">{msg.content}</div>
                         ) : (
                           <ChatMarkdown content={msg.content} />

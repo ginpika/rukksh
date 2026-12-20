@@ -251,7 +251,7 @@ export type ChatStreamHandlers = {
 }
 
 export type SteerMessage = { messageId: number; input: string }
-export type InterimReply = { messageId: number; content: string }
+export type InterimReply = { messageId: number; content: string; kind?: 'steer_reply' | 'progress' }
 export type ChatStreamReset = { reasoning: string; trace: TraceSegment[] }
 export type ChatToolCall = { name: string; args: string; round?: number; callId?: string }
 export type ChatToolResult = { callId: string; result: string }

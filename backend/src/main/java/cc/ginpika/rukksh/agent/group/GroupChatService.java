@@ -1,5 +1,6 @@
 package cc.ginpika.rukksh.agent.group;
 
+import cc.ginpika.rukksh.ai.core.tool.chat.SpeakTool;
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.agent.chat.ChatToolDispatcher;
@@ -75,6 +76,7 @@ public class GroupChatService implements AgentActivitySource {
         default void onReasoning(String peerId, String delta) {}
         default void onContent(String peerId, String delta) {}
         default void onTool(String peerId, String name, String args) {}
+        default void onProgress(GroupDtos.GroupMessageView message) {}
         default void onSpeakerEnd(GroupDtos.GroupMessageView message) {}
         default void onPass(String peerId, String peerName) {}
         default void onDone(GroupDtos.TurnResult result) {}
@@ -88,7 +90,7 @@ public class GroupChatService implements AgentActivitySource {
         volatile String currentSpeaker;
         volatile OpenAiChatClient.CallControl currentControl;
 
-        void cancel() {
+        synchronized void cancel() {
             cancelled.set(true);
             OpenAiChatClient.CallControl ctl = currentControl;
             if (ctl != null) {
@@ -360,7 +362,8 @@ public class GroupChatService implements AgentActivitySource {
 
             // 2. Grok 风格初始选人（@提及优先 → auto/all/round_robin/mention）
             List<AgentRow> initial = scheduler.selectInitialSpeakers(
-                    routingMode, input, roster, history, routerModel.target(), chatClient);
+                    routingMode, input, roster, history.stream().filter(row -> !SpeakTool.KIND.equals(row.kind())).toList(),
+                    routerModel.target(), chatClient);
             Deque<AgentRow> queue = new ArrayDeque<>(initial);
             int initialRemaining = initial.size();
             boolean allowAllInitial = "all".equals(routingMode);
@@ -410,7 +413,22 @@ public class GroupChatService implements AgentActivitySource {
                 TurnControl decision = new TurnControl(TurnControl.Mode.GROUP, roster.stream().map(AgentRow::id)
                         .filter(id -> !id.equals(speaker.id())).collect(java.util.stream.Collectors.toSet()));
                 runState.enableControl(decision);
-                AgentRuntime.ToolDispatch dispatch = buildToolDispatch(speaker, latestGroup, assembled, input, environment);
+                AgentRuntime.ToolDispatch dispatch = buildToolDispatch(speaker, latestGroup, assembled, input, environment,
+                        text -> {
+                            GroupMessageRow progress;
+                            synchronized (active) {
+                                if (active.cancelled.get()) return false;
+                                long id = store.insertMessage(sessionId, "peer", speaker.id(), speaker.name(),
+                                        text, null, null, null, SpeakTool.KIND, null);
+                                if (id <= 0) throw new IllegalStateException("群聊进展消息保存失败");
+                                progress = new GroupMessageRow(id, sessionId, "peer", speaker.id(), speaker.name(),
+                                        text, null, null, null, SpeakTool.KIND, null, System.currentTimeMillis());
+                                history.add(progress);
+                                partialContent.setLength(0);
+                            }
+                            sink.onProgress(toMessageView(progress));
+                            return true;
+                        });
                 AgentRuntime.Listener rtListener = new AgentRuntime.Listener() {
                     @Override
                     public void round(int round) {
@@ -444,7 +462,7 @@ public class GroupChatService implements AgentActivitySource {
 
                     @Override
                     public void tool(String name, String args) {
-                        sink.onTool(speaker.id(), name, args);
+                        if (!SpeakTool.NAME.equals(name)) sink.onTool(speaker.id(), name, args);
                     }
                 };
 
@@ -544,7 +562,8 @@ public class GroupChatService implements AgentActivitySource {
 
     private AgentRuntime.ToolDispatch buildToolDispatch(AgentRow speaker, GroupRow group,
                                                         AssembledTurn assembled, String userInput,
-                                                        ClientEnvironmentTool.Snapshot environment) {
+                                                        ClientEnvironmentTool.Snapshot environment,
+                                                        java.util.function.Predicate<String> progress) {
         Set<String> allowedTerminals = new LinkedHashSet<>(agents.declaredTerminals(speaker));
         String actorId = UserScope.get();
         return new AgentRuntime.ToolDispatch() {
@@ -552,6 +571,11 @@ public class GroupChatService implements AgentActivitySource {
             public String run(JsonNode call) {
                 String name = call.path("function").path("name").asText("");
                 if (!ToolRegistry.exposed(assembled.body(),name)) return ToolResult.denied("工具未加载或当前群聊不可用");
+                if (SpeakTool.NAME.equals(name)) {
+                    Supplier<ToolResult> send = () -> SpeakTool.send(om, call, progress);
+                    return toolExecs == null ? send.get().content()
+                            : toolExecs.recordResult(group.id(), null, null, call, send);
+                }
                 if (ChatToolDispatcher.handlesWorkTool(name) && !group.memoryOff()) {
                     Supplier<ToolResult> work = () -> toolDispatcher.workResult(call, actorId, environment.zone(),
                             basis -> userInput != null && userInput.contains(basis));

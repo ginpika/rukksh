@@ -443,7 +443,7 @@
   white-space: pre-wrap;
 }
 
-.sl-group__bubble,
+.sl-chat__bubble.sl-group__bubble,
 .sl-group__answer {
   max-width: 100%;
 }

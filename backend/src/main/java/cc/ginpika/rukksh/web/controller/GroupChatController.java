@@ -168,6 +168,11 @@ public class GroupChatController {
                     }
 
                     @Override
+                    public void onProgress(GroupDtos.GroupMessageView message) {
+                        send(emitter, alive, "progress", message);
+                    }
+
+                    @Override
                     public void onSpeakerEnd(GroupDtos.GroupMessageView message) {
                         send(emitter, alive, "speaker_end", message);
                     }
