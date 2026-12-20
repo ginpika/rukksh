@@ -19,16 +19,23 @@ public class Branding {
 
     private final String name;
     private final String slug;
+    private final String tagline;
 
     public Branding() {
         JsonNode node = read();
         this.name = node.path("displayName").asText("Rukksh");
         this.slug = node.path("slug").asText("rukksh");
+        this.tagline = node.path("tagline").asText("");
     }
 
     /** 面向用户显示的正式名称 */
     public String name() {
         return name;
+    }
+
+    /** 一句话标语 */
+    public String tagline() {
+        return tagline;
     }
 
     /** 技术标识（小写）：用于服务标识、应用名等 */

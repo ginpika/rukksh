@@ -42,6 +42,7 @@ import { settingsKit } from './settings/SettingsKit'
 import SettingsTabs, { SettingsTabPanel, type SettingsTab } from './settings/SettingsTabs'
 import ClientSharingPanel from './settings/ClientSharingPanel'
 import DeploymentPanels, { deploymentTabs } from './settings/DeploymentPanels'
+import SiteSettingsPanel from './settings/SiteSettingsPanel'
 import './settings/settings.css'
 
 const SETTINGS_SECTIONS: SettingsTab[] = [
@@ -51,6 +52,7 @@ const SETTINGS_SECTIONS: SettingsTab[] = [
   { id: 'settings-deepseek-web', text: 'DeepSeek Search', icon: 'globe', group: '模型与服务' },
   { id: 'settings-tts', text: 'TTS 语音', icon: 'dictation', group: '模型与服务' },
   { id: 'settings-comfyui', text: 'ComfyUI 绘图', icon: 'image', group: '模型与服务' },
+  { id: 'settings-site', text: '实例站点', icon: 'site', group: '系统与数据' },
   { id: 'settings-client', text: '设备信息', icon: 'appearance-system', group: '系统与数据' },
   ...deploymentTabs.map(tab => ({ ...tab, group: '系统与数据' })),
   { id: 'settings-danger', text: '危险操作', icon: 'alert', group: '系统与数据' },
@@ -1042,6 +1044,11 @@ function SettingsContent() {
             </SettingsTabPanel>
             <SettingsTabPanel id="settings-comfyui" active={activeTab}>
               {visitedTabs.has('settings-comfyui') && <ComfyUiPanel />}
+            </SettingsTabPanel>
+            <SettingsTabPanel id="settings-site" active={activeTab}>
+              {visitedTabs.has('settings-site') && (
+                <SiteSettingsPanel onNotice={(kind, msg) => setToast({ kind, msg })} />
+              )}
             </SettingsTabPanel>
             <SettingsTabPanel id="settings-client" active={activeTab}>
               {activeTab === 'settings-client' && <ClientSharingPanel />}

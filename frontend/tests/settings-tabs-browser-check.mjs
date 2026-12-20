@@ -96,7 +96,7 @@ try {
       const style = getComputedStyle(nav)
       return style.borderInlineEndWidth === '0px' && [bg, 'rgba(0, 0, 0, 0)'].includes(style.backgroundColor)
     }, pageColor), 'no colored sidebar or vertical divider')
-    assert.equal(initialPositions.length, desktop ? 12 : 1)
+    assert.equal(initialPositions.length, desktop ? 13 : 1)
     assert.equal(await page.getByRole('tabpanel').count(), 1)
     if (desktop) {
       const sidebar = await tabs.boundingBox()
@@ -210,7 +210,7 @@ try {
       await page.setViewportSize({ width: 704, height })
       await tabs.waitFor()
       const atBreakpoint = await positions()
-      assert.equal(atBreakpoint.length, 12)
+      assert.equal(atBreakpoint.length, 13)
       await tab('记忆').click()
       assert.deepEqual(await positions(), atBreakpoint)
       assert.equal(await cap.inputValue(), '8')

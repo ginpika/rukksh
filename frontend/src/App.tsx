@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeftToLine, Settings as SettingsIcon } from 'lucide-react'
+import { ArrowLeftToLine, Download, Settings as SettingsIcon } from 'lucide-react'
 import { loginUrlOf, logout, me, type SsoUser } from './api/client'
 import { isDesktopShell, backToLauncher, openDesktopHome } from './api/desktop'
+import { promptPwaInstall, usePwaState } from './pwa/pwaStore'
 import AgentHome from './pages/agent/AgentHome'
 import SidebarDeepSeekBalance from './pages/agent/SidebarDeepSeekBalance'
 import AgentConversation from './pages/agent/AgentConversation'
@@ -90,6 +91,7 @@ function UserMenu({
   const boxRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelId = useId()
+  const pwa = usePwaState()
 
   useEffect(() => {
     if (!open) return
@@ -182,6 +184,20 @@ function UserMenu({
             <SettingsIcon size={15} aria-hidden="true" />
             设置
           </a>
+          {pwa.canInstall && !pwa.installed && !pwa.desktopShell && (
+            <button
+              type="button"
+              className="sl-agents__account-action"
+              disabled={pwa.installing}
+              onClick={() => {
+                onOpenChange(false)
+                void promptPwaInstall()
+              }}
+            >
+              <Download size={15} aria-hidden="true" />
+              安装应用
+            </button>
+          )}
           {isDesktopShell() && (
             <button type="button" className="sl-agents__account-action" onClick={() => {
               onOpenChange(false)

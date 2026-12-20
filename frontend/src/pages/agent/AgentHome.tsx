@@ -18,7 +18,7 @@ import { subscribeSessionEvents } from '../../components/sessionEvents'
 import { AGENT_MESSAGE_SENT, backfillSettledReply, isBackgroundReply, mergeAgentMessageReceipts, mergeLiveChat, positionStopNotices } from '../../components/settledChat'
 import { questionTurn } from '../../components/userQuestion'
 import { attachLive, clearLive, getLive, setActiveChatSession, startChat, steerActiveChat, stopChat, useLiveChat, type ChatMsg, type LiveChat } from '../../components/chatLive'
-import { BRAND } from '../../branding'
+import { siteIconHref, useSiteSettings } from '../../site/siteStore'
 import { CodingSurface as HomeCoding } from '../Coding'
 import { useChatCoding } from './useChatCoding'
 import ChatChangeCard from './ChatChangeCard'
@@ -943,7 +943,8 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const mainAgent = peers.find(peer => peer.id === CORE_AGENT_ID) ?? null
   const currentAgent = selectedAgentId ? peers.find(peer => peer.id === selectedAgentId) : mainAgent
   const peersById = useMemo(() => new Map(peers.map(peer => [peer.id, peer])), [peers])
-  const agentName = currentAgent?.name || (selectedAgentId ? 'Agent' : BRAND.name)
+  const site = useSiteSettings()
+  const agentName = currentAgent?.name || (selectedAgentId ? 'Agent' : site.name)
   const openClearHistoryConfirm = useCallback(() => {
     if (creatingRef.current || clearingHistory || clearableSessionsCount === 0) return
     setClearConfirm({
@@ -1064,7 +1065,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const composerDisabled = loading || messageError
   const composerPlaceholder = dictation.listening ? '正在听你说…' : uploadingAttachments ? '正在接收附件…'
     : busy ? '继续提问或调整当前任务…' : `和 ${agentName} 一起工作`
-  const agentAvatar = currentAgent?.avatar || (!selectedAgentId ? '/icon-64x64.png' : null)
+  const agentAvatar = currentAgent?.avatar || (!selectedAgentId ? siteIconHref(site, '/icon-64x64.png') : null)
   const avatarBadge = <span className="sl-chat__agent-avatar" aria-hidden="true">
     {agentAvatar ? <img src={agentAvatar} alt="" /> : agentName.trim()[0]?.toUpperCase()}
   </span>

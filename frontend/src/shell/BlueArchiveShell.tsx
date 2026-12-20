@@ -10,6 +10,7 @@
  * 契约完全遵守 ShellProps。
  */
 import { BRAND } from '../branding'
+import { siteIconHref, useSiteSettings } from '../site/siteStore'
 import { ShellIconSolid } from './icons'
 import { NAV, activePathOf } from './nav'
 import type { ShellProps } from './types'
@@ -24,6 +25,8 @@ export function BlueArchiveShell({
   children,
 }: ShellProps) {
   const active = activePath || activePathOf(route)
+  const site = useSiteSettings()
+  const footer = BRAND.tagline ? `${site.name} · ${BRAND.tagline}` : site.name
 
   return (
     <div className="relative flex h-screen flex-col overflow-hidden text-fg">
@@ -71,7 +74,7 @@ export function BlueArchiveShell({
       <header className="ui-surface relative z-30 shrink-0 border-b border-line">
         <div className="mx-auto flex max-w-[1280px] items-center gap-4 px-5 py-3">
           {/* 品牌：只留 brand icon + 小光环（BA 母题，-9° 倾斜 + 辉光），名称进 title/alt */}
-          <a href="#/" className="group relative flex shrink-0 items-center" title={BRAND.name}>
+          <a href="#/" className="group relative flex shrink-0 items-center" title={site.name}>
             <span className="relative flex h-9 w-9 items-center justify-center">
               {/* 小光环右倾 + 右偏，正好浮在 logo 小脑袋上方 */}
               <span
@@ -82,9 +85,9 @@ export function BlueArchiveShell({
                 }}
               />
               <img
-                src="/icon-64x64.png"
-                alt={BRAND.name}
-                className="h-8 w-8 rounded-[10px]"
+                src={siteIconHref(site, '/icon-64x64.png')}
+                alt={site.name}
+                className="h-8 w-8 rounded-[10px] object-cover"
               />
             </span>
           </a>
@@ -158,7 +161,7 @@ export function BlueArchiveShell({
             <span className="text-2xs font-bold text-muted">系统正常</span>
           </span>
           <span className="text-2xs font-bold text-faint">
-            {BRAND.footer}
+            {footer}
           </span>
           <span className="mono ml-auto text-2xs text-faint">v4</span>
         </div>

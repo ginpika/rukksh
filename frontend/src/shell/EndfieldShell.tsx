@@ -9,7 +9,7 @@
  *
  * 契约完全遵守 ShellProps：路由 / 用户 / 主题面板逻辑一行都没有重写。
  */
-import { BRAND } from '../branding'
+import { siteIconHref, useSiteSettings } from '../site/siteStore'
 import { NAV, activePathOf } from './nav'
 import { useClock } from './useClock'
 import { useThemeState } from '../theme/store'
@@ -33,6 +33,7 @@ export function EndfieldShell({
 }: ShellProps) {
   const clock = useClock()
   const { scheme } = useThemeState()
+  const site = useSiteSettings()
   const active = activePath || activePathOf(route)
 
   return (
@@ -75,12 +76,12 @@ export function EndfieldShell({
       <header className="ui-surface relative z-30 shrink-0 border-b border-line">
         <div className="flex items-stretch" style={{ height: HEADER_H }}>
           {/* 品牌：直接展示 logo，简洁大气；深档加黄色圆底（工业铭牌） */}
-          <div className="flex shrink-0 items-center border-r border-line px-4" title={BRAND.name}>
+          <div className="flex shrink-0 items-center border-r border-line px-4" title={site.name}>
             <img
-              src="/icon-64x64.png"
-              alt={BRAND.name}
+              src={siteIconHref(site, '/icon-64x64.png')}
+              alt={site.name}
               draggable={false}
-              className={`h-7 w-7 rounded-full${scheme === 'dark' ? ' p-1' : ''}`}
+              className={`h-7 w-7 rounded-full object-cover${scheme === 'dark' ? ' p-1' : ''}`}
               style={scheme === 'dark' ? { background: 'var(--c-accent)' } : undefined}
             />
           </div>
@@ -174,7 +175,7 @@ export function EndfieldShell({
                 {'// SYSTEM NOMINAL // ALL CHANNELS OPERATIONAL // '}
                 <b className="font-extrabold text-accent">SECTOR G-07 CLEAR</b>
                 {' // NEXT SWEEP 00:00:42 // '}
-                {BRAND.nameUpper}
+                {site.name.toUpperCase()}
                 {' INDUSTRIAL TERMINAL //'}
               </span>
             ))}

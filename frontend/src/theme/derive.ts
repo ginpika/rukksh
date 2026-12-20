@@ -190,5 +190,10 @@ export function applyVars(vars: Vars, themeId: ThemeId, scheme: Scheme): Vars {
   root.dataset.theme = themeId
   root.dataset.scheme = scheme
   style.colorScheme = scheme
+  const themeMeta = document.getElementById('rukksh-theme-color')
+  if (themeMeta) {
+    const color = vars['--c-bg'] || (scheme === 'dark' ? '#101213' : '#ffffff')
+    if (themeMeta.getAttribute('content') !== color) themeMeta.setAttribute('content', color)
+  }
   return vars
 }

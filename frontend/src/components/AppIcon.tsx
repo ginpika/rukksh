@@ -1,5 +1,5 @@
 import {
-  Archive, ArchiveRestore, Trash2, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AudioLines, Bot, Brain, Calendar, Camera, ChartNoAxesCombined,
+  AppWindow, Archive, ArchiveRestore, Trash2, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AudioLines, Bot, Brain, Calendar, Camera, ChartNoAxesCombined,
   ChartNoAxesColumn, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
   CircleCheck, Cloud, CodeXml, Copy, Cpu, Crosshair, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText,
   Folder, FolderOpen, GitBranch, Globe, GripVertical, House, Image, Info, Layers,
@@ -75,6 +75,7 @@ const ICONS = {
   microphone: Mic,
   dictation: AudioLines,
   settings: Settings,
+  site: AppWindow,
   system: Cpu,
   permissions: ShieldCheck,
   terminal: Terminal,

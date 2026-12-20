@@ -39,7 +39,7 @@ public class DesktopTokenFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
         if (!props.isEnabled() || props.getLocalToken().isBlank()
-                || !isApiRequest(request)) {
+                || !isApiRequest(request) || isPublicSiteRead(request)) {
             chain.doFilter(request, response);
             return;
         }
@@ -80,5 +80,20 @@ public class DesktopTokenFilter extends OncePerRequestFilter {
 
     private static boolean isApiPath(String path) {
         return path != null && (path.equals("/api") || path.startsWith("/api/") || path.startsWith("/api;"));
+    }
+
+    /** 站点公开只读元信息（供原生 link/img/manifest 标签直接读取，不携带自定义请求头） */
+    private static boolean isPublicSiteRead(HttpServletRequest request) {
+        String method = request.getMethod();
+        if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+            return false;
+        }
+        String raw = request.getRequestURI().substring(request.getContextPath().length());
+        if (raw.contains("..") || raw.contains(";") || raw.contains("%") || raw.contains("\\")) {
+            return false;
+        }
+        return "/api/site".equals(raw)
+                || "/api/site/manifest.webmanifest".equals(raw)
+                || raw.matches("^/api/site/icon/[0-9]+$");
     }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { isDesktopShell } from '../api/desktop'
-import { BRAND } from '../branding'
+import { useSiteSettings } from '../site/siteStore'
 import { AstrolabeLogo } from '../components/AstrolabeLogo'
 import { useThemeState } from '../theme/store'
 import { ShellIcon } from './icons'
@@ -31,6 +31,7 @@ export function OrbitalSeal({ className = '' }: { className?: string }) {
 
 export function AstrolabeShell({ route, activePath, fullBleed, hideChrome = false, tools, userSlot, mainRef, children }: ShellProps) {
   const config = useThemeState().astrolabe
+  const site = useSiteSettings()
   const desktop = isDesktopShell()
   const localMainRef = useRef<HTMLElement>(null)
   const scrollRef = mainRef ?? localMainRef
@@ -56,7 +57,7 @@ export function AstrolabeShell({ route, activePath, fullBleed, hideChrome = fals
     <div className={`astro-shell${desktop ? ' astro-shell--desktop' : ''}`} data-astro-atmosphere={config.atmosphere} data-astro-material={config.material} data-astro-motion={config.motion ? 'flow' : 'still'}>
       {!desktop && (
         <aside className="astro-rail">
-          <a className="astro-brand" href="#/" aria-label={`${BRAND.name} 首页`}>
+          <a className="astro-brand" href="#/" aria-label={`${site.name} 首页`}>
             <span className="astro-brand__mark"><AstrolabeLogo /></span>
           </a>
           <div className="astro-rail__rule" aria-hidden="true" />
@@ -101,7 +102,7 @@ export function AstrolabeShell({ route, activePath, fullBleed, hideChrome = fals
         <main ref={scrollRef} data-panel-anchor className={`astro-main${fullBleed ? ' astro-main--bleed' : ' scrollbar-slim'}`}>
           {fullBleed ? children : <div className={`astro-content${route === '/workspace' ? ' astro-content--workspace' : ''}${route === '/' ? ' astro-content--home' : ''}`}>{children}</div>}
         </main>
-        {!hideChrome && <footer className="astro-footer"><span>{BRAND.name} <i> / </i> PRIVATE OBSERVATORY</span><span>探索 · 连接 · 沉淀</span></footer>}
+        {!hideChrome && <footer className="astro-footer"><span>{site.name} <i> / </i> PRIVATE OBSERVATORY</span><span>探索 · 连接 · 沉淀</span></footer>}
       </div>
     </div>
   )

@@ -23,8 +23,12 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addInterceptor(ssoInterceptor)
                 .addPathPatterns("/**")
                 .excludePathPatterns(
-                        // 公开展健康检查
+                        // 公开展健康检查与实例站点公开元信息（manifest / icon 供浏览器安装与标签页读取）
                         "/api/health",
+                        "/api/site",
+                        "/api/site/manifest.webmanifest",
+                        "/api/site/icon/**",
+                        "/manifest.webmanifest",
                         // 静态资源（后端托管 dist 时；页面本身仍需登录）
                         "/assets/**", "/favicon.svg", "/vite.svg",
                         "/*.svg", "/*.png", "/*.ico", "/*.js", "/*.css",

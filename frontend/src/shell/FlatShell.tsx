@@ -12,6 +12,7 @@
  */
 import { BRAND } from '../branding'
 import { isDesktopShell } from '../api/desktop'
+import { siteIconHref, useSiteSettings } from '../site/siteStore'
 import { useThemeState } from '../theme/store'
 import { ShellIcon } from './icons'
 import { NAV, NAV_GROUPS, activePathOf, pageNavOf } from './nav'
@@ -44,6 +45,8 @@ export function FlatShell({
   mainRef,
   children,
 }: ShellProps & { variant: FlatVariant; hideChrome: boolean }) {
+  const site = useSiteSettings()
+  const footer = BRAND.tagline ? `${site.name} · ${BRAND.tagline}` : site.name
   const active = activePath || activePathOf(route)
   const pageNav = pageNavOf(route)
 
@@ -98,7 +101,7 @@ export function FlatShell({
         </main>
         {!hideChrome && (
           <footer className="shrink-0 border-t border-line">
-            <p className="mx-auto max-w-6xl px-6 py-6 text-sm text-faint">{BRAND.footer}</p>
+            <p className="mx-auto max-w-6xl px-6 py-6 text-sm text-faint">{footer}</p>
           </footer>
         )}
       </div>
@@ -113,13 +116,13 @@ export function FlatShell({
         <aside className="flex w-60 shrink-0 flex-col border-r border-line">
           <div className="flex items-center gap-2.5 px-4 py-4">
             <img
-              src="/icon-64x64.png"
-              alt={BRAND.name}
+              src={siteIconHref(site, '/icon-64x64.png')}
+              alt={site.name}
               draggable={false}
-              className="h-7 w-7 shrink-0 rounded-md"
+              className="h-7 w-7 shrink-0 rounded-md object-cover"
             />
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold">{BRAND.name}</span>
+              <span className="block truncate text-sm font-semibold">{site.name}</span>
               <span className="block truncate text-2xs text-faint">{BRAND.tagline}</span>
             </span>
           </div>

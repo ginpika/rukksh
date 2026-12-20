@@ -3,7 +3,7 @@ import { Bot, LayoutGrid, LoaderCircle, Plus, Search, Star, Trash2, UsersRound, 
 import type { MaPeer, Project } from '../../api/client'
 import type { GroupView } from '../../api/groups'
 import { CORE_AGENT_ID, isCodingAgent } from '../../api/agentRuntime'
-import { BRAND } from '../../branding'
+import { siteIconHref, useSiteSettings } from '../../site/siteStore'
 import PeerAvatar from '../../components/PeerAvatar'
 import GroupAvatar from './GroupAvatar'
 import './agentSidebar.css'
@@ -142,7 +142,9 @@ export default function AgentSidebar({
   onReloadGroups,
   onClose,
 }: Props) {
-  const mainName = mainAgent?.name || BRAND.name
+  const site = useSiteSettings()
+  const mainName = mainAgent?.name || site.name
+  const mainIcon = mainAgent?.avatar || siteIconHref(site, '/icon-128x128.png')
   const mainPreview = previews[CORE_AGENT_ID]
   const mainSelected = activeMode === 'agent' && selectedAgentId === null
   const conversations = [
@@ -186,7 +188,7 @@ export default function AgentSidebar({
         onClick={() => onSelectAgent(null)}
       >
         <span className="sl-agents__primary-picture">
-          <img src={mainAgent?.avatar || '/icon-128x128.png'} width="56" height="56" alt="" className={mainAgent?.avatar ? 'is-custom' : ''} />
+          <img src={mainIcon} width="56" height="56" alt="" className={mainAgent?.avatar || site.customIcon ? 'is-custom' : ''} />
           <span className="sl-agents__primary-badge" title="主 Agent">
             {mainPreview?.running
               ? <LoaderCircle size={12} strokeWidth={3} className="motion-safe:animate-spin" aria-hidden="true" />

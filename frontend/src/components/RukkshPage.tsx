@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
-import { BRAND } from '../branding'
+import { useSiteSettings } from '../site/siteStore'
 import PageBackLink from './PageBackLink'
 import { RukkshAppearanceButton } from './RukkshAppearance'
 import './rukkshPage.css'
@@ -14,12 +14,13 @@ export default function RukkshPage({ title, backHref, backLabel, onBack, classNa
 }) {
   const titleId = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
+  const site = useSiteSettings()
   useEffect(() => {
     const previousTitle = document.title
-    document.title = `${title} · ${BRAND.name}`
+    document.title = `${title} · ${site.name}`
     if (document.activeElement === document.body) headingRef.current?.focus({ preventScroll: true })
     return () => { document.title = previousTitle }
-  }, [title])
+  }, [title, site.name])
   return (
     <div className={className ? `sl-page rukksh-surface ${className}` : 'sl-page rukksh-surface'}>
       <header className="sl-page__header" data-tauri-drag-region>

@@ -349,6 +349,16 @@ CREATE TABLE IF NOT EXISTS deployment_setting (
   option_value TEXT NOT NULL
 );
 
+-- 实例站点设置（单行，id=1）：自定义实例命名与站点图标（空值回退 branding.json 与默认静态图标）
+CREATE TABLE IF NOT EXISTS site_setting (
+  id                INTEGER PRIMARY KEY CHECK (id = 1),
+  site_name         TEXT,
+  icon_192          BLOB,
+  icon_512          BLOB,
+  icon_version      TEXT,
+  updated_at        INTEGER NOT NULL
+);
+
 -- Embedding 独立配置（单行，id=1）：mode=llm 复用某个 llm_model 的 base-url/api-key（llm_model_id 可为内置 "env"）；
 -- mode=custom 用自己的 base_url/api_key；model 均为 embedding 模型名。无行时回退 .env（LLM_BASE_URL + EMBEDDING_MODEL）。
 CREATE TABLE IF NOT EXISTS embedding_config (

@@ -2,7 +2,7 @@ import { AppIcon } from './AppIcon'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listMaPeers, listSessions } from '../api/client'
 import { CORE_AGENT_ID } from '../api/agentRuntime'
-import { BRAND } from '../branding'
+import { getSiteSettings, siteIconHref } from '../site/siteStore'
 import { getActiveChatSession, onChatSettled } from './chatLive'
 import PeerAvatar from './PeerAvatar'
 import { subscribeSessionEvents } from './sessionEvents'
@@ -159,11 +159,12 @@ export default function ChatNotifier({ onOpenHome }: { onOpenHome?: () => void }
       const agentId = session ? session.agentId || CORE_AGENT_ID : null
       const agent = peers.find((peer) => peer.id === agentId)
       const builtin = agentId === CORE_AGENT_ID
+      const site = getSiteSettings()
       pushNotice({
         id,
         kind: 'answered',
-        name: agent?.name || (builtin ? BRAND.name : 'Agent'),
-        avatar: agent?.avatar || (builtin ? '/icon-64x64.png' : null),
+        name: agent?.name || (builtin ? site.name : 'Agent'),
+        avatar: agent?.avatar || (builtin ? siteIconHref(site, '/icon-64x64.png') : null),
       })
     }
 

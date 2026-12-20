@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CornerDownLeft, X } from 'lucide-react'
-import { BRAND } from '../../branding'
+import { useSiteSettings } from '../../site/siteStore'
 import { AppIcon } from '../../components/AppIcon'
 import { scopes, searchCatalog, searchSections, type Scope, type SearchData, type Target } from './homeSearchModel'
 import { loginUrlOf, search, type SearchResponse } from '../../api/client'
@@ -115,13 +115,14 @@ export default function HomeSearch({ sessions, groups, projects, peers, creating
     else onSelect(target)
   }
 
-  const placeholder = scope === 'all' ? '搜索 ' + BRAND.name : '搜索' + scopes[scope]
+  const site = useSiteSettings()
+  const placeholder = scope === 'all' ? '搜索 ' + site.name : '搜索' + scopes[scope]
   const selectedId = items.length ? 'home-option-' + selected : undefined
   return <dialog
     ref={dialogRef}
     id="rukksh-home-search"
     className="rukksh-surface sl-search"
-    aria-label={'搜索 ' + BRAND.name}
+    aria-label={'搜索 ' + site.name}
     onCancel={event => { event.preventDefault(); onClose() }}
     onPointerDown={event => { backdropPress.current = event.target === event.currentTarget }}
     onClick={event => { if (backdropPress.current && event.target === event.currentTarget) onClose() }}

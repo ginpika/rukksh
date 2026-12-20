@@ -24,7 +24,7 @@ import {
   setWindowTheme,
   toggleMaximizeWindow,
 } from '../api/desktop'
-import { BRAND } from '../branding'
+import { siteIconHref, useSiteSettings } from '../site/siteStore'
 import { ShellIcon } from './icons'
 import { NAV } from './nav'
 import './desktopFrame.css'
@@ -63,6 +63,7 @@ export function DesktopFrame({
   const [maximized, setMaximized] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const { themeId, scheme } = useThemeState()
+  const site = useSiteSettings()
   const frameless = hideRail
   const mac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
 
@@ -121,8 +122,8 @@ export function DesktopFrame({
       {/* -------------------------------------------- 左：菜单栏 */}
       {!frameless && <aside className="df__rail" data-tauri-drag-region>
         {/* 品牌位也当拖拽区（整块含内边距都能拖，故用 deep） */}
-        <div className="df__brand" data-tauri-drag-region="deep" title={BRAND.name} role="img" aria-label={BRAND.name}>
-          {themeId === 'astrolabe' ? <AstrolabeLogo /> : <img src="/icon-64x64.png" alt="" draggable={false} />}
+        <div className="df__brand" data-tauri-drag-region="deep" title={site.name} role="img" aria-label={site.name}>
+          {themeId === 'astrolabe' ? <AstrolabeLogo /> : <img src={siteIconHref(site, '/icon-64x64.png')} alt="" draggable={false} />}
         </div>
 
         <nav className="df__menu scrollbar-hide" aria-label="主导航">

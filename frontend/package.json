@@ -42,6 +42,7 @@
     "test:dashboard:browser": "node tests/dashboard-window-browser-check.mjs",
     "test:home:browser": "node tests/home-navigation-browser-check.mjs",
     "test:history-clear:browser": "node tests/history-clear-browser-check.mjs",
+    "test:site:browser": "node tests/site-pwa-browser-check.mjs",
     "test:google-ai:browser": "node tests/google-ai-model-browser-check.mjs",
     "test:ui-round1:browser": "node tests/ui-review-round1-browser-check.mjs",
     "test:ui-round2:browser": "node tests/ui-review-round2-browser-check.mjs"

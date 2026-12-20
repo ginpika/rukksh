@@ -2,11 +2,20 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <link rel="manifest" href="/api/site/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="48x48" href="/icon-48x48.png" />
     <link rel="icon" type="image/png" sizes="64x64" href="/icon-64x64.png" />
     <link rel="icon" type="image/png" sizes="128x128" href="/icon-128x128.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192x192.png" />
     <link rel="icon" type="image/png" sizes="256x256" href="/icon-256x256.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" id="rukksh-theme-color" content="#ffffff" />
+    <meta name="application-name" content="__BRAND_TITLE__" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="__BRAND_TITLE__" />
     <title>__BRAND_TITLE__</title>
     <script>
       // Preferences are migrated before the theme and the app first read them.
@@ -45,6 +54,27 @@
           if (s.scheme) {
             root.dataset.scheme = s.scheme
             st.colorScheme = s.scheme
+          }
+          var themeMeta = document.getElementById('rukksh-theme-color')
+          if (themeMeta) {
+            themeMeta.setAttribute('content', vars['--c-bg'] || (s.scheme === 'dark' ? '#101213' : '#ffffff'))
+          }
+        } catch (e) {
+          /* 忽略损坏数据 */
+        }
+      })()
+      // 首帧前同步上次缓存的实例站点名称与图标，避免刷新时短暂闪烁默认品牌
+      ;(function () {
+        try {
+          var rawSite = localStorage.getItem('rukksh.site.v1')
+          if (!rawSite) return
+          var site = JSON.parse(rawSite)
+          if (site && typeof site.name === 'string' && site.name.trim() && document.title !== site.name.trim()) {
+            document.title = site.name.trim()
+          }
+          if (site && site.customIcon && typeof site.iconUrl === 'string' && site.iconUrl.startsWith('/')) {
+            var links = document.querySelectorAll('link[rel="icon"]')
+            for (var i = 0; i < links.length; i++) links[i].setAttribute('href', site.iconUrl)
           }
         } catch (e) {
           /* 忽略损坏数据 */
