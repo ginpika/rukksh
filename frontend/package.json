@@ -46,7 +46,10 @@
     "test:site:browser": "node tests/site-pwa-browser-check.mjs",
     "test:google-ai:browser": "node tests/google-ai-model-browser-check.mjs",
     "test:ui-round1:browser": "node tests/ui-review-round1-browser-check.mjs",
-    "test:ui-round2:browser": "node tests/ui-review-round2-browser-check.mjs"
+    "test:ui-round2:browser": "node tests/ui-review-round2-browser-check.mjs",
+    "dev:pages": "vite landing",
+    "build:pages": "tsc -p landing && vite build landing",
+    "test:pages:browser": "node tests/pages-browser-check.mjs"
   },
   "dependencies": {
     "@lobehub/icons-static-svg": "^1.95.1",

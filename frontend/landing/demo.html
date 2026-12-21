@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN" data-scheme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="color-scheme" content="dark" />
+    <!-- Paint the demo before the app loads and supplies its own theme tokens. -->
+    <style>
+      :root { --c-bg: #101213; background-color: var(--c-bg); color-scheme: dark }
+    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" id="rukksh-theme-color" content="#101213" />
+    <meta name="robots" content="noindex" />
+    <meta http-equiv="Content-Security-Policy" content="img-src 'self' blob: data:; media-src blob: data:; frame-src 'self' blob:; form-action 'none'; object-src 'none'" />
+    <title>Rukksh</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./preview.ts"></script>
+  </body>
+</html>

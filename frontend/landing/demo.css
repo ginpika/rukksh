@@ -1,0 +1,19 @@
+/* These controls belong to the website. The iframe owns all product UI. */
+.demo-slot { position: relative; height: clamp(670px, 79vh, 840px) }
+.demo-window {
+  height: 100%; display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid #ffffff32; border-radius: 19px; background: #101213;
+  box-shadow: 0 28px 55px -30px #0009;
+}
+.demo-window iframe { flex: 1; width: 100%; min-height: 0; border: none; background-color: inherit; color-scheme: dark }
+.demo-window.wide { position: fixed; inset: 2vh 2vw; height: auto; z-index: 20; box-shadow: 0 0 0 100vmax #030407ea }
+body:has(.wide) { overflow: hidden }
+#root:has(.wide) :is(header, #start, footer) { visibility: hidden }
+.demo-bar, .demo-bar span { display: flex; align-items: center }
+.demo-bar { height: 42px; background: #191c1e; padding: 0 10px 0 19px; border-bottom: 1px solid #303638 }
+.demo-bar span { margin-right: auto; font-size: 12px; color: #c0c9cd; gap: 8px }
+.demo-bar i { width: 6px; height: 6px; border-radius: 50%; background: #c8ff5f; box-shadow: 0 0 9px #c8ff5f55 }
+@media (max-width: 760px) {
+  .demo-slot { height: clamp(530px, 80svh, 740px) }
+  .demo-window.wide { inset: 0; border-radius: 0 }
+}
