@@ -19,7 +19,7 @@
 
 本机模式一般只能看到回环地址。工具不访问第三方 IP 查询服务。单独使用反向代理也不会被当成用户开启了代理软件的证据。代理配置无法说明本次请求的实际路由，也不能确认 VPN 状态。
 
-默认忽略转发头。若前端由 Nginx 反向代理，在后端运行环境的 `RUKKSH_CLIENT_TRUSTED_PROXIES` 中填写直接连接后端的受信代理 IP，多个地址用逗号分隔，然后重启后端。确保代理覆盖 `X-Real-IP`，例如仓库的 `frontend/nginx.conf` 使用 `proxy_set_header X-Real-IP $remote_addr`。仅对这些精确匹配的对端采用单个有效数字地址，不解析 `X-Forwarded-For`，不修改登录和工作区权限判断。
+默认忽略转发头。若前端由 Nginx 反向代理，在后端运行环境的 `RUKKSH_CLIENT_TRUSTED_PROXIES` 中填写直接连接后端的受信代理 IP，多个地址用逗号分隔，然后重启后端。确保代理覆盖 `X-Real-IP`，例如在 Nginx 的反向代理配置中使用 `proxy_set_header X-Real-IP $remote_addr;`。仅对这些精确匹配的对端采用单个有效数字地址，不解析 `X-Forwarded-For`，不修改登录和工作区权限判断。
 
 ## 数据去向
 

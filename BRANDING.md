@@ -34,7 +34,7 @@
 | 关于页小标签 | `displayName` 大写 | `RUKKSH` |
 | 健康检查服务标识 | `<slug>-backend` | `rukksh-backend` |
 | 桌面运行时 jar | `<slug>-backend.jar` | `rukksh-backend.jar` |
-| 默认后端容器名 | `<slug>-backend` | `rukksh-backend` |
+| Compose 本地镜像名 | `<slug>:latest` | `rukksh:latest` |
 | 终端会话容器前缀 | `<slug>-term-` | `rukksh-term-` |
 | 远程地址占位符 | `https://<slug>.example.com` | `https://rukksh.example.com` |
 

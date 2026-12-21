@@ -1,18 +1,13 @@
-# rukksh 生产编排：前后端分离两个容器
-#   frontend = nginx（托管 Vite 产物 + 反代 /api → backend）
-#   backend  = Spring Boot jar（SQLite；模型等业务配置在页面维护并存入数据库）
+# 单容器部署，Spring Boot 提供前端静态资源和 API。
 # 用法（Docker Compose 2.24.0+）：
 #   docker compose up -d --build
 #   访问 http://localhost:18081
 name: rukksh
 
 services:
-  backend:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    image: rukksh-backend:latest
-    container_name: rukksh-backend
+  rukksh:
+    build: .
+    image: rukksh:latest
     restart: unless-stopped
     init: true
     shm_size: '256mb'
@@ -33,22 +28,9 @@ services:
       # - /srv/projects:/workspaces
       # 若想直接复用仓库 ./data 目录，可改用 bind mount（Windows 上 WAL 可能受文件系统影响，慎用）：
       # - ./data:/data
-    # 仅内网可达：由 frontend 反代访问，无需对外暴露端口
-    expose:
-      - "18081"
-
-  frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-    image: rukksh-frontend:latest
-    container_name: rukksh-frontend
-    restart: unless-stopped
-    depends_on:
-      - backend
     ports:
       # 宿主机端口可用根目录 .env 的 RUKKSH_HOST_PORT 覆盖
-      - "${RUKKSH_HOST_PORT:-18081}:80"
+      - "${RUKKSH_HOST_PORT:-18081}:18081"
 
 volumes:
   rukksh-data:

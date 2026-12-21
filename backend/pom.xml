@@ -139,7 +139,7 @@
 	<profiles>
 		<!--
 		  桌面端打包（mvn -Pdesktop package）：把前端产物拷进 jar 的 static/，
-		  由本机后端自己托管 SPA。Web 部署不用这个 profile —— 前端仍由 nginx 容器托管。
+		  由本机后端自己托管 SPA。Docker 镜像由 Spring Boot 从 /app/web/ 提供静态文件，无需此 profile。
 		  需先执行 frontend 的 npm run build（没有 dist 时本步骤自动跳过）。
 		-->
 		<profile>

@@ -6,7 +6,7 @@
  *   - desktop/tauri.conf.json 的 productName / identifier
  *   - desktop/Cargo.toml 的 [[bin]].name（桌面可执行文件名，影响 macOS 开发期应用名）
  *   - backend/pom.xml 的 artifactId / name
- *   - docker-compose.yml 的镜像名 / 容器名
+ *   - docker-compose.yml 的本地镜像名
  *
  * 其余各处（前端 Vite、后端 classpath、桌面壳 build.rs）都在构建期直接读 branding.json，
  * 无需本脚本。改正式名称时：改 branding.json → 跑一次本脚本（或被下列构建入口自动调用）：
@@ -22,7 +22,6 @@ const brand = JSON.parse(readFileSync(join(root, 'branding.json'), 'utf8'))
 
 const { displayName, slug, identifier } = brand
 const backendName = `${slug}-backend`
-const frontendName = `${slug}-frontend`
 const binName = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(displayName)
   ? displayName
   : slug.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'desktop'
@@ -82,15 +81,11 @@ const changed = []
   }
 }
 
-// 4) docker-compose.yml：镜像名 / 容器名
+// 4) docker-compose.yml：本地镜像名（保留项目名以复用已有数据卷）
 {
   const file = join(root, 'docker-compose.yml')
   const before = readFileSync(file, 'utf8')
-  const after = before
-    .replace(/(image:\s*)\S*-backend:latest/g, `$1${backendName}:latest`)
-    .replace(/(image:\s*)\S*-frontend:latest/g, `$1${frontendName}:latest`)
-    .replace(/(container_name:\s*)\S*-backend\b/g, `$1${backendName}`)
-    .replace(/(container_name:\s*)\S*-frontend\b/g, `$1${frontendName}`)
+  const after = before.replace(/(image:\s*)\S+:latest/, `$1${slug}:latest`)
   if (after !== before) {
     writeFileSync(file, after)
     changed.push('docker-compose.yml')

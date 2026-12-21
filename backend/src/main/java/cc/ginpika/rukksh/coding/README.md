@@ -41,7 +41,7 @@
 
 输入区的「运行设置」包含「自动代码审查」开关。新工作台任务默认开启自动审查，`StartRun` / `ResumeRun` 的 `autoReview` 字段保存为任务审计事件，`GET /runs/{id}/permissions` 读取当前策略。旧 API 未传该字段时沿用手动审阅；继续任务未传则保留原策略。启用自动审查并产生非空变更后，运行时按具体产物哈希调用只读 Reviewer，并记录 `review.started` / `review.finished`。审查失败会明确展示，产物仍可手动审阅；审查从不自动应用代码。
 
-项目终端由 `runner/CodingTerminals` 管理，`/projects/{project}/terminals` 提供列表与创建，`/{id}` 提供删除，`/{id}/connect` 接收输出游标并签发 30 秒有效的一次性 WebSocket 票据。该 REST 请求沿用 SSO / 桌面令牌与项目归属校验；`/ws/coding/terminals/{ticket}` 在升级前消费票据，再核对工作空间、终端归属及票据绑定的精确浏览器 Origin。长期桌面令牌不进入 WebSocket URL。Vite 与 nginx 已配置同源 WebSocket 代理。
+项目终端由 `runner/CodingTerminals` 管理，`/projects/{project}/terminals` 提供列表与创建，`/{id}` 提供删除，`/{id}/connect` 接收输出游标并签发 30 秒有效的一次性 WebSocket 票据。该 REST 请求沿用 SSO / 桌面令牌与项目归属校验；`/ws/coding/terminals/{ticket}` 在升级前消费票据，再核对工作空间、终端归属及票据绑定的精确浏览器 Origin。长期桌面令牌不进入 WebSocket URL。开发环境由 Vite 同源代理 WebSocket，Docker 部署由 Spring Boot 直接处理。
 
 前端使用 xterm.js，输入、输出与缩放通过 WebSocket 双向传输。服务端先发送 `output` JSON 元数据（offset、reset），再发送原始二进制 PTY 字节；浏览器在 xterm 渲染完成后确认 `ack` 游标，服务端才继续发送下一块输出，避免慢客户端积压。PTY 输出唤醒等待线程，无 HTTP 输出轮询。网络断开保留 PTY，可按已渲染游标重连；正常 EOF 发送 `exit` 并清理后端会话，前端立即关闭对应 Tab，选中相邻终端；最后一个终端退出时展示新建入口。旧的 HTTP 游标读取、输入和缩放接口保留用于兼容与诊断，工作台不再调用它们。
 
@@ -104,7 +104,7 @@ SSH 使用独立 PTY 连接，Docker 使用附带 stdin 的 TTY exec。用户终
 
 PLAN/EDIT 需要 Java 21、Git 和可写数据目录，不需要 Docker。EXECUTE 默认要求后端具有可用 Docker CLI、可信 daemon 连接和预载镜像。任务容器无网络、只挂副本、只读根文件系统、去除 capabilities、限制 CPU/内存/PID；模型容器不挂 Docker socket 或宿主凭证。私有 Git 管理区在 checkout 外，状态/Diff 使用内置工具。
 
-当前 Runner 由可信后端直接调用 Docker CLI；未实现远程 Runner RPC。现有后端 Dockerfile 增加了 Git，但没有安装 Docker CLI 或挂载 daemon。容器部署必须由管理员明确配置可信 Docker 连接和路径映射。LOCAL 具有宿主权限，不能称为沙箱。
+当前 Runner 由可信后端直接调用 Docker CLI；未实现远程 Runner RPC。根目录 Dockerfile 增加了 Git，但没有安装 Docker CLI 或挂载 daemon。容器部署必须由管理员明确配置可信 Docker 连接和路径映射。LOCAL 具有宿主权限，不能称为沙箱。
 
 默认镜像只提供 Maven/Java 工具。由于任务容器禁网且不复制依赖目录，真实项目必须预备对应工具链和依赖缓存；Node 项目需另配含 Node 的镜像。镜像中的缓存应在命令开始时复制到可写目录，或使用适合只读缓存的构建方式；不得假定容器可以在线安装依赖。
 

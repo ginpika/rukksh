@@ -47,27 +47,23 @@ For the sandboxed Chromium features, pass `--security-opt seccomp=./backend/brow
 
 ### Build from source
 
-Install **Git, Docker, and Docker Compose 2.24.0 or later**. Run one of the following commands from the repository root for your chosen deployment.
+Install **Git, Docker, and Docker Compose 2.24.0 or later**. The root Dockerfile builds one image in which Spring Boot serves both the web app and the API.
 
 ```sh
 git clone https://github.com/ginpika/rukksh.git
 cd rukksh
-# Single container
-docker compose -f docker-compose.yml -f docker-compose.fullstack.yml up -d --build rukksh
-
-# Separate frontend and backend
 docker compose up -d --build
 ```
 
-Both Compose commands use the same default port and volume. Set `RUKKSH_HOST_PORT` to change the web port. Save application options in Settings and restart the corresponding service to apply them. See [the backend environment example](./backend/.env.example) for optional launch overrides.
+Set `RUKKSH_HOST_PORT` to change the web port. Save application options in Settings and run `docker compose restart rukksh` to apply them. See [the backend environment example](./backend/.env.example) for optional launch overrides.
 
 <a id="prebuilt"></a>
 
 ## Prebuilt images
 
-GitHub Actions builds and smoke-tests `rukksh`, `rukksh-frontend`, and `rukksh-backend` on Linux AMD64 and ARM64. Pull requests run the checks. Pushes to `main` or `master`, `v*` tags, and manual runs publish all three images to GitHub Container Registry with a `sha-<full commit SHA>` tag. The current default-branch revision also receives `latest`, and version releases receive a tag such as `v1.2.3`.
+GitHub Actions builds and smoke-tests the all-in-one image on Linux AMD64 and ARM64. Pull requests only run checks. Pushes to `main` or `master`, `v*` tags, and manual runs publish `ghcr.io/ginpika/rukksh:sha-<full commit SHA>` to GitHub Container Registry. The current default-branch revision also receives `latest`, and version releases receive a tag such as `v1.2.3`.
 
-To pin a single-container deployment, replace `latest` in the quick start command with the published SHA or release tag. To deploy the two prebuilt containers, copy `RUKKSH_IMAGE_TAG` from the publication job summary and run these commands from the repository checkout for that revision.
+To pin a version, replace `latest` in the quick start command with the published SHA or release tag. For Compose, copy `RUKKSH_IMAGE_TAG` from the publication job summary and run these commands from the repository checkout for that revision.
 
 ```sh
 export RUKKSH_IMAGE_TAG='sha-<full commit SHA>'
@@ -75,11 +71,13 @@ docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
 ```
 
-The [GHCR Compose override](./docker-compose.ghcr.yml) selects both prebuilt images with the same tag. It uses the same ports and data volume as a source build. For packages published by a fork, set `RUKKSH_IMAGE_NAMESPACE` to `ghcr.io/<owner>/<repo>`.
+The [GHCR Compose override](./docker-compose.ghcr.yml) uses the same port and data volume as a source build. For packages published by a fork, set `RUKKSH_IMAGE_NAMESPACE` to `ghcr.io/<owner>/<repo>`.
 
 ## Backups and upgrades
 
-Stop the app and back up the entire `/data` volume before upgrading or switching deployment methods. Keep the same volume when restarting. For `docker run`, pull the new image, remove the stopped container with `docker rm rukksh`, and repeat the quick start command with the existing volume. For Compose, rerun the appropriate build command or update `RUKKSH_IMAGE_TAG` and pull the prebuilt images. See the [migration notes](./BRANDING.md#5-已有安装升级到-rukksh) if you are upgrading an installation under the former Minis name.
+**The two-container deployment has been retired.** Before updating the checkout, run `docker compose down` with the old configuration (omit `-v`) and back up the volume. Keep the same Compose project name and volume settings to reuse the data. The default volume is `rukksh-data`. If you already used the single-container override, switch directly to the commands above.
+
+Stop the app and back up the entire `/data` volume before upgrading or switching deployment methods. Keep the same volume when restarting. For `docker run`, pull the new image, remove the stopped container with `docker rm rukksh`, and repeat the quick start command with the existing volume. For Compose, rerun the build command or update `RUKKSH_IMAGE_TAG` and repeat the prebuilt deployment commands. See the [migration notes](./BRANDING.md#5-已有安装升级到-rukksh) if you are upgrading an installation under the former Minis name.
 
 ## Local development
 

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       no-cache:
-        description: Rebuild images without using the Docker cache
+        description: Rebuild the all-in-one image without using the Docker cache
         type: boolean
         default: false
 
@@ -29,6 +29,8 @@ jobs:
     name: Build and verify (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: rukksh-ci-${{ github.run_id }}-${{ matrix.arch }}
     permissions:
       contents: read
       packages: write
@@ -45,54 +47,31 @@ jobs:
         with:
           persist-credentials: false
 
-      # The runner's Compose 2.38.2 cannot parse build.provenance.
-      - name: Set up Docker Compose
-        uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a # v2.4.0
-        with:
-          version: v5.7.0
-
-      - name: Validate the published-image Compose configuration
+      - name: Validate the prebuilt all-in-one deployment
         env:
           RUKKSH_IMAGE_TAG: sha-${{ github.sha }}
-        run: docker compose -f docker-compose.yml -f docker-compose.ghcr.yml config --quiet
+        run: |
+          export RUKKSH_IMAGE_NAMESPACE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker compose -f docker-compose.yml -f docker-compose.ghcr.yml config --format json | \
+            jq -e --arg image "$RUKKSH_IMAGE_NAMESPACE:$RUKKSH_IMAGE_TAG" '
+              (.services | keys) == ["rukksh"] and
+              .services.rukksh.image == $image and .services.rukksh.build == null'
 
-      - name: Build all three images with Compose
+      - name: Build the all-in-one image
         env:
           NO_CACHE: ${{ inputs.no-cache }}
         run: |
           flags=(--pull)
           if [[ "$NO_CACHE" == true ]]; then flags+=(--no-cache); fi
-          docker compose -f docker-compose.yml -f docker-compose.fullstack.yml -f - \
-            --profile fullstack build "${flags[@]}" <<'YAML'
-          x-build: &ci-build
-            provenance: false
-            labels:
-              org.opencontainers.image.source: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}
-              org.opencontainers.image.revision: ${GITHUB_SHA}
-          services:
-            backend:
-              build: *ci-build
-            frontend:
-              build: *ci-build
-            rukksh:
-              build: *ci-build
-          YAML
+          docker buildx build "${flags[@]}" --load --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$(docker compose config --images)" .
 
-      - name: Verify web startup, API proxy and SQLite
+      - name: Verify web assets, API and SQLite
         run: |
           docker compose up -d --no-build --pull never
           url=http://127.0.0.1:18081
-          curl --fail --silent --show-error --max-time 5 \
-            --retry 45 --retry-delay 2 --retry-all-errors "$url/api/health" | \
-            jq -e '.status == "ok" and (.version | type == "string" and . != "dev")'
-          curl --fail --silent --show-error "$url/" | grep -F '<div id="root"></div>'
-          docker compose exec -T backend test -s /data/rukksh.db
-
-      - name: Verify the standalone image
-        run: |
-          docker run -d --name rukksh-fullstack-smoke --init --shm-size 256m \
-            -p 127.0.0.1:18082:18081 rukksh:latest
-          url=http://127.0.0.1:18082
           curl --fail --silent --show-error --max-time 5 \
             --retry 45 --retry-delay 2 --retry-all-errors "$url/api/health" | \
             jq -e '.status == "ok" and (.version | type == "string" and . != "dev")'
@@ -102,38 +81,34 @@ jobs:
           test -n "$asset"
           curl --fail --silent --show-error --output /dev/null --write-out '%{content_type}\n' "$url$asset" | \
             grep -E '^(application|text)/(javascript|ecmascript)'
-          docker exec rukksh-fullstack-smoke test -s /data/rukksh.db
+          docker compose exec -T rukksh test -s /data/rukksh.db
 
       - name: Verify settings persist without an environment file
         run: |
-          url=http://127.0.0.1:18082
-          curl --fail --silent --show-error "$url/api/settings/deployment" | \
-            jq -e 'any(.[]; .key == "CONTEXT_EPHEMERAL_CHAT" and .active == "false" and .editable)'
+          settings=http://127.0.0.1:18081/api/settings/deployment
+          curl --fail --silent --show-error "$settings" | \
+            jq -e 'any(.[]; .key == "CONTEXT_DEFERRED_TOOLS" and .active == "true" and .editable)
+              or error("Expected editable CONTEXT_DEFERRED_TOOLS=true on first boot")'
           curl --fail --silent --show-error -X PUT -H 'Content-Type: application/json' \
-            --data '{"CONTEXT_EPHEMERAL_CHAT":"true","RUKKSH_CODING_RUNS":"3","MEMORY_TOP_K":"8"}' \
-            "$url/api/settings/deployment" | jq -e 'any(.[]; .key == "CONTEXT_EPHEMERAL_CHAT" and .pendingRestart)'
-          docker restart rukksh-fullstack-smoke
+            --data '{"CONTEXT_DEFERRED_TOOLS":"false","RUKKSH_CODING_RUNS":"3","MEMORY_TOP_K":"8"}' \
+            "$settings" | jq -e 'any(.[]; .key == "CONTEXT_DEFERRED_TOOLS" and .saved == "false" and .pendingRestart)
+              or error("Expected a saved change pending restart")'
+          docker compose restart rukksh
           curl --fail --silent --show-error --max-time 5 \
-            --retry 45 --retry-delay 2 --retry-all-errors "$url/api/settings/deployment" | \
-            jq -e 'any(.[]; .key == "CONTEXT_EPHEMERAL_CHAT" and .active == "true" and (.pendingRestart | not)) and
-              any(.[]; .key == "RUKKSH_CODING_RUNS" and .active == "3") and
-              any(.[]; .key == "MEMORY_TOP_K" and .active == "8")'
+            --retry 45 --retry-delay 2 --retry-all-errors "$settings" | \
+            jq -e 'def applied($key; $value):
+                any(.[]; .key == $key and .active == $value and .pendingRestart == false)
+                or error("Setting not applied after restart: \($key)");
+              applied("CONTEXT_DEFERRED_TOOLS"; "false") and
+              applied("RUKKSH_CODING_RUNS"; "3") and applied("MEMORY_TOP_K"; "8")'
 
       - name: Show container logs on failure
         if: failure()
-        run: |
-          docker compose logs --no-color
-          if docker container inspect rukksh-fullstack-smoke >/dev/null 2>&1; then
-            docker logs rukksh-fullstack-smoke
-          fi
+        run: docker compose logs --no-color
 
       - name: Stop the test environment
         if: always()
-        run: |
-          if docker container inspect rukksh-fullstack-smoke >/dev/null 2>&1; then
-            docker rm --force --volumes rukksh-fullstack-smoke
-          fi
-          docker compose down --volumes
+        run: docker compose down --volumes
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
@@ -143,24 +118,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push the tested images for this architecture
+      - name: Push the tested image for this architecture
         if: github.event_name != 'pull_request'
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          config=$(docker compose -f docker-compose.yml -f docker-compose.fullstack.yml --profile fullstack config --format json)
-          for service in rukksh backend frontend; do
-            local_image=$(jq -er --arg service "$service" '.services[$service].image' <<< "$config")
-            suffix="-$service"
-            if [[ "$service" == rukksh ]]; then suffix=''; fi
-            # Keep the candidate tag stable across reruns of failed matrix jobs.
-            candidate="ghcr.io/${GITHUB_REPOSITORY,,}$suffix:build-$GITHUB_RUN_ID-$ARCH"
-            docker tag "$local_image" "$candidate"
-            docker push "$candidate"
-          done
+          # Keep the candidate tag stable across reruns of failed matrix jobs.
+          candidate="ghcr.io/${GITHUB_REPOSITORY,,}:build-$GITHUB_RUN_ID-$ARCH"
+          docker tag "$(docker compose config --images)" "$candidate"
+          docker push "$candidate"
 
   publish:
-    name: Publish multi-platform images
+    name: Publish multi-platform image
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-24.04
@@ -180,13 +149,11 @@ jobs:
 
       - name: Assemble and verify both architectures
         run: |
-          for suffix in '' -backend -frontend; do
-            image="ghcr.io/${GITHUB_REPOSITORY,,}$suffix"
-            docker buildx imagetools create --tag "$image:sha-$GITHUB_SHA" \
-              "$image:build-$GITHUB_RUN_ID-amd64" "$image:build-$GITHUB_RUN_ID-arm64"
-            docker buildx imagetools inspect --raw "$image:sha-$GITHUB_SHA" | \
-              jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64", "linux/arm64"]'
-          done
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx imagetools create --tag "$image:sha-$GITHUB_SHA" \
+            "$image:build-$GITHUB_RUN_ID-amd64" "$image:build-$GITHUB_RUN_ID-arm64"
+          docker buildx imagetools inspect --raw "$image:sha-$GITHUB_SHA" | \
+            jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64", "linux/arm64"]'
 
       - name: Publish release tags and write deployment summary
         env:
@@ -202,12 +169,9 @@ jobs:
             if [[ "$head" == "$GITHUB_SHA" ]]; then alias_tag=latest; fi
           fi
 
-          for suffix in '' -backend -frontend; do
-            image="ghcr.io/${GITHUB_REPOSITORY,,}$suffix"
-            if [[ -n "$alias_tag" && "$alias_tag" != "sha-$GITHUB_SHA" ]]; then
-              docker buildx imagetools create --tag "$image:$alias_tag" "$image:sha-$GITHUB_SHA"
-            fi
-            echo "- \`$image:sha-$GITHUB_SHA\` (linux/amd64, linux/arm64)" >> "$GITHUB_STEP_SUMMARY"
-          done
-          echo "Use \`ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA\` for the single-container deployment." >> "$GITHUB_STEP_SUMMARY"
-          echo "Use \`RUKKSH_IMAGE_TAG=sha-$GITHUB_SHA\` for the two-container Compose deployment." >> "$GITHUB_STEP_SUMMARY"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          if [[ -n "$alias_tag" ]]; then
+            docker buildx imagetools create --tag "$image:$alias_tag" "$image:sha-$GITHUB_SHA"
+          fi
+          echo "- \`$image:sha-$GITHUB_SHA\` (linux/amd64, linux/arm64)" >> "$GITHUB_STEP_SUMMARY"
+          echo "For Compose, set \`RUKKSH_IMAGE_TAG=sha-$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"

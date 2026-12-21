@@ -1,5 +1,12 @@
-# rukksh 后端镜像（仅 Spring Boot jar；前端由独立 nginx 容器托管）
-# 构建上下文：仓库根目录（docker compose 已配置）——branding.json 在根目录，需随上下文进镜像
+# All-in-one 镜像，从仓库根目录构建。Spring Boot 同时提供网页和 API。
+FROM node:22-alpine AS frontend
+WORKDIR /build/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+COPY branding.json /build/branding.json
+RUN npm run build
+
 FROM eclipse-temurin:21-jre-noble AS sandbox-build
 WORKDIR /build
 COPY backend/native/local-sandbox.c ./local-sandbox.c
@@ -14,6 +21,7 @@ COPY branding.json ./
 COPY backend/pom.xml ./backend/
 WORKDIR /build/backend
 RUN mvn -B -q dependency:go-offline
+COPY desktop/chrome-extension /build/desktop/chrome-extension
 COPY backend/src ./src
 RUN mvn -B -q -DskipTests package
 RUN mvn -B -q dependency:copy-dependencies -DincludeGroupIds=com.microsoft.playwright,com.google.code.gson -DoutputDirectory=target/browser-runtime
@@ -32,10 +40,12 @@ RUN java -cp "/tmp/playwright/*" com.microsoft.playwright.CLI install --with-dep
     && chown -R rukksh:rukksh /app /data /ms-playwright
 COPY --from=build --chown=rukksh:rukksh /build/backend/target/*.jar app.jar
 COPY --from=sandbox-build /build/rukksh-local-sandbox /usr/local/bin/rukksh-local-sandbox
+COPY --from=frontend /build/frontend/dist/ /app/web/
 USER rukksh
 
 # 数据统一落盘到 /data（SQLite 库 + markdown 文章目录），由 compose 卷挂载持久化
-ENV RUKKSH_DB_PATH=/data/rukksh.db \
+ENV SPRING_WEB_RESOURCES_STATIC_LOCATIONS=file:/app/web/ \
+    RUKKSH_DB_PATH=/data/rukksh.db \
     RUKKSH_DEFAULT_DATA_DIR=/data
 
 EXPOSE 18081

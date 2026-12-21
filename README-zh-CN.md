@@ -51,27 +51,23 @@ docker run -d --name rukksh --init --restart unless-stopped --shm-size 256m \
 
 ### 从源码构建
 
-安装 **Git、Docker 和 Docker Compose 2.24.0 或更新版本**。按部署方式选一条 Compose 命令执行。
+安装 **Git、Docker 和 Docker Compose 2.24.0 或更新版本**。根目录的 Dockerfile 会构建一个镜像，由 Spring Boot 同时提供网页和 API。
 
 ```sh
 git clone https://github.com/ginpika/rukksh.git
 cd rukksh
-# 前后端单容器
-docker compose -f docker-compose.yml -f docker-compose.fullstack.yml up -d --build rukksh
-
-# 前后端分离
 docker compose up -d --build
 ```
 
-两种 Compose 部署使用相同的默认端口和数据卷。可用 `RUKKSH_HOST_PORT` 调整网页端口。应用设置在页面保存，重启相应服务后生效。环境覆盖项见 [后端环境变量示例](./backend/.env.example)。
+可用 `RUKKSH_HOST_PORT` 调整网页端口。应用设置在页面保存，执行 `docker compose restart rukksh` 后生效。环境覆盖项见 [后端环境变量示例](./backend/.env.example)。
 
 <a id="prebuilt"></a>
 
 ## 预构建镜像
 
-GitHub Actions 在 Linux AMD64 和 ARM64 上构建并验证 `rukksh`、`rukksh-frontend` 和 `rukksh-backend`。Pull Request 运行检查。推送到 `main` 或 `master`、推送 `v*` 标签、手动运行工作流时，会向 GitHub Container Registry 发布这三个镜像，并添加 `sha-<完整提交 SHA>` 标签。默认分支的当前提交还会更新 `latest`，版本发布会添加 `v1.2.3` 这样的标签。
+GitHub Actions 在 Linux AMD64 和 ARM64 上构建并验证一体化镜像。Pull Request 仅运行检查。推送到 `main` 或 `master`、推送 `v*` 标签或手动运行工作流时，会向 GitHub Container Registry 发布 `ghcr.io/ginpika/rukksh:sha-<完整提交 SHA>`。默认分支的当前提交还会更新 `latest`，版本发布会添加 `v1.2.3` 这样的标签。
 
-固定单容器版本时，将快速开始命令中的 `latest` 替换为已发布的 SHA 标签或版本标签。使用分离式预构建镜像时，从发布任务摘要复制 `RUKKSH_IMAGE_TAG`，在对应提交的仓库目录运行以下命令。
+固定版本时，将快速开始命令中的 `latest` 替换为已发布的 SHA 标签或版本标签。使用 Compose 时，从发布任务摘要复制 `RUKKSH_IMAGE_TAG`，在对应提交的仓库目录运行以下命令。
 
 ```sh
 export RUKKSH_IMAGE_TAG='sha-<完整提交 SHA>'
@@ -79,9 +75,11 @@ docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
 ```
 
-[GHCR Compose 覆盖文件](./docker-compose.ghcr.yml) 用同一个标签选择前后端镜像，沿用源码部署的端口和数据卷。使用派生仓库发布的包时，将 `RUKKSH_IMAGE_NAMESPACE` 设为 `ghcr.io/<owner>/<repo>`。
+[GHCR Compose 覆盖文件](./docker-compose.ghcr.yml) 沿用源码部署的端口和数据卷。使用派生仓库发布的包时，将 `RUKKSH_IMAGE_NAMESPACE` 设为 `ghcr.io/<owner>/<repo>`。
 
 ## 备份与升级
+
+**旧双容器部署已停用。** 升级前用旧版 Compose 配置执行 `docker compose down`（不要加 `-v`），备份数据卷后再更新代码。新版沿用原项目名和数据卷配置，默认卷为 `rukksh-data`。此前使用单容器覆盖文件的用户可直接使用上面的命令。
 
 升级或切换部署方式前，先停止应用并备份整个 `/data` 数据卷。启动时沿用原数据卷。用 `docker run` 部署时，拉取新镜像，执行 `docker rm rukksh` 删除已停止的旧容器，再用原数据卷执行快速开始命令。用 Compose 部署时，重新运行对应的构建命令，或更新 `RUKKSH_IMAGE_TAG` 后拉取预构建镜像。原 Minis 部署请参阅 [数据迁移说明](./BRANDING.md#5-已有安装升级到-rukksh)。
 

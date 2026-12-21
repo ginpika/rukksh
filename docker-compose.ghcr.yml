@@ -1,8 +1,5 @@
-# Use with docker-compose.yml to deploy the corresponding prebuilt images.
+# Use with docker-compose.yml to deploy the prebuilt all-in-one image.
 services:
-  backend:
+  rukksh:
     build: !reset null
-    image: ${RUKKSH_IMAGE_NAMESPACE:-ghcr.io/ginpika/rukksh}-backend:${RUKKSH_IMAGE_TAG:?Set RUKKSH_IMAGE_TAG to a published tag}
-  frontend:
-    build: !reset null
-    image: ${RUKKSH_IMAGE_NAMESPACE:-ghcr.io/ginpika/rukksh}-frontend:${RUKKSH_IMAGE_TAG:?Set RUKKSH_IMAGE_TAG to a published tag}
+    image: ${RUKKSH_IMAGE_NAMESPACE:-ghcr.io/ginpika/rukksh}:${RUKKSH_IMAGE_TAG:?Set RUKKSH_IMAGE_TAG to a published tag}
