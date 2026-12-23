@@ -45,11 +45,11 @@ class DeepSeekWebToolsTest {
         verify(recorder).record("fetch_web", "{\"url\":\"https://example.com\"}", fetch.content(), "agent");
         verifyNoInteractions(client);
     }
-    @Test void webRecallChannelIncludesAutomaticAndActiveCalls() {
+    @Test void bothWebToolsRecordTheirCallsInTheWebChannel() {
         var store = mock(RagRecallStore.class); var recorder = new RagRecallRecorder(store);
         recorder.record("search_web", "query", "result", "agent");
         verify(store).append(eq("web"), eq("search_web"), eq("agent"), isNull(), eq("query"), eq("result"), eq(6L));
-        recorder.recordWebInject("query", "result", null);
-        verify(store).append("web", "web_inject", "chat", "builtin", "query", "result", 6L);
+        recorder.record("fetch_web", "url", "page", "chat");
+        verify(store).append("web", "fetch_web", "chat", null, "url", "page", 4L);
     }
 }

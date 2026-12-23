@@ -92,14 +92,6 @@ public class RagRecallRecorder {
         return s.length() > RESULT_LIMIT ? s.substring(0, RESULT_LIMIT) + "…" : s;
     }
 
-    public void recordWebInject(String query, String result, String agentId) {
-        if (access != null && !access.traceAllowed()) return;
-        try {
-            store.append(CH_WEB, "web_inject", "chat", agentId == null || agentId.isBlank() ? "builtin" : agentId,
-                    query, clip(result), result.length());
-        } catch (RuntimeException e) { log.warn("网页召回留痕写入失败（不影响检索）"); }
-    }
-
     /**
      * 留痕一次「自动记忆注入」（非工具调用，归入 memory 通道，工具名 {@link #TOOL_MEMORY_INJECT}）。
      *

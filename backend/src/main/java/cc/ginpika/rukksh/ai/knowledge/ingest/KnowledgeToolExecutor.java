@@ -112,7 +112,7 @@ public class KnowledgeToolExecutor {
                 var result = webRetrieval.search(args.path("query").asText(""), true,
                         args.has("count") ? args.path("count").asInt(0) : null);
                 content = result.enabled() ? WebRetrievalService.render(result)
-                        : ToolResult.denied("网页检索未启用，请在设置中开启「在 RAG 中启用」");
+                        : ToolResult.denied(WebRetrievalService.TOOLS_DISABLED);
             }
             ragRecalls.record(name, argsJson, content, source);
             return new ToolResult(name, argsJson, content, false);
