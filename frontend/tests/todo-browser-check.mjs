@@ -1,3 +1,4 @@
+import { openTab, reloadTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -107,7 +108,7 @@ const clearFilter = async () => {
 }
 const loaded = async () => { await page.locator('.todo-capture input').waitFor(); await page.waitForFunction(() => !document.querySelector('.load-state__loading,.load-state__refresh')) }
 try {
-  await page.goto('http://todo.test/#/todos/tasks'); await loaded()
+  await openTab(page, 'http://todo.test/#/todos/tasks'); await loaded()
   assert.equal(await page.locator('.personal-todo-page nav').count(), 0, 'module must not create another shell')
   assert.equal(requested.find(r => r.path === '/api/todos/overview').query.zone, 'Asia/Shanghai')
   await page.screenshot({ path: path.join(output, 'today.png'), fullPage: true })
@@ -185,7 +186,7 @@ try {
   await top.getByRole('button', { name: '删除记录', exact: true }).click()
   assert.equal(requested.filter(r => r.method === 'DELETE').length, 0)
   await page.getByRole('button', { name: '确认删除', exact: true }).click()
-  await page.waitForFunction(() => document.querySelectorAll('[role="dialog"]').length === 1)
+  await page.waitForFunction(() => document.querySelectorAll('.ui-float-window').length === 1)
   await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click()
   checks.push('day note persistence; project filter; manual entry; focus correction and explicit deletion')
   failRead = true; await page.getByRole('button', { name: '刷新待办', exact: true }).click()
@@ -214,11 +215,11 @@ try {
   await dialog.getByRole('button', { name: '新建项目', exact: true }).click()
   await projectEditor.getByLabel('项目名称', { exact: true }).fill('下一阶段')
   await projectEditor.getByRole('button', { name: '创建项目', exact: true }).click()
-  await page.waitForFunction(() => document.querySelectorAll('[role="dialog"]').length === 1)
+  await page.waitForFunction(() => document.querySelectorAll('.ui-float-window').length === 1)
   assert.equal(await dialog.getByLabel('标题', { exact: true }).inputValue(), '整理下一阶段迭代路线', 'inline project creation preserves unsaved todo fields')
   assert.match(await dialog.getByRole('combobox', { name: '所属项目', exact: true }).innerText(), /下一阶段/)
   await dialog.getByRole('button', { name: '保存修改', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('[role="dialog"] input')?.value === '整理下一阶段迭代路线' && ![...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent === '保存修改')?.disabled)
+  await page.waitForFunction(() => document.querySelector('.ui-float-window input')?.value === '整理下一阶段迭代路线' && ![...document.querySelectorAll('.ui-float-window button')].find(b => b.textContent === '保存修改')?.disabled)
   assert.equal(items.find(t => t.title === '整理下一阶段迭代路线').projectId, 'project-2')
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await clearFilter()
@@ -239,7 +240,7 @@ try {
   await page.getByRole('article', { name: '选中投入记录' }).getByRole('button', { name: '修正投入', exact: true }).click()
   await dialog.getByRole('textbox').last().fill('把设计细节梳理清楚')
   await dialog.getByRole('button', { name: '保存记录', exact: true }).click()
-  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'))
+  await page.waitForFunction(() => !document.querySelector('.ui-float-window'))
   await page.getByRole('article', { name: '选中投入记录' }).getByText('把设计细节梳理清楚', { exact: true }).waitFor()
   await page.getByRole('group', { name: '时间轴缩放' }).getByRole('button', { name: '2×', exact: true }).click()
   assert.ok(await page.locator('.todo-timeline-scroll').evaluate(el => el.scrollWidth > el.clientWidth), 'zoom increases timeline resolution')
@@ -264,7 +265,7 @@ try {
   checks.push('history, footprints and month navigation')
   for (const scheme of ['light', 'dark']) {
     await page.evaluate(mode => localStorage.setItem('rukksh.appearance', mode), scheme)
-    await page.reload(); await loaded()
+    await reloadTab(page, '#/todos/tasks'); await loaded()
     assert.equal(await page.locator('html').getAttribute('data-scheme'), scheme)
     const tiny = await page.locator('.personal-todo-page').evaluate(root => [...root.querySelectorAll('*')].filter(el => [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim()) && parseFloat(getComputedStyle(el).fontSize) < 12).map(el => el.tagName + ':' + el.textContent.slice(0, 25)))
     assert.deepEqual(tiny, [], `${scheme}: no routine text below 12px`)
@@ -290,14 +291,14 @@ try {
     }
   }
   await page.setViewportSize({ width: 1024, height: 1000 })
-  await page.reload(); await loaded()
+  await reloadTab(page, '#/todos/tasks'); await loaded()
   await page.locator('.personal-todo-page').evaluate(root => {
     const values = [...root.querySelectorAll('*')].map(el => [el, parseFloat(getComputedStyle(el).fontSize)])
     values.forEach(([el, size]) => { el.style.fontSize = size * 2 + 'px' })
   })
   assert.equal(await page.locator('.personal-todo-page').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, '200% text reflow')
   items = []; focus = []; note = { day: '2026-10-16', body: '', version: -1 }
-  await page.reload(); await loaded()
+  await reloadTab(page, '#/todos/tasks'); await loaded()
   await page.getByText('今天还没有安排。', { exact: true }).waitFor()
   await page.getByRole('button', { name: '新建待办', exact: true }).click()
   await page.getByRole('dialog').getByLabel('标题', { exact: true }).fill('从空白开始的新想法')

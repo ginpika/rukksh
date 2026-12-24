@@ -1,3 +1,4 @@
+import { openTab, reloadTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -85,7 +86,7 @@ async function noOverflow(label) {
   assert.ok(overflow <= 1, `${label}: overflow ${overflow}px`)
 }
 try {
-  await page.goto('http://deepseek.test/#/settings')
+  await openTab(page, 'http://deepseek.test/#/settings')
   await openWebSettings()
   await panel.getByRole('button', { name: '保存联网检索配置' }).waitFor()
   await keyInput.fill('fixture-secret')
@@ -131,42 +132,43 @@ try {
   assert.equal(await agentSearch.isChecked(), true)
   assert.equal(await agentFetch.isChecked(), false)
   await keyInput.fill('pending-draft')
-  await page.evaluate(() => { location.hash = '#/search?q=web' })
+  await openTab(page, '#/dashboard')
+  await page.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
+  await openTab(page, '#/settings')
+  await openWebSettings()
+  await keyInput.waitFor(); assert.equal(await keyInput.inputValue(), 'pending-draft')
+  await panel.getByRole('button', { name: '放弃修改' }).click()
+  await page.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  const search = page.locator('#rukksh-home-search')
+  const input = search.getByLabel('搜索关键词')
+  const scope = name => search.getByRole('button', { name, exact: true }).click()
+  await input.fill('web')
+  await scope('网页')
   await page.getByRole('region', { name: '网页搜索结果' }).waitFor()
   assert.equal(await page.getByRole('link', { name: '网页资料 <b>原样显示</b>' }).getAttribute('href'), 'https://example.com/article')
   assert.equal(await page.getByRole('link', { name: '网页资料 <b>原样显示</b>' }).getAttribute('target'), '_blank')
   assert.equal(await page.getByRole('region', { name: '网页搜索结果' }).locator('b').count(), 0)
-  assert.equal(await page.getByText('未找到与「web」相符的结果。').count(), 0)
-  await page.evaluate(() => { location.hash = '#/settings' })
-  await openWebSettings()
-  await keyInput.waitFor(); assert.equal(await keyInput.inputValue(), 'pending-draft')
-  await panel.getByRole('button', { name: '放弃修改' }).click()
-  checks.push('credential clearing is an explicit draft; drafts survive navigation; remote-only results and safe text rendering')
-
+  checks.push('drafts survive internal tab navigation and web results render safely')
   searchMode = 'mixed'
-  await page.evaluate(() => { location.hash = '#/search?q=mixed' })
-  await page.getByText('本地资料', { exact: true }).waitFor()
-  await page.getByRole('region', { name: '网页搜索结果' }).waitFor()
-  await page.getByText('约 2 条结果', { exact: false }).waitFor()
-  const searchBefore = requests.filter(r => r.path === '/api/search').length
-  const ragRequest = page.waitForRequest(r => new URL(r.url()).pathname === '/api/search' && r.postDataJSON()?.rag === true)
-  await page.evaluate(() => { location.hash = '#/search?q=mixed&rag=1' })
-  await ragRequest
-  await page.getByText('当前处于 RAG 测试模式', { exact: false }).waitFor()
-  assert.ok(requests.filter(r => r.path === '/api/search').length > searchBefore)
-  assert.equal(requests.filter(r => r.path === '/api/search').at(-1).data.rag, true)
+  await input.fill('mixed')
+  await scope('知识库')
+  await search.getByText('本地资料', { exact: true }).waitFor()
+  assert.equal(await search.getByRole('region', { name: '网页搜索结果' }).count(), 0)
+  assert.deepEqual(requests.filter(r => r.path === '/api/search').at(-1).data, { query: 'mixed', scope: 'RAG' })
   searchMode = 'failed'
-  await page.evaluate(() => { location.hash = '#/search?q=failed' })
-  await page.getByText('网页检索失败：', { exact: false }).waitFor()
-  await page.getByText('本地资料', { exact: true }).waitFor()
+  await scope('网页')
+  await search.getByText('网页检索失败：', { exact: false }).waitFor()
+  assert.equal(await search.getByText('本地资料', { exact: true }).count(), 0)
   searchMode = 'warning'
-  await page.evaluate(() => { location.hash = '#/search?q=warning' })
-  await page.getByText('搜索词超过 128 字符，已使用前 128 字符检索', { exact: true }).waitFor()
-  checks.push('mixed source result count; mode-only changes rerun search; web failure preserves local cards; warnings visible')
+  await input.fill('warning')
+  await input.press('Enter')
+  await search.getByText('搜索词超过 128 字符，已使用前 128 字符检索', { exact: true }).waitFor()
+  checks.push('WEB and RAG scopes stay separate, web failures and warnings visible')
 
   for (const theme of ['light', 'dark']) {
-    await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode); location.hash = '#/settings' }, theme)
-    await page.reload()
+    await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode) }, theme)
+    await reloadTab(page, '#/settings')
     await openWebSettings()
     await panel.getByRole('button', { name: '保存联网检索配置' }).waitFor()
     await panel.scrollIntoViewIfNeeded()

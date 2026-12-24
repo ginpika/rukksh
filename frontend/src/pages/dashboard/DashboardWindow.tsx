@@ -57,7 +57,7 @@ type Props = {
 }
 
 function isBleedRoute(route: string): boolean {
-  return route === '/coding' || route === '/browser' || route.startsWith('/browser/')
+  return route === '/coding' || route.startsWith('/browser/')
 }
 
 function isWorkRoute(route: string): boolean {

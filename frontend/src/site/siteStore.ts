@@ -168,7 +168,3 @@ export function getSiteSettings(): SiteSettingsView {
 export function useSiteSettings(): SiteSettingsView {
   return useSyncExternalStore(subscribeSiteSettings, getSiteSettings, getSiteSettings)
 }
-
-export function siteIconHref(site: SiteSettingsView, fallback: '/icon-64x64.png' | '/icon-128x128.png' | '/icon-256x256.png' = '/icon-64x64.png'): string {
-  return site.customIcon ? site.iconUrl : fallback
-}

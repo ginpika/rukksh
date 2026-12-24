@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -224,7 +225,7 @@ try {
     page.on('dialog', d => { errors.push(`${scheme}: Unexpected native dialog: ${d.message()}`); void d.dismiss() })
 
     // 1. Stats -> custom DatePicker (Light & Dark) + PriceEditor ConfirmDialog
-    await page.goto('http://ui-r2.test/#/stats')
+    await openTab(page, 'http://ui-r2.test/#/stats')
     await page.locator('.usage-snapshot').waitFor()
     await page.getByRole('button', { name: '自定义日期', exact: true }).click()
     await assertZeroNativeControls(page, `Stats (${scheme})`)
@@ -245,7 +246,7 @@ try {
     assert.equal(await page.locator('[data-internal-window]').isVisible(), true, 'Esc on DatePicker popover must not close InternalWindow')
 
     // 2. Settings -> shared Switch in Deployment & ComfyUI delete ConfirmDialog
-    await page.goto('http://ui-r2.test/#/settings')
+    await openTab(page, 'http://ui-r2.test/#/settings')
     await page.getByRole('tab', { name: '部署', exact: true }).click()
     const switchEl = page.locator('#settings-deployment .sl-switch').first()
     await switchEl.waitFor()
@@ -261,7 +262,7 @@ try {
 
     if (scheme === 'dark') {
       // 3. Todos -> MonthPicker in 复盘 + DateTimePicker in TodoEditor
-      await page.goto('http://ui-r2.test/#/todos/tasks')
+      await openTab(page, 'http://ui-r2.test/#/todos/tasks')
       await page.locator('.todo-capture input').waitFor()
       await assertZeroNativeControls(page, 'Todos tasks (dark)')
       await page.getByRole('tab', { name: '月度回顾', exact: true }).click()
@@ -286,12 +287,12 @@ try {
       await page.keyboard.press('Escape')
 
       // 4. MultiAgent -> tinted role badges + working dot
-      await page.goto('http://ui-r2.test/#/multi-agent')
+      await openTab(page, 'http://ui-r2.test/#/multi-agent')
       await page.locator('.agent-roster__card').first().waitFor()
       await page.screenshot({ path: path.join(output, '05-multi-agent-dark.png'), animations: 'disabled' })
 
       // 5. Workspace -> primary button contrast, search clear, delete ConfirmDialog & Esc isolation
-      await page.goto('http://ui-r2.test/#/workspace')
+      await openTab(page, 'http://ui-r2.test/#/workspace')
       await page.locator('.workspace-environments__list').waitFor()
       const primaryColor = await page.locator('.workspace-button--primary').first().evaluate(el => getComputedStyle(el).color)
       assert.notEqual(primaryColor, 'rgb(255, 255, 255)', 'Dark-mode Workspace primary button must not render white text on neon lime')
@@ -308,7 +309,7 @@ try {
       assert.equal(await page.locator('[data-internal-window]').isVisible(), true, 'Esc on Workspace ConfirmDialog must not close InternalWindow')
 
       // 6. Projects -> WorkspaceBindDialog Esc isolation inside InternalWindow
-      await page.goto('http://ui-r2.test/#/todos/projects?project=proj1')
+      await openTab(page, 'http://ui-r2.test/#/todos/projects?project=proj1')
       await page.getByRole('button', { name: /绑定工作目录|IDE/ }).first().click()
       const bindDlg = page.getByRole('dialog', { name: '绑定项目工作目录' })
       await bindDlg.waitFor()
@@ -317,7 +318,7 @@ try {
       assert.equal(await page.locator('[data-internal-window]').isVisible(), true, 'Esc on WorkspaceBindDialog must not close InternalWindow')
 
       // 7. SystemPanel -> Tools tab semantic badges + filter clear
-      await page.goto('http://ui-r2.test/#/system')
+      await openTab(page, 'http://ui-r2.test/#/system')
       await page.getByRole('button', { name: '工具', exact: true }).click()
       await page.locator('.sys-tools-search input').waitFor()
       await page.screenshot({ path: path.join(output, '07-system-tools-dark.png'), animations: 'disabled' })
@@ -346,7 +347,7 @@ try {
   mobilePage.setDefaultTimeout(10000)
   await mobilePage.clock.setFixedTime(now)
   mobilePage.on('pageerror', e => errors.push(`mobile: ${e.message}`))
-  await mobilePage.goto('http://ui-r2.test/#/stats')
+  await openTab(mobilePage, 'http://ui-r2.test/#/stats')
   await mobilePage.locator('.usage-snapshot').waitFor()
   await mobilePage.getByRole('button', { name: '自定义日期', exact: true }).click()
   await mobilePage.getByLabel('开始日期', { exact: true }).click()

@@ -1,3 +1,4 @@
+import { openTab, reloadTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -85,7 +86,7 @@ async function formFonts() {
 }
 
 try {
-  await page.goto('http://comfyui.test/#/settings')
+  await openTab(page, 'http://comfyui.test/#/settings')
   imageBytes = Buffer.from(await page.evaluate(() => {
     const canvas = document.createElement('canvas')
     canvas.width = 1600; canvas.height = 1000
@@ -192,7 +193,7 @@ try {
 
   for (const theme of ['light', 'dark']) {
     await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode) }, theme)
-    await page.reload()
+    await reloadTab(page, '#/settings')
     await tab.click()
     await panel.getByRole('button', { name: '添加工作流档案' }).waitFor()
     await panel.scrollIntoViewIfNeeded()

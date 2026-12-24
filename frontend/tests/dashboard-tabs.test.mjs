@@ -37,7 +37,7 @@ test('dashboard route classification covers all dashboard tools and sub-pages wh
     '/memory', '/memory/profile', '/memory/ops', '/knowledge', '/articles', '/article/hello%20world',
     '/snapshots', '/snapshots/s1', '/graph', '/import', '/analyze',
     '/todos', '/todos/projects', '/todos/tasks', '/coding', '/workspace',
-    '/system', '/stats', '/settings', '/debug', '/browser', '/browser/new-1', '/browser/live-tab-1',
+    '/system', '/stats', '/settings', '/debug', '/browser/new-1', '/browser/live-tab-1',
   ]) {
     assert.equal(isDashboardRoute(route), true, route)
   }
@@ -48,7 +48,7 @@ test('dashboard route classification covers all dashboard tools and sub-pages wh
 })
 
 test('opening pages creates unique tabs, updates query hrefs in place, and replaces new-agent tab on creation', () => {
-  let state = createInitialDashboardTabs('#/dashboard')
+  let state = createInitialDashboardTabs()
   assert.equal(state.tabs.length, 1)
   assert.equal(state.tabs[0].id, DASHBOARD_HOME_ID)
   assert.equal(state.tabs[0].pinned, true)
@@ -71,7 +71,7 @@ test('opening pages creates unique tabs, updates query hrefs in place, and repla
 })
 
 test('closing tabs preserves pinned Dashboard home tab and picks adjacent active tabs cleanly', () => {
-  let state = createInitialDashboardTabs('#/settings')
+  let state = openOrActivateDashboardTab(createInitialDashboardTabs(), '#/settings')
   state = openOrActivateDashboardTab(state, '#/stats')
   state = openOrActivateDashboardTab(state, '#/memory')
   assert.deepEqual(state.tabs.map(t => t.id), ['/dashboard', '/settings', '/stats', '/memory'])
@@ -103,7 +103,7 @@ test('closing tabs preserves pinned Dashboard home tab and picks adjacent active
 })
 
 test('closeOtherDashboardTabs and renameDashboardTab behave consistently', () => {
-  let state = createInitialDashboardTabs('#/multi-agent/builtin')
+  let state = openOrActivateDashboardTab(createInitialDashboardTabs(), '#/multi-agent/builtin')
   state = openOrActivateDashboardTab(state, '#/settings')
   state = openOrActivateDashboardTab(state, '#/debug')
 
@@ -125,7 +125,7 @@ test('closeOtherDashboardTabs and renameDashboardTab behave consistently', () =>
 })
 
 test('closeRightDashboardTabs closes only dynamic tabs to the right and updates active tab cleanly', () => {
-  let state = createInitialDashboardTabs('#/settings')
+  let state = openOrActivateDashboardTab(createInitialDashboardTabs(), '#/settings')
   state = openOrActivateDashboardTab(state, '#/stats')
   state = openOrActivateDashboardTab(state, '#/memory')
   state = openOrActivateDashboardTab(state, '#/debug')
@@ -159,7 +159,7 @@ test('closeRightDashboardTabs closes only dynamic tabs to the right and updates 
 })
 
 test('built-in Playwright browser tabs bind drafts in place, sync background Agent tabs, and normalize URLs', () => {
-  let state = createInitialDashboardTabs('#/dashboard')
+  let state = createInitialDashboardTabs()
   state = openOrActivateDashboardTab(state, '#/browser/new-1')
   state = openOrActivateDashboardTab(state, '#/settings')
   assert.deepEqual(state.tabs.map(t => t.id), ['/dashboard', '/browser/new-1', '/settings'])

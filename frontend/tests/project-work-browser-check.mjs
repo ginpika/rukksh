@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -100,7 +101,7 @@ try {
       }
       return json([])
     })
-    await page.goto('http://work.test/#/todos/projects?project=p')
+    await openTab(page, 'http://work.test/#/todos/projects?project=p')
     const section = page.locator('.pw-section')
     const click = name => section.getByRole('button', { name, exact: true }).click()
     await click('设立目标')
@@ -118,7 +119,7 @@ try {
     assert.equal(board.goal.mode, 'D')
     assert.equal(board.goal.reportSession, 's')
     await section.getByText('下一步是否评估自动提醒？').waitFor()
-    await page.goto('http://work.test/#/todos')
+    await openTab(page, 'http://work.test/#/todos')
     const shortcuts = page.getByRole('navigation', { name: '工作入口' })
     await shortcuts.waitFor()
     assert.deepEqual(await shortcuts.getByRole('link').evaluateAll(links =>
@@ -135,7 +136,7 @@ try {
     assert.deepEqual(last, { action: 'redirect', decisionId: 9, version: 3, note: '改为评估恢复耗时' })
     await section.getByRole('link', { name: /汇报会话/ }).click()
     await page.getByText('已打开指定会话', { exact: true }).waitFor()
-    await page.goto('http://work.test/#/todos/projects?project=p')
+    await openTab(page, 'http://work.test/#/todos/projects?project=p')
     board = undefined
     await click('刷新进展')
     await click('设立目标')
@@ -180,11 +181,11 @@ try {
     assert.deepEqual(last, { action: 'approve', version: 1, decisionId: 12 })
     // The standard IDE remains interactive when the same kind of task is launched outside project work.
     projectManaged = false
-    await page.goto('http://work.test/#/coding?project=repo&run=run1')
+    await openTab(page, 'http://work.test/#/coding?project=repo&run=run1')
     await page.getByRole('button', { name: /查看变更并应用/ }).waitFor()
     assert.equal(await page.getByRole('link', { name: /返回项目看板/ }).count(), 0)
     await page.getByLabel('编程任务或补充指令').waitFor()
-    await page.goto('http://work.test/#/todos/tasks?project=p&todo=t1')
+    await openTab(page, 'http://work.test/#/todos/tasks?project=p&todo=t1')
     await page.getByRole('link',{name:/项目推进中.*查看进展/}).waitFor()
     assert.equal(await page.getByRole('button',{name:'标记完成'}).count(),0)
     assert.equal(await page.getByRole('link',{name:/项目讨论/}).getAttribute('href'),'#/?workChat=s')
@@ -194,7 +195,7 @@ try {
     await page.getByRole('link',{name:/项目推进中.*查看进展/}).click()
     await section.getByRole('link',{name:'查看待办'}).click()
     await page.getByRole('link',{name:/项目推进中.*查看进展/}).waitFor()
-    await page.goto('http://work.test/#/todos/projects?project=p')
+    await openTab(page, 'http://work.test/#/todos/projects?project=p')
     const remove = page.getByRole('button', { name: '删除项目', exact: true })
     await remove.click()
     const dialog = page.getByRole('alertdialog')

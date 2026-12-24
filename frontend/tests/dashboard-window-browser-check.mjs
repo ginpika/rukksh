@@ -109,7 +109,8 @@ try {
     const req = route.request(), url = new URL(req.url()), p = url.pathname
     if (url.origin !== 'http://dashboard-window.test') return route.abort()
     if (!p.startsWith('/api/')) {
-      const file = path.resolve(dist, p === '/' ? 'index.html' : '.' + p)
+      // Simulate a host which rewrites unknown paths to the SPA document.
+      const file = path.resolve(dist, p === '/' || p === '/dashboard' ? 'index.html' : '.' + p)
       if (!file.startsWith(dist + path.sep)) return route.abort()
       try { return await route.fulfill({ path: file }) } catch { return route.fulfill({ status: 404, body: '' }) }
     }
@@ -774,24 +775,39 @@ try {
   await page.getByRole('button', { name: '创建项目群聊' }).waitFor()
   await checkHomeUrl()
 
-  // Legacy deep links load the requested tab without becoming the source of tab state.
-  const legacyUrl = 'http://dashboard-window.test/#/todos/projects?project=proj1'
-  await page.goto(legacyUrl)
-  await projectLink.waitFor()
-  assert.equal(await page.title(), homeTitle)
-  await dashboardHome.click()
-  await win.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
-  assert.equal(await page.title(), homeTitle)
-  await win.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
-  await win.waitFor({ state: 'detached' })
-  assert.equal(page.url(), legacyUrl)
-  assert.equal(await page.title(), homeTitle)
+  // Hash changes, history traversal and fresh loads must never open internal tabs.
+  const missing = page.getByRole('heading', { name: '页面不存在' })
+  const checkMissing = async () => {
+    await missing.waitFor()
+    assert.equal(await page.locator('[data-internal-window], .rukksh-app-host').count(), 0)
+    assert.equal(await page.getByText('打开 Dashboard').count(), 0)
+  }
+  await page.goto('http://dashboard-window.test/dashboard')
+  await checkMissing()
+  await page.getByRole('link', { name: '返回首页' }).click()
+  await homeMain.waitFor()
+  await page.goto('http://dashboard-window.test/?direct#/dashboard')
+  await checkMissing()
+  await page.reload()
+  await checkMissing()
+  await page.getByRole('link', { name: '返回首页' }).click()
+  await homeMain.waitFor()
+  await page.goBack()
+  await checkMissing()
+  await page.goForward()
+  await homeMain.waitFor()
+  await page.locator('.sl-agents__dashboard').click()
+  await win.waitFor()
+  for (const path of ['dashboard', 'todos/projects?project=proj1', 'memory/profile', 'settings', 'article/notes', 'browser/new-1', 'search?q=notes', 'subconscious']) {
+    await page.evaluate(path => { location.hash = '#/' + path }, path)
+    await checkMissing()
+  }
 
   // An address without a fragment must also stay fragment-free on close.
   const bareUrl = 'http://dashboard-window.test/?bare'
   await page.goto(bareUrl)
   await page.locator('.sl-agents__dashboard').click()
-  await launcher.getByRole('link', { name: '知识库' }).click()
+  await launcher.getByRole('link', { name: '知识库' }).click({ button: 'middle' })
   const knowledgeHub = win.locator('.kn-hub')
   await knowledgeHub.waitFor()
   // Distinct from Dashboard's centered icon launcher: uses top-aligned workspace layout, not .dash-launcher.
@@ -923,8 +939,10 @@ try {
   await win.waitFor({ state: 'detached' })
   assert.equal(page.url(), bareUrl)
 
-  const searchUrl = 'http://dashboard-window.test/#/search?q=notes'
-  await page.goto(searchUrl)
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  const search = page.locator('#rukksh-home-search')
+  await search.getByLabel('搜索关键词').fill('notes')
+  await search.getByRole('button', { name: '知识库', exact: true }).click()
   const result = page.getByRole('link', { name: '架构笔记' })
   await result.click()
   await win.getByText('标签页管理测试内容。').waitFor()
@@ -934,8 +952,8 @@ try {
   assert.equal(await win.locator('.dash-win__crumbbar').count(), 0)
   await page.keyboard.press('Escape')
   await win.waitFor({ state: 'detached' })
-  assert.equal(page.url(), searchUrl)
-  await result.waitFor()
+  assert.equal(page.url(), bareUrl)
+  await search.waitFor()
   assert.deepEqual(errors, [])
   await context.unrouteAll({ behavior: 'ignoreErrors' })
   await context.close()

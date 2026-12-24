@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -47,7 +48,7 @@ const dialog = page.getByRole('dialog')
 const open = () => page.getByRole('button', { name: '新建工作空间', exact: true }).click()
 const create = () => dialog.getByRole('button', { name: '创建工作空间', exact: true }).click()
 try {
-  await page.goto('http://workspace.test/#/workspace')
+  await openTab(page, 'http://workspace.test/#/workspace')
   await open()
   assert.equal(await dialog.getByRole('textbox').filter({ visible: true }).count(), 0)
   await dialog.getByRole('radio', { name: /Ubuntu/ }).waitFor()
@@ -71,6 +72,7 @@ try {
   await dialog.getByRole('textbox', { name: /^容器内路径/ }).fill('/work/app')
   await page.setViewportSize({ width: 390, height: 844 })
   assert.ok(await dialog.getByRole('textbox', { name: /^宿主机目录/ }).evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16))
+  await dialog.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)))
   const rect = await dialog.boundingBox()
   assert.ok(rect.x >= 0 && rect.x + rect.width <= 391)
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1))

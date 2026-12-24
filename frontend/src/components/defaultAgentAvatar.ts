@@ -1,6 +1,4 @@
 import { BotEngine, COLORS, EXPRESSIONS, SHAPES, type ExpressionId, type Look } from '@meowsora/bloub'
-import { CORE_AGENT_ID } from '../api/agentRuntime'
-import { getSiteSettings, siteIconHref } from '../site/siteStore'
 import { hashId } from './graphLayout'
 
 // Bloub flat (MIT), see /licenses/bloub.txt. Keep this order stable across upgrades.
@@ -18,7 +16,7 @@ export const restingLook: Record<AvatarDirection, Look> = {
   right: { yaw: 20, pitch: 0, mix: 1, spin: 0, wander: 0 },
 }
 
-/** The random UUID determines the same identity in static images and live avatars. */
+/** The agent ID determines the same identity in static images and live avatars. */
 export function agentAppearance(agentId: string) {
   const index = hashId(agentId) % (colors.length * shapes.length * faces.length)
   const pose = Math.floor(index / colors.length)
@@ -27,7 +25,6 @@ export function agentAppearance(agentId: string) {
 }
 
 export function defaultAgentAvatar(agentId: string, direction?: AvatarDirection): string {
-  if (agentId === CORE_AGENT_ID) return siteIconHref(getSiteSettings())
   const { index, color, shape, expression } = agentAppearance(agentId)
   const key = `${index}:${direction ?? 'preset'}`
   const cached = variants.get(key)

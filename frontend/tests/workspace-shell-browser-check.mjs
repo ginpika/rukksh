@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -61,7 +62,7 @@ await context.route('**/*', async route => {
   return json([])
 })
 try {
-  await page.goto('http://workspace.test/#/workspace')
+  await openTab(page, 'http://workspace.test/#/workspace')
   await page.getByText('开发环境', { exact: true }).click()
   assert.equal(await page.getByRole('button', { name: /试跑/ }).count(), 0)
   const headerShell = page.getByRole('button', { name: 'Shell', exact: true }).first()

@@ -47,12 +47,12 @@ function fileName(ref: string): string {
   return base.includes('.') ? ref : `${ref}.md`
 }
 
-type Props = { compact?: boolean } & (
+type Props = (
   { hit: SearchHit; web?: never } | { hit?: never; web: SearchResponse['web']['results'][number] }
 )
 
 /** Internal and DeepSeek hits share the same presentation; their links and source metadata stay distinct. */
-export default function ResultCard({ hit, web, compact = false }: Props) {
+export default function ResultCard({ hit, web }: Props) {
   const [expandedText, setExpandedText] = useState<string | null>(null)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const isEntity = hit?.kind === 'entity'
@@ -72,7 +72,7 @@ export default function ResultCard({ hit, web, compact = false }: Props) {
   const description = (web ? web.snippet || web.summary || '' : hit?.snippet ?? '').replace(/\s+/g, ' ').trim()
   const chars = Array.from(description)
   const expanded = expandedText === description
-  const excerptLimit = compact ? 110 : 200
+  const excerptLimit = 110
   const canExpand = chars.length > excerptLimit
   const excerpt = canExpand && !expanded ? chars.slice(0, excerptLimit).join('') + '…' : description
   const matched = hit?.matched ?? []
@@ -93,7 +93,7 @@ export default function ResultCard({ hit, web, compact = false }: Props) {
         {isChunk && statusTone && (
           <Badge tone={statusTone.tone}>{statusTone.label}</Badge>
         )}
-        {compact && !isEntity && hit?.kind !== 'snapshot' && location !== source
+        {!isEntity && hit?.kind !== 'snapshot' && location !== source
           && <span className="break-all">{location}</span>}
       </div>
       <h3 className="search-result__title mt-2 break-words text-xl font-bold leading-snug">
@@ -115,7 +115,6 @@ export default function ResultCard({ hit, web, compact = false }: Props) {
         )}
       </h3>
       {failedUrl && failedUrl === href && <p className="text-sm text-danger" role="alert">无法打开默认浏览器。可重试或复制链接。</p>}
-      {!compact && <p className="mt-1 break-all text-xs text-muted">{location}</p>}
       {description && <p className="search-result__excerpt mt-2 text-base leading-relaxed text-muted [overflow-wrap:anywhere]">
         <Mark text={excerpt} terms={matched} />
       </p>}
@@ -124,8 +123,5 @@ export default function ResultCard({ hit, web, compact = false }: Props) {
         onClick={() => setExpandedText(expanded ? null : description)}>{expanded ? '收起摘要' : '展开摘要'}</button>}
     </>
   )
-  return compact ? <article className="search-result search-result--compact">{content}</article>
-    : <article className="ui-card ui-card--interactive search-result w-full min-w-0">
-        <div className="ui-card__in p-4">{content}</div>
-      </article>
+  return <article className="search-result search-result--compact">{content}</article>
 }

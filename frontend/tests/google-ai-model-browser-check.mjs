@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -86,7 +87,7 @@ try {
       return json([])
     })
 
-    await page.goto('http://google-ai.test/#/settings')
+    await openTab(page, 'http://google-ai.test/#/settings')
     await page.getByRole('tabpanel', { name: '大模型' }).waitFor()
     await page.getByRole('button', { name: '添加模型', exact: true }).click()
     const dialog = page.getByRole('dialog')
@@ -117,7 +118,7 @@ try {
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true)
 
     // Verify Gemini 4 Neon reasoning efforts (low/medium/high/xhigh) in chat composer
-    await page.goto('http://google-ai.test/#/')
+    await page.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
     const trigger = page.getByRole('button', { name: /^选择推理强度/ })
     const slider = page.getByRole('slider', { name: '推理强度', exact: true })
     await trigger.click()

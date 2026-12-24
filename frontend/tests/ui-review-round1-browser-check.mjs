@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -190,7 +191,7 @@ try {
     await page.keyboard.press('Escape')
 
     // 3. Settings -> custom ConfirmDialog on Delete + Deployment custom Select
-    await page.goto('http://ui-review.test/#/settings')
+    await openTab(page, 'http://ui-review.test/#/settings')
     await page.getByRole('button', { name: '删除', exact: true }).first().click()
     const delConfirm = page.getByRole('alertdialog')
     await delConfirm.waitFor()
@@ -210,7 +211,7 @@ try {
     await page.keyboard.press('Escape')
 
     // 4. Knowledge Graph -> custom predicate Select open
-    await page.goto('http://ui-review.test/#/graph')
+    await openTab(page, 'http://ui-review.test/#/graph')
     const predCombo = page.getByRole('combobox', { name: '筛选关系谓词', exact: true })
     await predCombo.waitFor()
     assert.equal(await page.locator('select').count(), 0, 'Graph must have 0 native selects')
@@ -222,7 +223,7 @@ try {
     await page.keyboard.press('Escape')
 
     // 5. Projects -> WorkspaceBindDialog solid background + custom Select
-    await page.goto('http://ui-review.test/#/todos/projects?project=proj1')
+    await openTab(page, 'http://ui-review.test/#/todos/projects?project=proj1')
     const bindBtn = page.getByRole('button', { name: /IDE/ })
     await bindBtn.waitFor()
     await bindBtn.click()
@@ -238,7 +239,7 @@ try {
     await page.keyboard.press('Escape')
 
     // 6. AgentDetail -> Profile modal custom model Select + Autonomy tab polish
-    await page.goto('http://ui-review.test/#/multi-agent/builtin')
+    await openTab(page, 'http://ui-review.test/#/multi-agent/builtin')
     await page.getByRole('button', { name: '编辑资料', exact: true }).click()
     const profDlg = page.getByRole('dialog')
     await profDlg.waitFor()
@@ -252,7 +253,7 @@ try {
     await page.keyboard.press('Escape')
 
     // 7. SnapshotReader -> dark mode iframe srcDoc theme + custom ConfirmDialog delete
-    await page.goto('http://ui-review.test/#/snapshots/snap1')
+    await openTab(page, 'http://ui-review.test/#/snapshots/snap1')
     const iframe = page.locator('iframe[title*="离线正文"]')
     await iframe.waitFor()
     const srcDoc = await iframe.getAttribute('srcdoc')
@@ -278,7 +279,7 @@ try {
   await setupRoutes(mobileCtx)
   const mobilePage = await mobileCtx.newPage()
   mobilePage.on('pageerror', e => errors.push(`mobile: ${e.message}`))
-  await mobilePage.goto('http://ui-review.test/#/settings')
+  await openTab(mobilePage, 'http://ui-review.test/#/settings')
   const mobileCat = mobilePage.getByRole('combobox', { name: '设置分类', exact: true })
   await mobileCat.waitFor()
   assert.equal(await mobilePage.locator('select').count(), 0, 'Mobile Settings must have 0 native selects')

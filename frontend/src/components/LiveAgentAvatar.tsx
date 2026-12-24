@@ -1,6 +1,5 @@
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { BloubBot, type ExpressionId, type StateId } from '@meowsora/bloub'
-import { CORE_AGENT_ID } from '../api/agentRuntime'
 import { agentAppearance, defaultAgentAvatar, restingLook, type AvatarDirection } from './defaultAgentAvatar'
 import { useExpression } from './agentExpressions'
 import './liveAgentAvatar.css'
@@ -80,13 +79,12 @@ export default memo(function LiveAgentAvatar({
   const still = useSyncExternalStore(subscribeMotion, prefersStill, () => true)
   const [hover, setHover] = useState(false)
   const { shape, color, expression: baseline } = agentAppearance(agentId)
-  const photo = avatar || (agentId === CORE_AGENT_ID ? defaultAgentAvatar(agentId) : null)
   const expression: ExpressionId = reaction && reaction !== 'wide' ? reaction
     : activity === 'working' ? 'attentive' : activity === 'waiting' ? 'curious' : baseline
   const state: StateId = reaction === 'wide' ? 'wide' : reaction ? 'idle'
     : activity === 'thinking' || activity === 'notify' ? activity : 'idle'
-  const animate = !!reaction || activity !== 'idle' || (!photo && (animateIdle || hover))
-  const badge = !!photo
+  const animate = !!reaction || activity !== 'idle' || (!avatar && (animateIdle || hover))
+  const badge = !!avatar
   const resting = !reaction && state === 'idle'
   const track = animate && resting && !still && (animateIdle || hover)
   const gaze = useAvatarGaze(resting ? direction : undefined, track)
@@ -96,8 +94,8 @@ export default memo(function LiveAgentAvatar({
     style={{ width: size, height: size }}
     onPointerEnter={event => { if (event.pointerType !== 'touch') setHover(true) }}
     onPointerLeave={() => setHover(false)}>
-    {(!animate || badge) && <img src={photo || defaultAgentAvatar(agentId, direction)} alt=""
-      className={photo ? 'is-photo' : undefined} />}
+    {(!animate || badge) && <img src={avatar || defaultAgentAvatar(agentId, direction)} alt=""
+      className={avatar ? 'is-photo' : undefined} />}
     {animate && <span ref={gaze?.ref} className={badge ? 'live-avatar__face is-badge' : 'live-avatar__face'}>
       <BloubBot key={still ? `${state}:${expression}` : `${scope}:${agentId}`} shape={shape.id} color={color}
         size={badge ? Math.round(size * .64) : size} state={state} expression={expression}

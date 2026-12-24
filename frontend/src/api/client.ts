@@ -117,11 +117,10 @@ export type SearchResponse = {
   }
 }
 
-/** 首页显式限定来源，旧搜索页仍可按原配置混合检索。 */
-export function search(query: string, mode: boolean | 'WEB' | 'RAG' = false, signal?: AbortSignal): Promise<SearchResponse> {
+export function search(query: string, scope: 'WEB' | 'RAG', signal?: AbortSignal): Promise<SearchResponse> {
   return requestJson<SearchResponse>('/api/search', {
     method: 'POST',
-    body: JSON.stringify(typeof mode === 'string' ? { query, scope: mode } : mode ? { query, rag: true } : { query }),
+    body: JSON.stringify({ query, scope }),
     signal,
   })
 }

@@ -8,7 +8,7 @@ function moduleUrl(relative, rewrite = source => source) {
   const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
   return `data:text/javascript;base64,${Buffer.from(rewrite(code)).toString('base64')}`
 }
-import { tabs, routeFromHash, isKnownRoute } from './appRoutes.mjs'
+import { tabs, routeFromHash } from './appRoutes.mjs'
 const NAV = tabs.DASHBOARD_TOOLS
 const { currentAttemptText, mergeCodingEvents, codingStatus } = await import(moduleUrl('../src/pages/coding/state.ts'))
 const { codingTimeline, toolPresentation, pendingCommand } = await import(moduleUrl('../src/pages/coding/timeline.ts'))
@@ -89,18 +89,18 @@ test('dropdown keyboard navigation skips unavailable project sources and workspa
   assert.equal(nextSelectValue([{ value: 'copy', label: '不可用', disabled: true }], '', 'ArrowDown'), '')
 })
 
-test('every navigation destination is recognized by the application 404 guard', () => {
-  for (const item of NAV) assert.equal(isKnownRoute(item.path), true, item.label)
+test('every Dashboard shortcut is a valid internal tab', () => {
+  for (const item of NAV) assert.equal(tabs.isDashboardRoute(item.path), true, item.label)
 })
-test('coding landing, project, workspace picker and task links share a valid app route', () => {
+test('coding landing, project, workspace picker and task links share a valid internal tab', () => {
   for (const hash of ['#/coding', '#coding', '#/coding?project=p1', '#/coding?project=p1&run=r1', '#/coding?workspace=w1&directory=src%2Fapp']) {
     assert.equal(routeFromHash(hash), '/coding')
-    assert.equal(isKnownRoute(routeFromHash(hash)), true)
+    assert.equal(tabs.isDashboardRoute(routeFromHash(hash)), true)
   }
 })
-test('hidden pages and valid details work while missing pages keep their 404', () => {
-  for (const route of ['/search', '/subconscious', '/article/a%20b', '/snapshots/s1', '/multi-agent/new']) assert.equal(isKnownRoute(route), true)
-  for (const route of ['/missing', '/coding/missing', '/article/', '/snapshots/a/b']) assert.equal(isKnownRoute(route), false)
+test('only recognized internal detail pages can open tabs', () => {
+  for (const route of ['/article/a%20b', '/snapshots/s1', '/multi-agent/new']) assert.equal(tabs.isDashboardRoute(route), true)
+  for (const route of ['/missing', '/coding/missing', '/article/', '/snapshots/a/b']) assert.equal(tabs.isDashboardRoute(route), false)
   assert.equal(routeFromHash(''), '/')
 })
 const row = (id, type, payload) => ({ id, type, runId: 'r1', payload: JSON.stringify(payload), createdAt: 0 })

@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -121,7 +122,7 @@ try {
       return json([])
     })
 
-    await page.goto('http://site-pwa.test/#/settings')
+    await openTab(page, 'http://site-pwa.test/#/settings')
     await page.getByRole('tabpanel', { name: '大模型' }).waitFor()
 
     if (desktop) {

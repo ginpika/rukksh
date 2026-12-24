@@ -1,3 +1,4 @@
+import { openTab, reloadTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -170,13 +171,12 @@ const shot = async name => {
   assert.ok(overflow <= 1, `${name} horizontal overflow: ${overflow}`)
 }
 const openGraph = async () => {
-  if (page.url() === 'http://kg-ui.test/#/graph') await page.reload()
-  else await page.goto('http://kg-ui.test/#/graph')
+  await reloadTab(page, '#/graph')
 }
 
 try {
   // 1. Landing state (light mode): canvas + Entity Index (mirrors Memory Nebula landing)
-  await page.goto('http://kg-ui.test/#/graph')
+  await openTab(page, 'http://kg-ui.test/#/graph')
   await ready()
   const canvas = page.locator('.kg-map canvas')
   assert.equal(await canvas.getAttribute('data-nodes'), '6')

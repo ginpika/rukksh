@@ -6,7 +6,6 @@ import { promptPwaInstall, usePwaState } from './pwa/pwaStore'
 import AgentHome from './pages/agent/AgentHome'
 import SidebarDeepSeekBalance from './pages/agent/SidebarDeepSeekBalance'
 import AgentConversation from './pages/agent/AgentConversation'
-import Search from './pages/Search'
 import DashboardWindow from './pages/dashboard/DashboardWindow'
 import {
   browserTabHref,
@@ -23,16 +22,18 @@ import {
   useBrowserLiveStream,
   useLiveBrowsers,
 } from './components/browserLive'
-import RukkshPage from './components/RukkshPage'
 import { DesktopFrame } from './shell/DesktopFrame'
-import { routeFromHash } from './shell/routes'
+import { browserRoute, routeFromHash } from './shell/routes'
 import { PortalAppearanceContext } from './components/portalAppearance'
 import ChatNotifier from './components/ChatNotifier'
 import { requestOpenSession } from './components/chatOpener'
 
+// Some static hosts serve index.html even for unknown paths.
+const appEntry = import.meta.env.MODE === 'pages' || window.location.pathname === '/' || window.location.pathname === '/index.html'
+
 function readHashLocation() {
   const hash = window.location.hash || '#/'
-  return { hash, route: routeFromHash(hash) }
+  return { hash, route: appEntry ? browserRoute(hash) : null }
 }
 
 function UserMenu({
@@ -155,13 +156,9 @@ function UserMenu({
 
 function App() {
   const [location, setLocation] = useState(readHashLocation)
-  // Bookmarked Dashboard URLs are entry points only. Tabs never write back to them.
-  const route = isDashboardRoute(location.route) ? '/' : location.route
-  const [dashboardOpen, setDashboardOpen] = useState(() => isDashboardRoute(location.route))
-  const [hasVisitedHome, setHasVisitedHome] = useState(() => location.route === '/')
-  const [dashboardTabs, setDashboardTabs] = useState<DashboardTabState>(() =>
-    createInitialDashboardTabs(location.hash),
-  )
+  const { route } = location
+  const [dashboardOpen, setDashboardOpen] = useState(false)
+  const [dashboardTabs, setDashboardTabs] = useState<DashboardTabState>(createInitialDashboardTabs)
 
   const openDashboard = useCallback((href: string) => {
     setDashboardTabs(current => openOrActivateDashboardTab(current, href))
@@ -169,50 +166,52 @@ function App() {
   }, [])
 
   const closeDashboardWindow = useCallback(() => {
-    setHasVisitedHome(true)
     setDashboardOpen(false)
   }, [])
 
   useEffect(() => {
     const onChange = () => {
-      const next = readHashLocation()
-      setLocation(next)
-      if (isDashboardRoute(next.route)) {
-        openDashboard(next.hash)
-      } else {
-        setDashboardOpen(false)
-        if (next.route === '/') setHasVisitedHome(true)
-      }
+      setLocation(readHashLocation())
+      setDashboardOpen(false)
       window.scrollTo(0, 0)
     }
     window.addEventListener('hashchange', onChange)
     return () => window.removeEventListener('hashchange', onChange)
-  }, [openDashboard])
+  }, [])
 
   useEffect(() => {
-    // Capture links from every shell and portal, including dialogs that stop bubbling.
+    if (route !== '/') return
+    // Capture in-app links, including clicks in portals and dialogs.
     const onLink = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      if (event.defaultPrevented || event.button > 1) return
       const link = event.target instanceof Element ? event.target.closest('a[href]') : null
-      if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download') || (link.target && link.target !== '_self')) return
+      if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download')) return
       const href = link.getAttribute('href')
       if (!href?.startsWith('#/')) return
+      // Markdown links may target a new browser tab. Internal destinations only exist here.
       if (isDashboardRoute(routeFromHash(href))) {
         event.preventDefault()
         openDashboard(href)
-      } else if (href.startsWith('#/?workChat=') && link.closest('[data-internal-window]')) {
+        return
+      }
+      if (!link.closest('[data-internal-window]')) return
+      if (href.startsWith('#/?workChat=')) {
         event.preventDefault()
         const id = new URLSearchParams(href.slice(3)).get('workChat')
         if (id) { requestOpenSession(id); closeDashboardWindow() }
-      } else if ((href.startsWith('#/?groupProject=') || href.startsWith('#/?codingRun=')) && link.closest('[data-internal-window]')) {
+      } else if (href.startsWith('#/?groupProject=') || href.startsWith('#/?codingRun=')) {
         event.preventDefault()
         setLocation({ route: '/', hash: href })
         closeDashboardWindow()
       }
     }
     document.addEventListener('click', onLink, true)
-    return () => document.removeEventListener('click', onLink, true)
-  }, [openDashboard, closeDashboardWindow])
+    document.addEventListener('auxclick', onLink, true)
+    return () => {
+      document.removeEventListener('click', onLink, true)
+      document.removeEventListener('auxclick', onLink, true)
+    }
+  }, [route, openDashboard, closeDashboardWindow])
 
   const [user, setUser] = useState<SsoUser | null>(null)
   const [connErr, setConnErr] = useState<string | null>(null)
@@ -268,12 +267,62 @@ function App() {
     window.location.reload()
   }
 
-  // 搜索直达链接和失效书签沿用当前页面框架，不再提供第二套导航。
-  const fallback = route === '/search' ? (
-    <RukkshPage title="搜索" backHref="#/" backLabel="返回首页">
-      <div data-page="search" className="h-full px-6"><Search /></div>
-    </RukkshPage>
-  ) : (
+  let content: ReactNode
+  if (route === '/') {
+    content = (
+      <div className="rukksh-app-host rukksh-surface">
+        <div
+          className="rukksh-app-host__home"
+          aria-hidden={dashboardOpen || undefined}
+          inert={dashboardOpen || undefined}
+        >
+          <AgentHome
+            connErr={connErr}
+            homeLocation={location}
+            openDashboard={openDashboard}
+            occluded={dashboardOpen}
+            userSlot={settings => user && (
+              <UserMenu user={user} onLogout={handleLogout} open={userOpen} onOpenChange={setUserOpen}
+                balance={<SidebarDeepSeekBalance settings={settings} />} />
+            )}
+          />
+        </div>
+        {!dashboardOpen && bannerBrowser && (
+          <a
+            href={browserTabHref(bannerBrowser.browserId)}
+            className="live-browser-pill"
+            aria-label={activeAgentBrowser ? '查看 AI 实时浏览器' : '打开 AI 随行网页'}
+          >
+            <span className={`live-browser-pill__dot${activeAgentBrowser ? '' : ' is-shared'}`} />
+            <span className="live-browser-pill__text">
+              {activeAgentBrowser
+                ? `AI 正在浏览：${activeAgentBrowser.lastDetail || activeAgentBrowser.title || '网页'}`
+                : `AI 随行网页 · ${bannerBrowser.title || '网页'}${liveBrowsers.length > 1 ? ` (${liveBrowsers.length})` : ''}`}
+            </span>
+            <span className="live-browser-pill__cta">
+              {activeAgentBrowser ? '实时查看' : '继续浏览'}
+            </span>
+          </a>
+        )}
+        {dashboardOpen && (
+          <DashboardWindow tabState={dashboardTabs} setTabState={setDashboardTabs} onClose={closeDashboardWindow} />
+        )}
+      </div>
+    )
+  } else {
+    content = route === '/agent-conversation' ? <AgentConversation /> : <NotFound />
+  }
+
+  return (
+    <PortalAppearanceContext value="rukksh-surface">
+      {isDesktopShell() ? <DesktopFrame>{content}</DesktopFrame> : content}
+      {route && <ChatNotifier onOpenHome={route === '/' ? closeDashboardWindow : undefined} />}
+    </PortalAppearanceContext>
+  )
+}
+
+function NotFound() {
+  return (
     <div className="rukksh-surface flex h-dvh items-center justify-center overflow-y-auto px-6 py-16">
       <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-xl border border-line bg-[var(--sl-panel)] px-8 py-10 text-center">
         <span className="rounded-full bg-[var(--sl-side)] px-3 py-1 font-mono text-xs font-semibold tracking-wider text-muted">
@@ -283,89 +332,14 @@ function App() {
         <p className="text-sm leading-relaxed text-muted">
           你访问的地址没有对应页面，可能已被移动或链接有误。
         </p>
-        <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
-          <a
-            href="#/"
-            className="inline-flex h-9 items-center rounded-md bg-[var(--sl-accent)] px-4 text-sm font-medium text-[var(--sl-on-accent)] transition hover:bg-[var(--sl-accent-hover)]"
-          >
-            返回首页
-          </a>
-          <button
-            type="button"
-            onClick={() => openDashboard('#/dashboard')}
-            className="inline-flex h-9 items-center rounded-md border border-line bg-[var(--sl-side)] px-4 text-sm font-medium text-fg transition hover:bg-[var(--sl-hover)]"
-          >
-            打开 Dashboard
-          </button>
-        </div>
+        <a
+          href={appEntry ? '#/' : '/'}
+          className="mt-2 inline-flex h-9 items-center rounded-md bg-[var(--sl-accent)] px-4 text-sm font-medium text-[var(--sl-on-accent)] transition hover:bg-[var(--sl-accent-hover)]"
+        >
+          返回首页
+        </a>
       </div>
     </div>
-  )
-
-  /* 对话首页与叠在其上方的 Dashboard 内部多标签窗口共用无侧栏舞台。 */
-  const dashboard = dashboardOpen && (
-    <DashboardWindow tabState={dashboardTabs} setTabState={setDashboardTabs} onClose={closeDashboardWindow} />
-  )
-  let standalone: ReactNode = null
-  if (route === '/') {
-    standalone = (
-      <PortalAppearanceContext value="rukksh-surface">
-        <div className="rukksh-app-host rukksh-surface">
-          {(hasVisitedHome || !dashboardOpen) && (
-            <div
-              className="rukksh-app-host__home"
-              aria-hidden={dashboardOpen || undefined}
-              inert={dashboardOpen || undefined}
-            >
-              <AgentHome
-                connErr={connErr}
-                homeLocation={location}
-                openDashboard={openDashboard}
-                occluded={dashboardOpen}
-                userSlot={settings => user && (
-                  <UserMenu user={user} onLogout={handleLogout} open={userOpen} onOpenChange={setUserOpen}
-                    balance={<SidebarDeepSeekBalance settings={settings} />} />
-                )}
-              />
-            </div>
-          )}
-          {!dashboardOpen && bannerBrowser && (
-            <a
-              href={browserTabHref(bannerBrowser.browserId)}
-              className="live-browser-pill"
-              aria-label={activeAgentBrowser ? '查看 AI 实时浏览器' : '打开 AI 随行网页'}
-            >
-              <span className={`live-browser-pill__dot${activeAgentBrowser ? '' : ' is-shared'}`} />
-              <span className="live-browser-pill__text">
-                {activeAgentBrowser
-                  ? `AI 正在浏览：${activeAgentBrowser.lastDetail || activeAgentBrowser.title || '网页'}`
-                  : `AI 随行网页 · ${bannerBrowser.title || '网页'}${liveBrowsers.length > 1 ? ` (${liveBrowsers.length})` : ''}`}
-              </span>
-              <span className="live-browser-pill__cta">
-                {activeAgentBrowser ? '实时查看' : '继续浏览'}
-              </span>
-            </a>
-          )}
-          {dashboard}
-        </div>
-      </PortalAppearanceContext>
-    )
-  } else {
-    standalone = (
-      <PortalAppearanceContext value="rukksh-surface">
-        <div className="contents" inert={dashboardOpen}>
-          {route === '/agent-conversation' ? <AgentConversation /> : fallback}
-        </div>
-      </PortalAppearanceContext>
-    )
-  }
-
-  return (
-    <>
-      {isDesktopShell() ? <DesktopFrame>{standalone}</DesktopFrame> : standalone}
-      {route !== '/' && dashboard}
-      <ChatNotifier onOpenHome={route === '/' ? closeDashboardWindow : undefined} />
-    </>
   )
 }
 

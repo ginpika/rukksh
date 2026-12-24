@@ -1,3 +1,4 @@
+import { openTab, reloadTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -123,9 +124,9 @@ const ready = () => page.waitForFunction(() => {
   const c = document.querySelector('.mg-map canvas')
   return c?.width && c.height && c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v => v)
 })
-const home = async () => { if (page.url() === 'http://memory.test/#/memory') await page.reload(); else await page.goto('http://memory.test/#/memory'); await ready() }
+const home = async () => { await reloadTab(page, '#/memory'); await ready() }
 try {
-  await page.goto('http://memory.test/#/memory/profile')
+  await openTab(page, 'http://memory.test/#/memory/profile')
   await page.locator('[data-internal-window] [data-page="memory-profile"]').getByText(/当前后端未提供用户画像接口/).waitFor()
   const checkShell = async () => {
     assert.equal(await page.locator('.df__rail, .astro-shell, .ef-shell, [aria-label="主题"], [title="切换主题"]').count(), 0)
@@ -142,14 +143,13 @@ try {
   await page.goto('http://memory.test/#/memory/profile-missing')
   await page.getByText('页面不存在', { exact: true }).waitFor()
   await checkShell()
-  await page.goto('http://memory.test/#/search')
-  await page.locator('.sl-page [data-page="search"]').waitFor()
+  await page.getByRole('link', { name: '返回首页' }).click()
+  await page.locator('main.sl-chat__main').waitFor()
   await checkShell()
-  await page.goto('http://memory.test/#/memory')
   await home()
   await page.getByRole('link', { name: '用户画像' }).click()
   await page.getByText('核心画像', { exact: false }).first().waitFor()
-  assert.equal(page.url(), 'http://memory.test/#/memory')
+  assert.equal(page.url(), 'http://memory.test/#/')
   await shot('profile')
   await button('来源与变更').first().click()
   await page.getByText(/先看摘要/).waitFor()
@@ -251,12 +251,12 @@ try {
   await page.locator('[data-page=graph]').waitFor()
   await page.getByText('复制', { exact: true }).first().waitFor()
   assert.ok(visited.includes('/api/graph/neighbors?entityId=2&depth=1'))
-  assert.equal(page.url(), 'http://memory.test/#/memory')
+  assert.equal(page.url(), 'http://memory.test/#/')
   await shot('knowledge')
   await page.getByRole('link', { name: '在记忆星云中查看' }).click()
   await page.locator('.mg-preview h3').getByText('研究笔记').waitFor()
   await page.locator('.mg-preview section').getByText(/包含/).waitFor()
-  assert.equal(page.url(), 'http://memory.test/#/memory')
+  assert.equal(page.url(), 'http://memory.test/#/')
   await home()
   await page.getByRole('link', { name: '运行时观察' }).click()
   await page.locator('.mem-run').first().waitFor()

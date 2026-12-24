@@ -1,3 +1,4 @@
+import { openTab, reloadTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -86,7 +87,7 @@ async function noPageOverflow(label) {
   assert.ok(bounds.scroll <= bounds.width + 2, label + ': ' + JSON.stringify(bounds))
 }
 try {
-  await page.goto('http://usage.test/#/stats'); await loaded()
+  await openTab(page, 'http://usage.test/#/stats'); await loaded()
   assert.equal(await page.locator('.dash-tab__select[aria-current="page"]').innerText(), '用量与统计')
   const cost = page.locator('.usage-metric').filter({has:page.getByRole('heading',{name:/估算费用/})})
   const tab = name => page.getByRole('tab', { name, exact:true }).click()
@@ -151,7 +152,7 @@ try {
   await page.getByRole('button', { name: '30 天', exact: true }).click(); await loaded()
   for (const theme of ['light', 'dark']) {
     await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode) }, theme)
-    await page.reload(); await loaded()
+    await reloadTab(page, '#/stats'); await loaded()
     await page.locator('.usage-toolbar').scrollIntoViewIfNeeded()
     await noPageOverflow(theme + ' desktop')
     const smallFonts = await page.locator('.usage-page').evaluate(root => [...root.querySelectorAll('*')].filter(el => [...el.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()) && parseFloat(getComputedStyle(el).fontSize) < 12).map(el => el.tagName + ':' + el.textContent.slice(0, 30)))

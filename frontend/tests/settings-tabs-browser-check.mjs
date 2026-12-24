@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -58,7 +59,7 @@ try {
       }
       return json([])
     })
-    await page.goto('http://settings-tabs.test/#/settings')
+    await openTab(page, 'http://settings-tabs.test/#/settings')
     const tabs = page.getByRole('tablist')
     const tab = name => tabs.getByRole('tab', { name, exact: true })
     const selector = page.getByRole('combobox', { name: '设置分类', exact: true })

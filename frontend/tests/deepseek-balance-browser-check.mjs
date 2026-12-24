@@ -1,3 +1,4 @@
+import { openTab, reloadTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -86,7 +87,7 @@ async function noOverflow(label) {
   assert.equal(overflow, 0, label + ' balance panel')
 }
 try {
-  await page.goto('http://balance.test/#/settings')
+  await openTab(page, 'http://balance.test/#/settings')
   await row().getByText('110.0012', { exact: true }).waitFor()
   const settingsNav = page.getByRole('navigation', { name: '设置分类' })
   const settingsTabNames = { 'settings-models': '大模型', 'settings-deepseek-web': 'DeepSeek Search' }
@@ -151,7 +152,7 @@ try {
 
   for (const theme of ['light', 'dark']) {
     await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode) }, theme)
-    await page.reload(); await row().getByText('109.9912', { exact: true }).waitFor()
+    await reloadTab(page, '#/settings'); await row().getByText('109.9912', { exact: true }).waitFor()
     await noOverflow(theme + ' desktop')
     const undersized = await page.locator('.deepseek-balance').evaluateAll(roots => roots.flatMap(root => [...root.querySelectorAll('*')].filter(el => [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim()) && parseFloat(getComputedStyle(el).fontSize) < 12).map(el => el.tagName)))
     assert.deepEqual(undersized, [])
@@ -169,7 +170,7 @@ try {
   await row().scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(output, 'double-text.png') })
   checks.push('light and dark modes desktop/mobile; no balance text below 12px; 200% text and expanded spacing reflow')
 
-  await page.evaluate(() => { location.hash = '#/search' })
+  await page.getByRole('button', { name: '关闭 Dashboard 窗口' }).click()
   await page.locator('.deepseek-balance').waitFor({ state: 'detached' })
   const beforeNavigation = queried().length
   await page.clock.fastForward(60_000)
@@ -181,7 +182,7 @@ try {
   const summary = accountPanel.getByRole('region', { name: 'DeepSeek 余额' })
   const beforeMenu = queried().length
   mode = 'multi'; defaultModelId = 'new'
-  await page.goto('http://balance.test/#/')
+  await page.reload()
   await accountTrigger.click()
   await summary.getByText('CNY 109.9912', { exact: true }).waitFor()
   await summary.getByText('USD 1.0234', { exact: true }).waitFor()
@@ -204,7 +205,6 @@ try {
 
   await page.addInitScript(() => { window.__TAURI_INTERNALS__ = {} })
   mode = 'ready'; defaultModelId = 'gateway'
-  await page.goto('http://balance.test/#/')
   await page.reload()
   const beforeAlternate = queried().length
   await accountTrigger.click()

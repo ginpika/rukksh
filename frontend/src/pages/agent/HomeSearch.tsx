@@ -17,12 +17,12 @@ type SearchState = { query: string } & (
 function SearchMatches({ query, response, rag }: { query: string; response: SearchResponse; rag: boolean }) {
   const { hits, web } = response
   if (!rag) return web?.enabled
-    ? <WebSearchResults web={web} compact />
+    ? <WebSearchResults web={web} />
     : <p className="sl-search__message">网页搜索未开启。请在「系统设置 → DeepSeek Search」中开启首页网页搜索。</p>
   if (!hits.length) return <p className="sl-search__message">知识库中没有与「{query}」匹配的片段。</p>
   return <section aria-label="知识库结果">
     <h2>知识库片段</h2>
-    {hits.map((hit, i) => <ResultCard key={hit.chunkId ?? i} hit={hit} compact />)}
+    {hits.map((hit, i) => <ResultCard key={hit.chunkId ?? i} hit={hit} />)}
   </section>
 }
 

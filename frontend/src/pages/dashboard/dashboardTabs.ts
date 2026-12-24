@@ -174,7 +174,6 @@ export function browserTabHref(browserId: string): string {
 }
 
 export function browserIdFromRoute(route: string): string | null {
-  if (route === '/browser') return 'new'
   const match = /^\/browser\/([^/]+)$/.exec(route)
   if (!match) return null
   try {
@@ -191,7 +190,6 @@ export function isDraftBrowserRoute(route: string): boolean {
 
 export function isDashboardRoute(route: string): boolean {
   return STATIC_DASHBOARD_ROUTES.has(route)
-    || route === '/browser'
     || /^\/browser\/([^/]+)$/.test(route)
     || /^\/multi-agent\/(.+)$/.test(route)
     || /^\/article\/(.+)$/.test(route)
@@ -283,8 +281,8 @@ export function resolveDashboardTab(hash: string): DashboardTab {
     }
   }
 
-  if (route === '/browser' || /^\/browser\/([^/]+)$/.test(route)) {
-    const bid = browserIdFromRoute(route) ?? 'new'
+  const bid = browserIdFromRoute(route)
+  if (bid) {
     const normalizedRoute = browserTabRoute(bid)
     const isDraft = bid === 'new' || bid.startsWith('new-')
     return {
@@ -305,17 +303,9 @@ export function resolveDashboardTab(hash: string): DashboardTab {
   }
 }
 
-export function createInitialDashboardTabs(initialHash?: string): DashboardTabState {
+export function createInitialDashboardTabs(): DashboardTabState {
   const homeTab = resolveDashboardTab(DASHBOARD_HOME_HREF)
-  if (!initialHash) {
-    return { tabs: [homeTab], activeId: homeTab.id }
-  }
-  const route = routeFromHash(initialHash)
-  if (!isDashboardRoute(route) || route === DASHBOARD_HOME_ID) {
-    return { tabs: [homeTab], activeId: homeTab.id }
-  }
-  const target = resolveDashboardTab(initialHash)
-  return { tabs: [homeTab, target], activeId: target.id }
+  return { tabs: [homeTab], activeId: homeTab.id }
 }
 
 export function openOrActivateDashboardTab(state: DashboardTabState, hash: string): DashboardTabState {

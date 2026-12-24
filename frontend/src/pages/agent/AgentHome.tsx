@@ -29,6 +29,7 @@ import ProjectNotice from './ProjectNotice'
 import { useProjectNotices } from './useProjectNotices'
 import SessionPanel from './SessionPanel'
 import ConversationHistoryDialog from './ConversationHistoryDialog'
+import { DASHBOARD_HOME_HREF } from '../dashboard/dashboardTabs'
 import AgentSidebar, { type AgentPreview } from './AgentSidebar'
 import ChatAttachmentPreviews, { AttachmentLabel } from './ChatAttachmentPreviews'
 import ComposerActivity from './ComposerActivity'
@@ -1157,6 +1158,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
           disabled={creating}
           narrow={narrow}
           searchOpen={searchOpen}
+          onOpenDashboard={() => openDashboard(DASHBOARD_HOME_HREF)}
           disableGroup={peers.length === 0}
           userSlot={userSlot?.(settings ?? (settingsLoading ? undefined : null))}
           onSelectAgent={selectAgent}

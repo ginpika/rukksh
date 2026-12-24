@@ -1,3 +1,4 @@
+import { openTab, reloadTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -97,7 +98,7 @@ await context.route('**/*', async route => {
 })
 
 try {
-  await page.goto('http://coding.test/#/coding?project=p1')
+  await openTab(page, 'http://coding.test/#/coding?project=p1')
   await page.getByRole('button', { name: '最大化窗口' }).click()
   const explorer = page.locator('.coding-explorer')
   const filesTab = explorer.getByRole('tab', { name: '项目文件', exact: true })
@@ -390,7 +391,7 @@ try {
   assert.equal(await page.getByLabel('编程任务或补充指令').inputValue(), '')
   await page.setViewportSize({ width: 1600, height: 1000 })
   const reloadStudio = async () => {
-    await page.reload()
+    await reloadTab(page, '#/coding?project=p1')
     await page.getByRole('button', { name: '最大化窗口' }).click()
     await settings.waitFor()
   }
@@ -412,7 +413,7 @@ try {
   await page.locator('.coding-editor-document').waitFor({ state: 'hidden' })
   await page.locator('.coding-terminal-body').waitFor({ state: 'visible' })
   await page.locator('.coding-editor-tabs > button').filter({ hasText: /^文件$/ }).click()
-  await page.goto('http://coding.test/#/coding?start=1')
+  await openTab(page, 'http://coding.test/#/coding?start=1')
   await page.getByRole('heading', { name: '打开文件夹' }).waitFor()
   await page.locator('.coding-picker-project').filter({ hasText: 'Second project' }).waitFor()
   for (const viewport of [{ width: 1600, height: 1000 }, { width: 390, height: 844 }]) {
@@ -426,18 +427,18 @@ try {
     await page.screenshot({ path: path.join(output, `project-picker-${viewport.width}.png`) })
   }
   await page.setViewportSize({ width: 1600, height: 1000 })
-  await page.goto('http://coding.test/#/coding?project=p1'); await settings.waitFor(); await restoredTab.waitFor()
+  await openTab(page, 'http://coding.test/#/coding?project=p1'); await settings.waitFor(); await restoredTab.waitFor()
   assert.equal(await layout.getAttribute('aria-pressed'), 'true')
   await page.locator('.coding-editor-document').waitFor({ state: 'visible' })
   await page.locator('.coding-terminals').waitFor({ state: 'hidden' })
   assert.equal(await restoredTab.getAttribute('aria-selected'), 'false', 'returning to the IDE preserves the file view without activating a terminal')
-  await page.goto('http://coding.test/#/coding?project=p2'); await settings.waitFor()
+  await openTab(page, 'http://coding.test/#/coding?project=p2'); await settings.waitFor()
   await page.locator('.coding-toolbar-project h1').filter({ hasText: 'Second project' }).waitFor()
   assert.equal(await layout.getAttribute('aria-pressed'), 'false', 'each project has an independent layout')
   assert.equal(await terminalToggle.getAttribute('aria-expanded'), 'true')
   // Clear tab storage to model reopening the browser; the saved layout must still win.
   await page.evaluate(() => sessionStorage.clear())
-  await page.goto('http://coding.test/#/coding?project=p1'); await settings.waitFor(); await restoredTab.waitFor()
+  await openTab(page, 'http://coding.test/#/coding?project=p1'); await settings.waitFor(); await restoredTab.waitFor()
   assert.equal(await layout.getAttribute('aria-pressed'), 'true', 'layout persists beyond tab-scoped session storage')
   await page.locator('.coding-editor-document').waitFor({ state: 'visible' })
   await restoredTab.click()
@@ -465,8 +466,7 @@ try {
   })
   await page.route('**/api/coding/projects/new/files*', route => route.fulfill({ json: { path: '.', entries: [{ name: 'doro.txt', dir: false }] } }))
   await page.route('**/api/coding/projects/new/git', route => route.fulfill({ json: { state: 'OK', branch: 'doro-main' } }))
-  await page.goto('http://coding.test/#/coding?project=old')
-  await page.reload()
+  await reloadTab(page, '#/coding?project=old')
   await page.getByRole('button', { name: '最大化窗口' }).click()
   const toolbar = page.locator('.coding-toolbar-project')
   await toolbar.getByText('/opt/workspace', { exact: true }).waitFor()

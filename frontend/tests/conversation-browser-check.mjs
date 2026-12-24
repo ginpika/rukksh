@@ -1,3 +1,4 @@
+import { openTab } from './dashboardFixture.mjs'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -180,7 +181,7 @@ try {
   const prompt = page.getByPlaceholder(/输入群聊消息/)
 
   // Verify Dashboard removed economy & group chat shortcuts, and legacy standalone routes 404.
-  await page.goto('http://conversation.test/#/dashboard')
+  await openTab(page, 'http://conversation.test/#/dashboard')
   await page.getByRole('heading', { name:'Dashboard', exact:true }).waitFor()
   assert.equal(await page.getByRole('link', { name:'经济', exact:true }).count(), 0)
   assert.equal(await page.getByRole('link', { name:'群聊', exact:true }).count(), 0)
@@ -831,7 +832,7 @@ try {
   await panel.locator('summary').filter({hasText:'任务段'}).click()
   await panel.getByLabel('任务名称').fill('校对')
   // Navigating to a Dashboard tab must release the top-layer dialog without losing its draft.
-  await page.evaluate(() => { location.hash = '#/dashboard' })
+  await page.locator('.sl-agents__dashboard').evaluate(button => button.click())
   await page.getByRole('heading', {name:'Dashboard',exact:true}).waitFor()
   assert.equal(await page.locator('.session-panel[open]').count(),0)
   await button('关闭 Dashboard 窗口').click()
@@ -868,7 +869,7 @@ try {
   assert.deepEqual((await createRequest).postDataJSON(), {projectId:'p',memoryOff:false})
 
   await page.setViewportSize({width:1200,height:860})
-  await page.goto('http://conversation.test/?memory#/memory')
+  await openTab(page, 'http://conversation.test/?memory#/memory')
   await chooseIn(page, '筛选 Agent', '未绑定 Agent')
   await page.locator('.mem-galaxy-result').filter({hasText:'全局规则'}).click()
   await button('遗忘').click()

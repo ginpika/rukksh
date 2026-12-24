@@ -13,6 +13,8 @@ const webTitle = branding.webTitleSuffix
 
 // https://vite.dev/config/
 export default defineConfig({
+  // Unknown paths must not fall back to index.html. Browser navigation uses fragments.
+  appType: 'mpa',
   plugins: [
     react(),
     {

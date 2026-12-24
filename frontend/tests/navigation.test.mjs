@@ -1,19 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { tabs, agentConversationHref, isKnownRoute, routeFromHash } from './appRoutes.mjs'
+import { tabs, agentConversationHref, browserRoute, routeFromHash } from './appRoutes.mjs'
 const NAV = tabs.DASHBOARD_TOOLS
 
 test('economy and standalone group chat routes are removed from navigation', () => {
   for (const removed of ['/economy', '/economy/research', '/economy/database', '/economy/market', '/economy/stock', '/groups', '/collaboration', '/roundtable', '/workflow']) {
     assert.equal(NAV.some(item => item.path === removed), false, removed)
-    assert.equal(isKnownRoute(removed), false, removed)
+    assert.equal(browserRoute(removed), null, removed)
   }
 })
 
 test('malformed encoded deep links fall back to a missing page without breaking navigation', () => {
   for (const prefix of ['#/multi-agent/', '#/article/']) {
-    assert.equal(isKnownRoute(routeFromHash(prefix + '%E5%82')), false)
-    assert.equal(isKnownRoute(routeFromHash(prefix + encodeURIComponent('测试'))), true)
+    assert.equal(tabs.isDashboardRoute(routeFromHash(prefix + '%E5%82')), false)
+    assert.equal(tabs.isDashboardRoute(routeFromHash(prefix + encodeURIComponent('测试'))), true)
   }
 })
 
@@ -24,15 +24,15 @@ test('every Dashboard shortcut opens its own tab next to the pinned overview', (
     paths.add(item.path)
     assert.equal(routeFromHash(item.href), item.path)
     assert.ok(tabs.isDashboardRoute(item.path))
-    const state = tabs.createInitialDashboardTabs(item.href)
+    const state = tabs.openOrActivateDashboardTab(tabs.createInitialDashboardTabs(), item.href)
     assert.equal(state.activeId, item.path)
     assert.deepEqual(state.tabs.map(tab => tab.id), ['/dashboard', item.path])
     assert.equal(state.tabs[1].title, item.tabTitle ?? item.label)
   }
 })
 
-test('direct links keep the profile and memory operations in separate tabs', () => {
-  const initial = tabs.createInitialDashboardTabs('#/memory/profile')
+test('internal links keep the profile and memory operations in separate tabs', () => {
+  const initial = tabs.openOrActivateDashboardTab(tabs.createInitialDashboardTabs(), '#/memory/profile')
   const ops = tabs.openOrActivateDashboardTab(initial, '#/memory/ops?agent=42')
   const profile = tabs.openOrActivateDashboardTab(ops, '#/memory/profile')
   assert.equal(profile.activeId, '/memory/profile')
@@ -45,12 +45,20 @@ test('standalone and unknown paths do not open Dashboard', () => {
   }
 })
 
-test('old system links retain query parameters', () => {
-  assert.equal(tabs.normalizeDashboardHash('#/subconscious?tab=tools'), '#/system?tab=tools')
+test('only home and message receipts are browser routes, even with query parameters', () => {
+  assert.equal(browserRoute(''), '/')
+  assert.equal(browserRoute('#/?groupProject=p'), '/')
+  assert.equal(browserRoute('#/agent-conversation?session=s&message=1'), '/agent-conversation')
+  for (const path of ['/dashboard', '/subconscious', '/search', '/browser', '/browser/id', '/article/a',
+    '/multi-agent/a', '/snapshots/s', ...NAV.map(item => item.path), ...tabs.DASHBOARD_QUICK_LINKS.map(item => item.path)]) {
+    assert.equal(browserRoute('#' + path + '?project=p'), null, path)
+    assert.equal(browserRoute(path), null, path)
+  }
+  for (const path of ['/subconscious', '/search', '/browser']) assert.equal(tabs.isDashboardRoute(path), false)
 })
 
 test('conversation links preserve session and originating page details', () => {
-  const origin = '#/search?q=记忆&mode=rag'
+  const origin = '#/?group=记忆'
   const href = agentConversationHref('a/b & c', 42, origin)
   assert.equal(routeFromHash(href), '/agent-conversation')
   assert.deepEqual(Object.fromEntries(new URLSearchParams(href.split('?')[1])), {

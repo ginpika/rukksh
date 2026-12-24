@@ -6,7 +6,7 @@ function moduleUrl(relative, rewrite = s => s) {
   const code = ts.transpileModule(readFileSync(new URL(relative, import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
   return 'data:text/javascript;base64,' + Buffer.from(rewrite(code)).toString('base64')
 }
-import { tabs, routeFromHash, isKnownRoute } from './appRoutes.mjs'
+import { tabs, routeFromHash, browserRoute } from './appRoutes.mjs'
 const NAV = tabs.DASHBOARD_TOOLS
 const { historyPage, appendEvent, rewindPreview } = await import(moduleUrl('../src/pages/groupTimeline.ts'))
 const message = (id, sessionId = 'A', role = 'user') => ({ id, sessionId, role, content: '消息' + id })
@@ -15,11 +15,11 @@ test('group chat lives on the home conversation route and legacy standalone rout
   const removed = ['/groups', '/collaboration', '/roundtable', '/workflow']
   assert.deepEqual(NAV.filter(n => removed.includes(n.path)), [])
   for (const route of removed) {
-    assert.equal(isKnownRoute(route), false, route)
+    assert.equal(browserRoute(route), null, route)
   }
   assert.equal(routeFromHash('#/?group=a'), '/')
   assert.equal(routeFromHash('#/?groupProject=p1'), '/')
-  assert.equal(isKnownRoute('/'), true)
+  assert.equal(browserRoute('/'), '/')
 })
 
 test('backward pagination reserves the extra row and never overlaps the visible tail', () => {

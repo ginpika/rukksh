@@ -116,6 +116,13 @@ try {
   await page.mouse.move(8, 60)
   await page.waitForTimeout(250)
   await checkRest()
+  const primary = page.locator('.sl-agents__primary .live-avatar')
+  assert.ok(await eyeX(primary) > 18, 'default core agent uses a static Bloub looking right')
+  await page.locator('.sl-agents__primary').click()
+  await primary.locator('.live-avatar__face:not(.is-badge) svg').waitFor()
+  await avatar.locator('.live-avatar__face:not(.is-badge) svg').waitFor()
+  assert.deepEqual(await identity(), await primary.evaluate(el => [el.dataset.shape, el.dataset.color]))
+  assert.ok(Math.abs(await eyeX(avatar)) < 5, 'core agent faces forward in the heading')
   assert.deepEqual(errors, [])
   console.log('Live resume, all 16 faces, session isolation, gaze, pointer tracking and reduced motion passed.')
 } finally { await browser.close() }

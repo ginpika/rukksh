@@ -10,6 +10,11 @@ export function routeFromHash(hash: string): string {
   if (/^\/(article|multi-agent|browser)\//.test(path)) {
     try { decodeURIComponent(path) } catch { return '/invalid-link' }
   }
-  if (path === '/subconscious') return '/system'
   return path
+}
+
+/** Only these pages participate in browser history. Dashboard tabs are window state. */
+export function browserRoute(hash: string) {
+  const path = routeFromHash(hash)
+  return path === '/' || path === '/agent-conversation' ? path : null
 }

@@ -3,7 +3,7 @@ import { Bot, LayoutGrid, LoaderCircle, Plus, Search, Star, Trash2, UsersRound, 
 import type { MaPeer, Project } from '../../api/client'
 import type { GroupView } from '../../api/groups'
 import { CORE_AGENT_ID, isCodingAgent } from '../../api/agentRuntime'
-import { siteIconHref, useSiteSettings } from '../../site/siteStore'
+import { useSiteSettings } from '../../site/siteStore'
 import LiveAgentAvatar, { type AvatarActivity } from '../../components/LiveAgentAvatar'
 import { chatScope } from '../../components/agentExpressions'
 import GroupAvatar from './GroupAvatar'
@@ -33,6 +33,7 @@ type Props = {
   searchOpen: boolean
   disableGroup: boolean
   userSlot?: ReactNode
+  onOpenDashboard: () => void
   onOpenSearch: () => void
   onCreate: (kind: 'agent' | 'group') => void
   onSelectAgent: (id: string | null) => void
@@ -138,6 +139,7 @@ export default function AgentSidebar({
   searchOpen,
   disableGroup,
   userSlot,
+  onOpenDashboard,
   onOpenSearch,
   onCreate,
   onSelectAgent,
@@ -149,7 +151,6 @@ export default function AgentSidebar({
 }: Props) {
   const site = useSiteSettings()
   const mainName = mainAgent?.name || site.name
-  const mainIcon = mainAgent?.avatar || siteIconHref(site, '/icon-128x128.png')
   const mainPreview = previews[CORE_AGENT_ID]
   const mainSelected = activeMode === 'agent' && selectedAgentId === null
   function motion(selected: boolean, preview?: AgentPreview) {
@@ -199,7 +200,7 @@ export default function AgentSidebar({
         onClick={() => onSelectAgent(null)}
       >
         <span className="sl-agents__primary-picture">
-          <LiveAgentAvatar agentId={CORE_AGENT_ID} avatar={mainIcon} size={56} {...motion(mainSelected, mainPreview)} />
+          <LiveAgentAvatar agentId={CORE_AGENT_ID} avatar={mainAgent?.avatar} size={56} {...motion(mainSelected, mainPreview)} />
           <span className="sl-agents__primary-badge" title="主 Agent">
             {mainPreview?.running
               ? <LoaderCircle size={12} strokeWidth={3} className="motion-safe:animate-spin" aria-hidden="true" />
@@ -288,13 +289,13 @@ export default function AgentSidebar({
 
     <div className="sl-agents__footer">
       <div className="sl-agents__account">{userSlot}</div>
-      <a
+      <button
         className="sl-agents__dashboard"
-        href="#/dashboard"
-        onClick={() => { if (narrow) onClose() }}
+        type="button"
+        onClick={() => { if (narrow) onClose(); onOpenDashboard() }}
       >
         <LayoutGrid size={15} /><span>Dashboard</span>
-      </a>
+      </button>
     </div>
   </>
 }
