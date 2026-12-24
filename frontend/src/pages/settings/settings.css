@@ -4,7 +4,6 @@
   --c-ok: var(--sl-accent);
   --c-secondary: var(--sl-link);
   --c-surface-container-low: var(--sl-side);
-  --ui-clip-sm: none;
   --ui-fs-micro: .75rem;
   --ui-fs-xs: .8125rem;
   --ui-fs-sm: .875rem;
@@ -669,7 +668,7 @@
 
 .sl-settings-popover.ui-float-window,
 .sl-settings-popover:has(> [role='listbox']),
-:root[data-theme] .sl-settings-popover.toast-card {
+:root[data-scheme] .sl-settings-popover.toast-card {
   border-radius: 8px;
   background: var(--sl-panel);
   backdrop-filter: none;
@@ -686,8 +685,8 @@
 
 .sl-settings-popover.ui-float-window form .justify-end { flex-wrap: wrap; }
 
-:root[data-theme] .sl-settings-popover.toast-card--success { border-left-color: var(--sl-accent); }
-:root[data-theme] .sl-settings-popover.toast-card--error { border-left-color: var(--sl-danger); }
+:root[data-scheme] .sl-settings-popover.toast-card--success { border-left-color: var(--sl-accent); }
+:root[data-scheme] .sl-settings-popover.toast-card--error { border-left-color: var(--sl-danger); }
 
 .sl-settings-popover [role='option'][data-highlighted='true']:not([aria-selected='true']) {
   background: var(--sl-hover);

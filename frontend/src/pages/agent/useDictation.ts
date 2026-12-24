@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 type RecognitionResult = { isFinal: boolean; [index: number]: { transcript: string } }
 type RecognitionEvent = { resultIndex: number; results: { length: number; [index: number]: RecognitionResult } }
@@ -34,7 +34,7 @@ export function useDictation({ onText, onError }: {
   const [listening, setListening] = useState(false)
   const active = useRef<Recognition | null>(null)
   const callbacks = useRef({ onText, onError })
-  callbacks.current = { onText, onError }
+  useLayoutEffect(() => { callbacks.current = { onText, onError } }, [onText, onError])
 
   const stop = useCallback(() => {
     const recognition = active.current

@@ -60,11 +60,3 @@ export function ModeBtn({
     </button>
   )
 }
-
-/** 规则清单 ↔ 多行文本（一行一条正则；空行忽略） */
-export function linesToPatterns(text: string): string[] {
-  return text
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean)
-}

@@ -356,15 +356,6 @@
 .kn-head__actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 
 .kn-section-title { margin: 0; font-size: 1rem; font-weight: 600; line-height: 1.5; }
-.kn-section-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: .5rem .75rem;
-  margin-bottom: .75rem;
-}
-
 .kn-label { margin: 0; color: var(--k-muted); font-size: .75rem; font-weight: 500; line-height: 1.5; }
 .kn-hint { margin: 0; color: var(--k-muted); font-size: .8125rem; line-height: 1.65; }
 
@@ -475,12 +466,9 @@ a.kn-row:hover .kn-row__title { color: var(--sl-link); }
   color: var(--sl-on-accent);
 }
 
-.kn-btn--quiet { border-color: transparent; background: transparent; color: var(--k-muted); }
-.kn-btn--quiet:hover:not(:disabled) { background: var(--sl-hover); color: var(--k-fg); }
 .kn-btn--danger { color: var(--sl-danger); }
 .kn-btn--danger:hover:not(:disabled) { border-color: var(--sl-danger); background: var(--sl-danger-soft); color: var(--sl-danger); }
 .kn-btn--sm { min-height: 1.875rem; padding: .25rem .625rem; font-size: .8125rem; }
-.kn-btn--block { width: 100%; }
 
 /* ------------------------------------------------------------ 表单 */
 .kn-input {
@@ -661,7 +649,6 @@ a.kn-row:hover .kn-row__title { color: var(--sl-link); }
 }
 
 .kn-empty strong { display: block; margin-bottom: .375rem; color: var(--k-fg); font-size: 1rem; font-weight: 600; }
-.kn-empty--inline { margin-top: .75rem; padding: 1.25rem 1rem; }
 
 .kn-alert {
   margin: 0;

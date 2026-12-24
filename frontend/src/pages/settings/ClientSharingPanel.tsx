@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { clientContext, clientSharing, type ClientContext, type ClientSharing } from '../../api/clientEnvironment'
 import { isDesktopShell } from '../../api/desktop'
 import { Switch } from '../../components/Switch'
-import { settingsKit as kit } from './SettingsKit'
+import { Panel } from '../../components/SettingsFields'
 
 function LocalPreview() {
   const [data, setData] = useState<ClientContext>()
@@ -63,7 +63,7 @@ export default function ClientSharingPanel() {
     ['ip', '连接 IP', '共享服务器或受信网关看到的 IP。本机部署通常只显示回环地址。'],
   ]
   return (
-    <kit.Panel title="设备信息">
+    <Panel title="设备信息">
       <p className="text-sm leading-relaxed text-muted">
         所选信息随单聊和群聊消息发送到服务器，智能体调用工具时会提供给当前模型。回复中提及的信息会随对话保存。
       </p>
@@ -84,6 +84,6 @@ export default function ClientSharingPanel() {
       )}
       <p className="mt-3 text-sm text-muted">设置保存在当前{desktop ? '客户端' : '浏览器'}，仅对本站生效，从下一条消息开始应用。</p>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-    </kit.Panel>
+    </Panel>
   )
 }

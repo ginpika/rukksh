@@ -12,7 +12,10 @@ import java.util.EnumSet;
 
 /** 每次装配或复核独立计费。一个条目必须同时满足总额和对应分桶，失败不扣额度。 */
 final class MemoryBudget {
-    private enum Bucket { SHARED, AGENT, TASK, PUBLISH, EPISODE, PROFILE, ISSUE }
+    private enum Bucket { SHARED, AGENT, TASK, PUBLISH, EPISODE, PROFILE, ISSUE, CORE, RECENT, PROFILE_TOTAL }
+    private static final int CORE_LIMIT = 1000;
+    private static final int RECENT_LIMIT = 400;
+    private final int profileLimit;
 
     private final EnumMap<Bucket, Integer> left = new EnumMap<>(Bucket.class);
     private final int maxChars;
@@ -35,10 +38,24 @@ final class MemoryBudget {
         left.put(Bucket.EPISODE, b.getEpisode());
         left.put(Bucket.PROFILE, Math.max(320, total * 35 / 100));
         left.put(Bucket.ISSUE, Math.max(200, total * 30 / 100));
+        // 画像不消耗普通相关召回的 topK，仍给工作集和相关记忆留出至少四分之一。
+        profileLimit = (int) (total * 3L / 4);
+        left.put(Bucket.CORE, CORE_LIMIT);
+        left.put(Bucket.RECENT, RECENT_LIMIT);
+        left.put(Bucket.PROFILE_TOTAL, profileLimit);
     }
 
     int used() {
         return total - remaining + progressUsed;
+    }
+
+    boolean acceptProfile(ItemRow item) {
+        boolean recent = UserProfileSnapshot.recent(item);
+        Bucket bucket = recent ? Bucket.RECENT : Bucket.CORE;
+        int cost = tokens(UserProfileSnapshot.line(item, maxChars) + "\n");
+        if (left.get(Bucket.PROFILE_TOTAL) == profileLimit) cost += tokens(UserProfileSnapshot.HEADER);
+        if (left.get(bucket) == (recent ? RECENT_LIMIT : CORE_LIMIT)) cost += tokens(UserProfileSnapshot.heading(recent));
+        return spend(cost, EnumSet.of(Bucket.PROFILE_TOTAL, bucket));
     }
 
     boolean accept(ItemRow item) {

@@ -3,10 +3,6 @@
 import { apiFetch } from './desktop'
 import { clientContext } from './clientEnvironment'
 
-export function getTtsSettings(): Promise<{ profiles: { id: string; name: string }[]; defaultProfileId: string | null }> {
-  return requestJson('/api/settings/tts')
-}
-
 export class ApiError extends Error {
   status: number
   body: string
@@ -1068,27 +1064,11 @@ export type ToolCallLog = {
   ok: boolean
 }
 
-export type CommitResult = {
-  nodes: number
-  edges: number
-  vectorized: boolean
-  toolCalls: ToolCallLog[]
-  finish: string | null
-}
-
 /** 分析文档：抽取实体-关系-实体三元组 */
 export function analyzeDocument(content: string): Promise<AnalyzeResponse> {
   return requestJson<AnalyzeResponse>('/api/analyze', {
     method: 'POST',
     body: JSON.stringify({ content }),
-  })
-}
-
-/** 确认入库：三元组经 function calling 转为点/边入库并向量化 */
-export function commitTriples(triples: Triple[]): Promise<CommitResult> {
-  return requestJson<CommitResult>('/api/analyze/commit', {
-    method: 'POST',
-    body: JSON.stringify({ triples }),
   })
 }
 
@@ -1142,14 +1122,6 @@ export type CreateDocResult = { id: number; title: string; chunks: number }
 /** 文档列表（含子块统计） */
 export function listDocs(): Promise<DocItem[]> {
   return requestJson<DocItem[]>('/api/analyze/documents')
-}
-
-/** 新建文档：分块入库，块状态初始为「未分析」 */
-export function createDoc(title: string, content: string): Promise<CreateDocResult> {
-  return requestJson<CreateDocResult>('/api/analyze/documents', {
-    method: 'POST',
-    body: JSON.stringify({ title, content }),
-  })
 }
 
 /** 触发文档（重新）分块：清旧块后按当前规则重切，返回新块数 */
@@ -1404,9 +1376,6 @@ export type RerankRequest = {
   apiKey: string | null
   model: string | null
 }
-
-/** 提示词位绑定/会话选择里表示「用内置」的保留 id */
-export const PROMPT_BUILTIN = 'builtin'
 
 /** 一份用户保存的提示词版本 */
 export type PromptVersion = { id: string; name: string; content: string; updatedAt: number }
@@ -1919,8 +1888,6 @@ export type HeartbeatState = {
 /** 交付渠道：silent=只留痕（结果落库，供回溯）；thread=可自己开会话并往里投递说给人听的消息 */
 export type SubChannel = 'silent' | 'thread'
 
-export const SUB_CHANNELS: SubChannel[] = ['silent', 'thread']
-
 export const SUB_CHANNEL_LABELS: Record<SubChannel, string> = {
   silent: '静默留痕',
   thread: '投递首页会话',
@@ -2130,16 +2097,6 @@ export function agentPlanExecs(id: string, planId: string, limit = 20): Promise<
   )
 }
 
-/** 最近若干批执行（倒序） */
-export function agentRuns(id: string, limit = 30): Promise<RunView[]> {
-  return requestJson<RunView[]>(`${agentBase(id)}/runs?limit=${limit}`)
-}
-
-/** 某批里的各次执行 */
-export function agentRunExecs(id: string, runId: string): Promise<ExecView[]> {
-  return requestJson<ExecView[]>(`${agentBase(id)}/runs/${encodeURIComponent(runId)}/execs`)
-}
-
 /** 某一次执行的完整过程：组装出的上下文、思维链、过程分段、写库清单 */
 export function agentExec(id: string, execId: number): Promise<ExecView> {
   return requestJson<ExecView>(`${agentBase(id)}/execs/${execId}`)
@@ -2153,13 +2110,6 @@ export function agentTasks(id: string, limit = 100): Promise<TaskView[]> {
 /** 重跑一条任务（子代理列表里「重跑」按钮调用）：按任务留下的输入重新派一次 */
 export function agentRerunTask(id: string, taskId: number): Promise<TaskRunView> {
   return requestJson<TaskRunView>(`${agentBase(id)}/tasks/${taskId}/run`, { method: 'POST' })
-}
-
-/* ---- 子代理（匿名 worker：不建档案，只有跑过的记录） ---- */
-
-/** 最近若干次子代理调用 */
-export function agentSubagentRuns(id: string, limit = 30): Promise<ExecView[]> {
-  return requestJson<ExecView[]>(`${agentBase(id)}/subagents?limit=${limit}`)
 }
 
 /** 最近若干条三路召回留痕（倒序）；channel 缺省表示全部 */
@@ -2224,8 +2174,6 @@ export function systemStream(
 
 /** 三路召回：vector=向量 / graph=图 / memory=记忆（含 recall_memory 工具与每轮自动注入） */
 export type SubRagChannel = 'vector' | 'graph' | 'memory' | 'web'
-
-export const SUB_RAG_CHANNELS: SubRagChannel[] = ['vector', 'graph', 'memory', 'web']
 
 export const SUB_RAG_CHANNEL_LABELS: Record<SubRagChannel, string> = {
   vector: '向量',
@@ -2357,105 +2305,6 @@ export type MaPeerAnchor = {
   graph: SearchGraph
 }
 
-/** 多智能体会话：与首页对话完全隔离的一套会话（不带当前话题时为 null） */
-export type MaSession = {
-  id: string
-  projectId: string | null
-  title: string | null
-  modelId: string | null
-  topicId: string | null
-  topicStatus: string | null
-  floorPeer: string | null
-  /** 这张圆桌的成员 id（后端已解好「建会话时没选人 = 全体名册」） */
-  memberIds: string[]
-  createdAt: number
-  updatedAt: number | null
-}
-
-/** 一条消息：role=user 是人的话，role=peer 是某位成员的发言，role=event 是状态机的一条动作 */
-export type MaMessage = {
-  id: number
-  sessionId: string
-  topicId: string | null
-  role: 'user' | 'peer' | 'event'
-  peerId: string | null
-  peerName: string | null
-  content: string
-  reasoning: string | null
-  trace: TraceSegment[] | null
-  createdAt: string | null
-  /**
-   * 事件种类（仅 role=event 有）：joined / silent / propose_end / turn_end / topic_open …
-   *
-   * <p>它是「这一行是什么」的<b>协议</b>——界面按它分类与渲染，不再去匹配中文文案
-   * （后端改一个字，匹配就会静默错位）。老数据没有这一列，读侧按文案兜底。
-   */
-  kind?: string | null
-}
-
-/** 一次话题：一段有始有终的圆桌讨论（status: open 进行中 / closing 正在向沉默者确认 / closed 已收束） */
-export type MaTopic = {
-  id: string
-  sessionId: string
-  status: string
-  /** 当前持有发言权的成员 */
-  floorPeer: string | null
-  /** 已重开次数（沉默者发言 → 全员重新决策，每转一圈 +1） */
-  resolveRound: number
-  /** 成员名 → 状态名（INACTIVE / ACTIVE / SPEAKING / SILENT / PROMPTED / PROPOSE_END） */
-  states: Record<string, string>
-  /** 成员名 → 发言状态（SPEAKING / LISTENING / SILENT）：与 executions 构成二维状态（设计一 §四） */
-  communications?: Record<string, string>
-  /** 成员名 → 执行状态（READY / RUNNING / WAITING_EVENT / BLOCKED / COMPLETED / CANCELLED） */
-  executions?: Record<string, string>
-  participants: string[]
-  createdAt: number
-  closedAt: number | null
-}
-
-/** 一轮「人说话 + 成员轮流应答」的结果摘要（正文由流式增量给出） */
-export type MaTurnResult = {
-  sessionId: string
-  topicId: string
-  topicStatus: string
-  speeches: number
-}
-
-/** 成员状态的中文标签（与后端 PeerState 一一对应） */
-export const MA_STATE_LABELS: Record<string, string> = {
-  INACTIVE: '非活跃',
-  ACTIVE: '活跃',
-  SPEAKING: '发言中',
-  SILENT: '沉默',
-  PROMPTED: '待表态',
-  AWAIT_USER: '等待用户',
-  PROPOSE_END: '提议结束',
-}
-
-/**
- * 成员的执行状态标签（二维状态的第二维，设计一 §四）：与 MA_STATE_LABELS 一起把
- * 「向不向讨论室发言」×「工作走到哪」分开表达——于是「不说话但在跑」这类场面看得见。
- */
-export const MA_EXEC_LABELS: Record<string, string> = {
-  READY: '就绪',
-  ADVANCED: '待推进',
-  RUNNING: '执行中',
-  WAITING_EVENT: '等待事件',
-  BLOCKED: '被阻塞',
-  COMPLETED: '已完成',
-  CANCELLED: '已取消',
-}
-
-/**
- * 圆桌的应答者策略（与后端 SpeakerStrategy 的 key 一一对应）：这一轮该谁说话。
- * 轮询是缺省——按名册顺序依次交接；随机每次掷骰子；发言欲望优先让「更想说的人」先开口。
- */
-export const MA_SPEAKER_STRATEGIES: { value: string; label: string }[] = [
-  { value: 'rotation', label: '轮询' },
-  { value: 'random', label: '随机' },
-  { value: 'desire', label: '发言欲望优先' },
-]
-
 export function listMaPeers(signal?: AbortSignal): Promise<MaPeer[]> {
   return requestJson<MaPeer[]>('/api/agents/peers', { signal })
 }
@@ -2572,278 +2421,8 @@ export function savePeerPromptContextOrder(
   )
 }
 
-export function listMaSessions(): Promise<MaSession[]> {
-  return requestJson<MaSession[]>('/api/agents/sessions')
-}
-
-/** 新建会话：memberIds 是勾选上桌的成员；空数组 = 全体名册 */
-export function createMaSession(memberIds: string[] = [], projectId?: string): Promise<{ sessionId: string }> {
-  return requestJson<{ sessionId: string }>('/api/agents/sessions', {
-    method: 'POST',
-    body: JSON.stringify({ memberIds, projectId }),
-  })
-}
-
-export function deleteMaSession(id: string): Promise<{ sessionId: string }> {
-  return requestJson<{ sessionId: string }>(
-    `/api/agents/sessions/${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
-  )
-}
-
-/** 会话的消息；带 topicId 时只看那一次话题 */
-export function maMessages(id: string, topicId?: string): Promise<MaMessage[]> {
-  const q = topicId ? `?topicId=${encodeURIComponent(topicId)}` : ''
-  return requestJson<MaMessage[]>(`/api/agents/sessions/${encodeURIComponent(id)}/messages${q}`, undefined, 15000)
-}
-
-export function maTopics(id: string): Promise<MaTopic[]> {
-  return requestJson<MaTopic[]>(`/api/agents/sessions/${encodeURIComponent(id)}/topics`, undefined, 15000)
-}
-
-/** 一个智能体此刻的执行态（讨论态 × 执行态 + 名下任务计数） */
-export type MaWorkflowAgent = {
-  id: string
-  name: string
-  /** 发言状态：SPEAKING / LISTENING / SILENT；全局视角（不挂会话）下无意义，为 null */
-  communication: string | null
-  /** 执行状态：READY / RUNNING / WAITING_EVENT / BLOCKED / COMPLETED / CANCELLED */
-  execution: string
-  /** 此刻是否有执行线程（worker）在跑 */
-  working: boolean
-  pending: number
-  doing: number
-  done: number
-  /** 角色标签（执行态卡片右上角）：文案 + 颜色（#RRGGBB）；未设置时为 null */
-  role: string | null
-  roleColor: string | null
-}
-
-/** 共享任务区里的一条 */
-export type MaWorkflowTodo = {
-  id: string
-  title: string
-  detail: string | null
-  /** pending | doing | blocked | done | dropped */
-  status: string
-  ownerPeer: string | null
-  ownerName: string | null
-  createdBy: string | null
-  createdByName: string | null
-  result: string | null
-  blockReason: string | null
-  seq: number
-  /** 前置依赖的 todo id 清单（未完成的那些就是「它在等谁」；标题由页面按 id 解） */
-  dependsOn: string[]
-}
-
-/** 执行态图的数据源：一张桌子当前的编排全貌（讨论节点 + 成员 + 共享任务区） */
-export type MaWorkflow = {
-  sessionId: string | null
-  title: string | null
-  topicId: string | null
-  topicStatus: string | null
-  floorPeer: string | null
-  discussing: boolean
-  /** 整桌「推进集结」：全员顺利做完、正等共识决定交付或新一轮（全局视角下恒为 false） */
-  advancing: boolean
-  agents: MaWorkflowAgent[]
-  todos: MaWorkflowTodo[]
-  events: MaWorkflowEvent[]
-}
-
-export type MaWorkflowEvent = {
-  id: string
-  kind: string | null
-  source: string | null
-  targets: string[]
-  taskId: string | null
-  text: string
-  createdAt: number
-}
-
 export function workingAgentIds(): Promise<string[]> {
   return requestJson<string[]>('/api/agents/working', undefined, 15000)
-}
-
-/** 一次执行的过程留痕（点开一条任务时回放：Agent 到底在干嘛） */
-export type MaWorkRun = {
-  id: number
-  todoId: string
-  peerId: string | null
-  peerName: string | null
-  /** running | done | failed | blocked */
-  status: string
-  output: string | null
-  reasoning: string | null
-  trace: TraceSegment[]
-  error: string | null
-  startedAt: number
-  finishedAt: number | null
-  /** 持久化的工具往返消息，按 tool_call_id 关联参数与返回内容。 */
-  toolRounds?: unknown[]
-}
-
-/** 某条待办的执行历史（含思考链与过程分段） */
-export function maTodoRuns(todoId: string, limit = 10): Promise<MaWorkRun[]> {
-  return requestJson<MaWorkRun[]>(
-    `/api/agents/todos/${encodeURIComponent(todoId)}/runs?limit=${limit}`,
-  )
-}
-
-/** 人对任务板一次干预（放弃 / 暂时跳过 / 立刻检查）的结果：改完之后的这条 */
-export type MaTodoPatch = {
-  /** 是否真的改了（条目不存在或该动作不适用时为 false） */
-  ok: boolean
-  id: string
-  status: string | null
-  priority: number
-}
-
-function todoAction(id: string, action: 'drop' | 'defer' | 'check'): Promise<MaTodoPatch> {
-  return requestJson<MaTodoPatch>(`/api/agents/todos/${encodeURIComponent(id)}/${action}`, {
-    method: 'POST',
-  })
-}
-
-/** 放弃一条任务：置 dropped（它的下游依赖随之解锁） */
-export function dropMaTodo(id: string): Promise<MaTodoPatch> {
-  return todoAction(id, 'drop')
-}
-
-/** 暂时跳过：把这条压到最低优先级，有别的活就先做别的 */
-export function deferMaTodo(id: string): Promise<MaTodoPatch> {
-  return todoAction(id, 'defer')
-}
-
-/** 立刻检查：拉满优先级插到该成员队首，并把它的执行线程叫起来（不打断正在跑的那次） */
-export function checkMaTodo(id: string): Promise<MaTodoPatch> {
-  return todoAction(id, 'check')
-}
-
-/** 某条发言**当时真正发出去的原始上下文**（组装出的 messages + tools）。
- *  与对话页「查看原始上下文」的区别：那是「此刻再发一条会发什么」，这是当时那一份。 */
-export function maMessageContext(
-  messageId: number,
-): Promise<{ messageId: number; context: string | null }> {
-  return requestJson<{ messageId: number; context: string | null }>(
-    `/api/agents/messages/${messageId}/context`,
-  )
-}
-
-/** 圆桌流的回调：一个话题里会依次来好几组 speaker → delta/tool → speakerEnd */
-export type MaStreamHandlers = {
-  onTopic?: (t: { sessionId: string; topicId: string; status: string }) => void
-  onSpeaker?: (s: { peerId: string; peerName: string }) => void
-  /** 话题快照：每次状态有变就推一份（谁在说、谁沉默了、谁已提议结束），据它实时刷新状态条 */
-  onState?: (topic: MaTopic) => void
-  onReasoning?: (delta: string) => void
-  onContent?: (delta: string) => void
-  /** 成员又开口说了一段（一次 speak）：这一句自成一段，前端把它放进一个新的气泡 */
-  onSpeech?: (text: string) => void
-  onTool?: (tool: { name: string; args: string }) => void
-  onSpeakerEnd?: (s: { peerId: string; state: string }) => void
-  /** 一条状态机动作行（开话题、入场、转沉默……）：居中的说明行，一落库就推来 */
-  onAction?: (text: string) => void
-  onTopicEnd?: (t: { topicId: string }) => void
-}
-
-/**
- * 人往圆桌说一句话（SSE）：这一句会依次引出一串成员发言，增量边跑边推。
- *
- * <p>与 chatStream 同样是 fetch + 手工解析 text/event-stream（EventSource 不能带 body）；
- * signal 用于「停止」按钮中断读取——注意中断只停下前端的读取，后端仍会把当前这位的话落库，
- * 要真正打断请再调 {@link stopMaChat}。
- */
-export async function maChatStream(
-  input: string,
-  sessionId: string | undefined,
-  modelId: string | undefined,
-  speakerStrategy: string | undefined,
-  handlers: MaStreamHandlers,
-  signal?: AbortSignal,
-  redirectWork = false,
-): Promise<MaTurnResult> {
-  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-  const res = await apiFetch('/api/agents/chat/stream', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId, input, modelId, speakerStrategy, redirectWork }),
-    signal,
-  })
-  if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ''))
-  if (!res.body) throw new ApiError(res.status, '响应无流式内容')
-
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let result: MaTurnResult | null = null
-
-  const dispatch = (block: string) => {
-    let name = 'message'
-    const data: string[] = []
-    for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('event:')) name = line.slice(6).trim()
-      else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
-    }
-    if (data.length === 0) return
-    const payload = JSON.parse(data.join('\n')) as Record<string, unknown>
-    if (name === 'topic') {
-      handlers.onTopic?.(payload as unknown as { sessionId: string; topicId: string; status: string })
-    } else if (name === 'speaker') {
-      handlers.onSpeaker?.(payload as unknown as { peerId: string; peerName: string })
-    } else if (name === 'state') {
-      handlers.onState?.(payload as unknown as MaTopic)
-    } else if (name === 'reasoning') {
-      handlers.onReasoning?.(payload.delta as string)
-    } else if (name === 'content') {
-      handlers.onContent?.(payload.delta as string)
-    } else if (name === 'speech') {
-      handlers.onSpeech?.(payload.text as string)
-    } else if (name === 'tool') {
-      handlers.onTool?.(payload as unknown as { name: string; args: string })
-    } else if (name === 'speakerEnd') {
-      handlers.onSpeakerEnd?.(payload as unknown as { peerId: string; state: string })
-    } else if (name === 'action') {
-      handlers.onAction?.(payload.text as string)
-    } else if (name === 'topicEnd') {
-      handlers.onTopicEnd?.(payload as unknown as { topicId: string })
-    } else if (name === 'done') {
-      result = payload as unknown as MaTurnResult
-    } else if (name === 'error') {
-      throw new Error(String(payload.error ?? '圆桌响应失败'))
-    }
-  }
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      let m: RegExpExecArray | null
-      while ((m = /\r?\n\r?\n/.exec(buffer)) !== null) {
-        const block = buffer.slice(0, m.index)
-        buffer = buffer.slice(m.index + m[0].length)
-        dispatch(block)
-      }
-    }
-  } catch (e) {
-    await reader.cancel().catch(() => {})
-    throw e
-  } finally {
-    reader.releaseLock()
-  }
-  if (!result) throw new Error('圆桌响应中断')
-  return result
-}
-
-/** 打断当前发言（页面的「停止」按钮）：正在说话的那位就此打住，已说出的部分照常落库 */
-export function stopMaChat(sessionId: string): Promise<{ stopped: boolean }> {
-  return requestJson<{ stopped: boolean }>('/api/agents/chat/stop', {
-    method: 'POST',
-    body: JSON.stringify({ sessionId }),
-  })
 }
 
 /* ---------------- 记忆（记忆体系 v5：四层 × 四域） ---------------- */
@@ -3064,28 +2643,6 @@ export function shareMemoryItem(
 
 export function revokeMemoryShare(id: number): Promise<{ changed: number }> {
   return requestJson<{ changed: number }>(`/api/memory/shared/${id}/revoke`, { method: 'POST' })
-}
-
-/* ---------- 知识边（双时态） ---------- */
-
-export function memoryEdges(): Promise<MemoryEdge[]> {
-  return requestJson<MemoryEdge[]>('/api/memory/edges')
-}
-
-export function addMemoryEdge(req: {
-  subject: string
-  predicate: string
-  object: string
-  owner?: string | null
-  projectId?: string | null
-  agentId?: string | null
-  confidence?: number | null
-  sourceItem?: number | null
-}): Promise<MemoryEdge> {
-  return requestJson<MemoryEdge>('/api/memory/edges', {
-    method: 'POST',
-    body: JSON.stringify(req),
-  })
 }
 
 /* ---------- 工作集（L3 运行态） ---------- */

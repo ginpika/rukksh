@@ -2,12 +2,11 @@
 import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
 import MemoryPanel from '../src/pages/MemoryPanel'
-import { initTheme, themeActions } from '../src/theme/store'
+import { initAppearance, setSchemeMode } from '../src/appearance'
 import '../src/index.css'
 import type { MemoryItem, MemoryShare, MemoryRevision } from '../src/api/client'
 
-initTheme()
-const setSchemeMode = themeActions.setSchemeMode
+initAppearance()
 const now = Date.now()
 let failure = false, delay = false
 const items: MemoryItem[] = Array.from({ length: 31 }, (_, n) => ({ id: n + 1, agentId: n === 0 || n === 1 ? null : n % 2 ? 'a' : 'b', owner: n === 0 ? 'USER' : n === 1 ? 'PROJECT' : n === 4 ? 'TASK' : 'AGENT', domain: n === 0 ? 'USER_PROFILE' : n === 1 ? 'PROJECT' : n === 4 ? 'TASK_EPISODIC' : 'AGENT', layer: n < 2 ? 'L1' : n === 4 ? 'L3' : n === 5 ? 'L4' : 'L2', projectId: n === 0 ? null : n < 6 ? 'p' : null, sessionId: n === 4 ? 's' : null, taskId: n === 4 ? 9 : null, scope: n === 0 ? 'directive' : 'fact', scopeLabel: '事实', title: ['请使用中文回答', '项目使用 PostgreSQL', '数据库 Agent 的私有经验', '设计 Agent 的私有经验', '本会话临时待办', '已发布的项目结论'][n] ?? `Agent 经验 ${n}`, body: n === 0 ? '用户明确要求始终使用中文。' : `可检查的正文 ${n + 1}。这条记忆具有独立归属、证据和版本。`, confidence: 0.88, source: 'manual', sourceKind: 'real', evidenceLevel: 'explicit', status: n === 30 ? 'revoked' : 'active', retention: 'long', identity: n === 7 ? 'FICTION' : 'REAL', version: 0, pinned: n === 0, active: n !== 30, validUntil: n === 29 ? now - 1000 : null, supersededBy: null, createdAt: now - n * 60000, updatedAt: now - n * 60000, producerAgent: n === 0 ? 'a' : n % 2 ? 'a' : 'b', sourceRefs: JSON.stringify([{ ref: `chat_message:${n + 1}`, text: '用户提供的原文证据。' }]), expiresSoft: null }))

@@ -46,7 +46,7 @@ public class MemoryItemStore {
                           Long expiresSoft, String temporalJson, int accessCount,
                           Long lastAccessedAt, double salience) {
 
-        /** 存储保护和召回优先级分开。自动推断的偏好需匹配本轮查询，显式固定仍然优先。 */
+        /** 普通搜索不强行返回推断偏好。前台画像有独立选取和计费路径。 */
         public boolean alwaysRecall() {
             if (pinned || MemoryVocabulary.RETENTION_PINNED.equals(retention)) return true;
             if (MemoryVocabulary.OWNER_USER.equals(owner) && SCOPE_PROFILE.equals(scope)
@@ -441,6 +441,16 @@ public class MemoryItemStore {
         return jdbc.query(sql.toString(), (rs, n) -> map(rs), args.toArray());
     }
 
+    /** 画像只读全局有效条目，不通过人工作用域放宽状态或私有范围。 */
+    public List<ItemRow> activeProfiles(MemoryExec exec) {
+        var args = new ArrayList<>(MemoryPolicy.visibleArgs(exec));
+        args.add(exec.userId());
+        return jdbc.query("SELECT " + COLS + " FROM graph_claim WHERE " + MemoryPolicy.visibleSql("graph_claim")
+                + " AND owner='USER' AND scope='profile' AND domain='USER_PROFILE' AND layer='L1'"
+                + " AND status='active' AND (user_id IS NULL OR user_id=?) ORDER BY updated_at DESC, id DESC",
+                (rs, n) -> map(rs), args.toArray());
+    }
+
     /** Search the whole authorized history before limiting candidates. SQLite FTS is a rebuildable index. */
     public List<ItemRow> keywordCandidates(MemoryExec exec,String scope,String query,int limit) {
         return keywordCandidates(exec,scope,query,limit,null,null,null);
@@ -700,6 +710,22 @@ public class MemoryItemStore {
     }
 
     // ---------------------------------------------------------------- 更新（乐观锁）
+
+    /** 确认画像沿用原 ID 和证据，版本锁、向量失效与变更审计复用通用编辑流程。 */
+    @Transactional
+    public void confirmProfile(ItemRow row, String title, String body, Long until, long version) {
+        if (!"USER".equals(row.owner()) || !"profile".equals(row.scope()) || !"active".equals(row.status())
+                || updateContentCas(row.id(), title, body, version) != 1) {
+            throw cc.ginpika.rukksh.shared.error.DomainException.conflict("画像已变更或与已有内容重复，请刷新后重试");
+        }
+        jdbc.update("""
+                UPDATE graph_claim SET source_kind='real', evidence_level='explicit', identity='REAL',
+                  retention=?, valid_until=?, expires_soft=NULL, invalid_at=NULL, temporal_json=NULL, valid_at=?
+                WHERE id=?
+                """, row.pinned() ? "pinned" : until == null ? "long" : "normal", until, System.currentTimeMillis(), row.id());
+        audit(row.id(), "confirm_profile", AuditJson.kv("source", row.source(), "validUntil", row.validUntil()),
+                AuditJson.kv("source", SOURCE_MANUAL, "validUntil", until), "用户确认画像");
+    }
 
     /** 编辑标题 / 正文（人工）：来源标记为 manual，version 自增（无锁，管理页单写者场景） */
     @Transactional

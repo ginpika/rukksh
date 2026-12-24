@@ -1,6 +1,5 @@
 .work-surface.rukksh-surface {
   --work-success: var(--sl-accent-hover);
-  --ui-clip-sm: none;
   letter-spacing: normal;
 }
 

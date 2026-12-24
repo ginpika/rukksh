@@ -1,3 +1,5 @@
+import { useAsyncRead } from '../components/useAsyncRead'
+import { knowledgeError } from './knowledgeError'
 /**
  * 文档页：博客式文章分页列表（索引：标题|摘要|url），点击进入 markdown 详情。
  *
@@ -5,8 +7,8 @@
  * 同一套表面语言（系统字体、细描边、小圆角、柔和灰底）。
  */
 
-import { useEffect, useState } from 'react'
-import { articles, loginUrlOf, type ArticlePage } from '../api/client'
+import { useCallback, useState } from 'react'
+import { articles } from '../api/client'
 import { AppIcon } from '../components/AppIcon'
 import { LoadState } from '../components/LoadState'
 import './knowledge.css'
@@ -36,36 +38,10 @@ function pageItems(current: number, total: number): (number | 'dots')[] {
 
 export default function Articles() {
   const [page, setPage] = useState(1)
-  const [data, setData] = useState<ArticlePage | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [retry, setRetry] = useState(0)
-  const [loadedPage, setLoadedPage] = useState<number | null>(null)
-
-  useEffect(() => {
-    let alive = true
-    setLoading(true)
-    setError(null)
-    articles(page, SIZE)
-      .then((d) => {
-        if (alive) { setData(d); setLoadedPage(page) }
-      })
-      .catch((e: unknown) => {
-        if (!alive) return
-        const loginUrl = loginUrlOf(e)
-        if (loginUrl) {
-          window.location.assign(loginUrl)
-          return
-        }
-        setError(e instanceof Error ? e.message : String(e))
-      })
-      .finally(() => {
-        if (alive) setLoading(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [page, retry])
+  const read = useCallback(async () => ({ page, content: await articles(page, SIZE) }), [page])
+  const { data: result, loading, error, retry } = useAsyncRead(read, { keepPrevious: true, reportError: knowledgeError })
+  const data = result?.content
+  const loadedPage = result?.page
 
   const total = data?.total ?? 0
   const totalPages = Math.max(1, Math.ceil(total / SIZE))
@@ -83,7 +59,7 @@ export default function Articles() {
         </div>
       </div>
 
-      <LoadState loading={loading} error={error} hasData={!!data} label="文档目录" onRetry={() => setRetry(v => v + 1)} stale={`下方保留第 ${loadedPage} 页的上次读取结果，尚未更新。`} />
+      <LoadState loading={loading} error={error} hasData={!!data} label="文档目录" onRetry={retry} stale={`下方保留第 ${loadedPage} 页的上次读取结果，尚未更新。`} />
 
       {data && data.items.length === 0 && (
         <div className="kn-empty">

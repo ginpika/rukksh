@@ -29,7 +29,9 @@ export default function Snapshots({ id }: { id?: string }) {
   const [selected, setSelected] = useState<WebSnapshot | null>(null)
   useDashboardTabTitle(id ? selected?.title : null)
   const [page, setPage] = useState(1)
-  const [loading, setLoading] = useState(false)
+  const scope = JSON.stringify([id, tab, page])
+  const [requestedScope, setRequestedScope] = useState(scope)
+  const [loading, setLoading] = useState(!!id || tab === 'library')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -41,10 +43,15 @@ export default function Snapshots({ id }: { id?: string }) {
     if (login) window.location.assign(login)
     else setError(webError(e))
   }, [])
+  if (scope !== requestedScope) {
+    setRequestedScope(scope)
+    setLoading(!!id || tab === 'library')
+    setSelected(null)
+    setError(null)
+  }
   useEffect(() => {
     if (!id && tab !== 'library') return
     let active = true
-    setLoading(true); setError(null); setSelected(null)
     const load = id ? getSnapshot(id) : listSnapshots(page)
     void load.then(result => {
       if (!active) return

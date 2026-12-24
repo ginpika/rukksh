@@ -33,35 +33,19 @@
         try { migrate(localStorage) } catch (e) { /* Storage may be disabled. */ }
         try { migrate(sessionStorage) } catch (e) { /* Storage may be disabled. */ }
       })()
-      // 防闪烁（FOUC）：React 挂载前把持久化的主题令牌写入 :root，
-      // 并同步 data-theme / data-scheme（供无法变量化的样式分支使用）
+      // 首帧仅读取明暗偏好，避免回放旧外壳保存的布局、颜色和字体。
       ;(function () {
         try {
           var root = document.documentElement
-          var raw = localStorage.getItem('rukksh.theme.v4')
-          if (!raw) return
-          var s = JSON.parse(raw)
-          var vars = s && s.vars
-          /* 版本校验：令牌派生逻辑升级后（v4 → v5…）旧快照的令牌集可能过期，
-             跳过回放以避免首帧写入过期令牌（最多退化为一帧默认色，而非错误样式） */
-          if (!s || s.v !== 4) return
-          if (!vars || typeof vars !== 'object') return
-          var st = root.style
-          for (var k in vars) {
-            if (Object.prototype.hasOwnProperty.call(vars, k)) st.setProperty(k, vars[k])
-          }
-          if (s.themeId) root.dataset.theme = s.themeId
-          if (s.scheme) {
-            root.dataset.scheme = s.scheme
-            st.colorScheme = s.scheme
-          }
-          var themeMeta = document.getElementById('rukksh-theme-color')
-          if (themeMeta) {
-            themeMeta.setAttribute('content', vars['--c-bg'] || (s.scheme === 'dark' ? '#101213' : '#ffffff'))
-          }
-        } catch (e) {
-          /* 忽略损坏数据 */
-        }
+          var mode = localStorage.getItem('rukksh.appearance')
+            || JSON.parse(localStorage.getItem('rukksh.theme.v4') || '{}')?.schemeMode
+            || JSON.parse(localStorage.getItem('rukksh.theme.v3') || '{}')?.appearance
+          var scheme = mode === 'light' || mode === 'dark' ? mode
+            : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+          root.dataset.scheme = scheme
+          root.style.colorScheme = scheme
+          document.getElementById('rukksh-theme-color').setAttribute('content', scheme === 'dark' ? '#0d0f10' : '#ffffff')
+        } catch (e) { /* 本地存储不可用时由应用初始化外观 */ }
       })()
       // 首帧前同步上次缓存的实例站点名称与图标，避免刷新时短暂闪烁默认品牌
       ;(function () {
@@ -82,191 +66,33 @@
       })()
     </script>
     <style>
-      /* ==========================================================================
-       * 桌面壳首帧骨架（仅本机桌面壳，见下面的开关脚本）
-       *
-       * 背景：换文档到 React 挂载之间，窗口里还没有外壳——首帧只有 canvas 底色
-       * （body 的 --c-bg），于是浅色主题下会出现几帧「整窗纯白」，紧接着外壳挂载又是一次
-       * 形状跳变（整块纯色 → 12px 圈 + 菜单栏 + 圆角主视图）。这里把外壳预先画出来，
-       * 让首帧就已经是外壳形状；DesktopFrame 挂载时（useLayoutEffect）立即撤掉。
-       *
-       * 尺寸和明暗配色与 shell/desktopFrame.css 同步，使用纯色窗缘与细边框。
-       * ========================================================================== */
-      #rukksh-df-skeleton {
-        --mds-bg: #ffffff;
-        --mds-chrome: #f6f8fa;
-        --mds-line: #d1d9e0;
-        --mds-edge-line: rgba(15, 15, 15, 0.12);
-        --mds-frame: #eaeef2;
-        display: none;
-      }
-      :root[data-scheme='dark'] #rukksh-df-skeleton {
-        --mds-bg: #0d0f10;
-        --mds-chrome: #141719;
-        --mds-line: #2c3236;
-        --mds-edge-line: rgba(255, 255, 255, 0.14);
-        --mds-frame: #0d0f10;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root:not([data-scheme]) #rukksh-df-skeleton {
-          --mds-bg: #0d0f10;
-          --mds-chrome: #141719;
-          --mds-line: #2c3236;
-          --mds-edge-line: rgba(255, 255, 255, 0.14);
-          --mds-frame: #0d0f10;
-        }
-      }
-      /* 把底让给桌面：否则首帧仍是一块不透明的 --c-bg（跳变的一半来自这里） */
-      html.rukksh-df-skeleton,
-      html.rukksh-df-skeleton body {
-        background: transparent;
-      }
+      /* 桌面首帧只预留会话列表和主视图，不按工具路由绘制菜单栏。 */
+      #rukksh-df-skeleton { display: none; }
+      html.rukksh-df-skeleton, html.rukksh-df-skeleton body { background: transparent; }
       html.rukksh-df-skeleton #rukksh-df-skeleton {
         position: fixed;
         inset: 0;
         z-index: 60;
-        display: flex;
-        gap: 10px;
-        padding: 12px;
-        border-radius: 20px;
-        overflow: hidden;
-        /* 骨架是占位：可看不可点，免得挡住真实窗口按钮 */
-        pointer-events: none;
-      }
-      html.rukksh-df-skeleton #rukksh-df-skeleton::after {
-        content: '';
-        position: absolute;
-        inset: 0;
-        z-index: 90;
-        border-radius: inherit;
-        box-shadow: inset 0 0 0 1px var(--mds-edge-line);
-        pointer-events: none;
-      }
-      /* 最底层：纯色窗缘（同 .df__acrylic） */
-      .mds-acrylic {
-        position: absolute;
-        inset: 0;
-        border-radius: 20px;
-        background: var(--mds-frame);
-      }
-      /* 左：菜单栏 88px（同 .df__rail；导航图标等挂载后出现，占位不画） */
-      .mds-rail {
-        position: relative;
-        z-index: 1;
-        display: flex;
-        flex: none;
-        flex-direction: column;
-        align-items: center;
-        width: 88px;
-        padding: 16px 0 18px;
-        border-radius: 20px;
-        background: var(--mds-chrome);
-        box-shadow: 0 0 0 1px var(--mds-line);
-      }
-      .mds-logo {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 64px;
-        height: 64px;
-        border-radius: 20px;
+        display: block;
         background: #fff;
-      }
-      .mds-logo img {
-        width: 46px;
-        height: 46px;
-      }
-      /* 右：主视图（同 .df__stage + .df__titlebar） */
-      .mds-stage {
-        position: relative;
-        z-index: 1;
-        display: flex;
-        flex: 1;
-        min-width: 0;
-        flex-direction: column;
         border-radius: 20px;
         overflow: hidden;
-        background: var(--c-bg, var(--mds-bg));
-        box-shadow: 0 0 0 1px var(--mds-line);
+        pointer-events: none;
+        box-shadow: inset 0 0 0 1px rgb(15 15 15 / 12%);
       }
-      .mds-titlebar {
-        display: flex;
-        flex: none;
-        align-items: center;
-        gap: 8px;
-        height: 48px;
-        padding: 0 12px 0 8px;
-        box-sizing: border-box;
-        border-bottom: 1px solid var(--mds-line);
-        background: var(--mds-chrome);
-      }
-      .mds-drag {
-        flex: 1;
-        align-self: stretch;
-      }
-      /* 身份胶囊 / 窗口按钮的占位块：与真实控件同尺寸同底色，挂载时只换内容不换形状 */
-      .mds-chip,
-      .mds-wbtn {
-        flex: none;
-        background: var(--mds-chrome);
-      }
-      .mds-chip {
-        width: 132px;
-        height: 32px;
-        border-radius: 16px;
-        box-shadow: inset 0 0 0 1px var(--mds-line);
-      }
-      .mds-wbtn {
-        width: 30px;
-        height: 30px;
-        border-radius: 50%;
-      }
-      /* Standalone pages (conversation, Dashboard and tool pages) fill the window cleanly. */
-      html.rukksh-df-frameless #rukksh-df-skeleton {
-        padding: 0;
-        gap: 0;
-      }
-      html.rukksh-df-frameless .mds-acrylic,
-      html.rukksh-df-frameless .mds-rail,
-      html.rukksh-df-frameless .mds-logo,
-      html.rukksh-df-frameless .mds-titlebar {
-        display: none;
-      }
-      html.rukksh-df-frameless .mds-stage {
-        border-radius: 0;
-        box-shadow: none;
-      }
-      :root[data-scheme='dark'].rukksh-df-frameless #rukksh-df-skeleton {
-        --mds-bg: #101213;
-        --mds-chrome: #151819;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root:not([data-scheme]).rukksh-df-frameless #rukksh-df-skeleton {
-          --mds-bg: #101213;
-          --mds-chrome: #151819;
-        }
-      }
-      /* The conversation starts at the window origin, including its 280px rail. */
-      html.rukksh-df-conversation .mds-rail {
-        display: flex;
+      html.rukksh-df-mac #rukksh-df-skeleton { border-radius: 0; box-shadow: none; }
+      html.rukksh-df-conversation #rukksh-df-skeleton::before {
+        content: '';
+        display: block;
         width: 280px;
-        padding: 0;
-        border-radius: 0;
-        box-shadow: inset -1px 0 var(--mds-line);
+        height: 100%;
+        background: #f6f8fa;
+        box-shadow: inset -1px 0 #d1d9e0;
       }
-      /* macOS 使用原生系统窗口：不画自绘圆角/描边/右侧窗口按钮，外框路由给栏顶让出红绿灯位 */
-      html.rukksh-df-mac #rukksh-df-skeleton,
-      html.rukksh-df-mac .mds-acrylic {
-        border-radius: 0;
-      }
-      html.rukksh-df-mac #rukksh-df-skeleton::after {
-        content: none;
-      }
-      html.rukksh-df-mac:not(.rukksh-df-conversation) .mds-rail {
-        padding-top: 42px;
-      }
-      html.rukksh-df-mac .mds-wbtn {
-        display: none;
+      html[data-scheme="dark"].rukksh-df-skeleton #rukksh-df-skeleton { background: #101213; }
+      html[data-scheme="dark"].rukksh-df-conversation #rukksh-df-skeleton::before {
+        background: #151819;
+        box-shadow: inset -1px 0 #2c3236;
       }
     </style>
     <script>
@@ -279,11 +105,7 @@
         }
         var raw = (window.location.hash || '').replace(/^#/, '').split('?')[0]
         var path = raw.charAt(0) === '/' ? raw : '/' + raw
-        if (path === '/') {
-          document.documentElement.classList.add('rukksh-df-frameless', 'rukksh-df-conversation')
-        } else if (path !== '/search' && path !== '/memory/ops') {
-          document.documentElement.classList.add('rukksh-df-frameless')
-        }
+        if (path === '/') document.documentElement.classList.add('rukksh-df-conversation')
         // 兜底：bundle 跑不起来时也别让骨架一直挂着
         setTimeout(function () {
           var el = document.getElementById('rukksh-df-skeleton')
@@ -291,7 +113,6 @@
           document.documentElement.classList.remove(
             'rukksh-df-skeleton',
             'rukksh-df-conversation',
-            'rukksh-df-frameless',
             'rukksh-df-mac',
           )
         }, 6000)
@@ -300,23 +121,9 @@
   </head>
   <body>
     <!-- 桌面壳首帧骨架：形状与窗口外壳一致，React 挂载后由 DesktopFrame 撤掉（见上方的样式） -->
-    <div id="rukksh-df-skeleton" aria-hidden="true">
-      <div class="mds-acrylic"></div>
-      <aside class="mds-rail">
-        <span class="mds-logo"><img src="/icon-64x64.png" alt="" /></span>
-      </aside>
-      <div class="mds-stage">
-        <div class="mds-titlebar">
-          <span class="mds-drag"></span>
-          <span class="mds-chip"></span>
-          <span class="mds-wbtn"></span>
-          <span class="mds-wbtn"></span>
-          <span class="mds-wbtn"></span>
-        </div>
-      </div>
-    </div>
-
+    <div id="rukksh-df-skeleton" aria-hidden="true"></div>
     <div id="root"></div>
+    <div id="toast-stack" class="toast-stack"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

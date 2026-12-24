@@ -214,9 +214,7 @@ try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 920 }, timezoneId: 'Asia/Shanghai' })
     await context.addInitScript(mode => {
       if (window !== window.top) return
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-        v: 4, themeId: 'old', schemeMode: mode, override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
-      }))
+      localStorage.setItem('rukksh.appearance', mode)
     }, scheme)
     await setupRoutes(context)
     const page = await context.newPage()
@@ -341,9 +339,7 @@ try {
   const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Shanghai' })
   await mobileCtx.addInitScript(() => {
     if (window !== window.top) return
-    localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-      v: 4, themeId: 'old', schemeMode: 'dark', override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
-    }))
+    localStorage.setItem('rukksh.appearance', 'dark')
   })
   await setupRoutes(mobileCtx)
   const mobilePage = await mobileCtx.newPage()

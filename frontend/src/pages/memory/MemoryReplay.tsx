@@ -1,42 +1,30 @@
-import { useEffect, useState } from 'react'
-import { memorySnapshot, memorySnapshots, type MemoryContext, type SnapshotDetail, type SnapshotSummary } from '../../api/memoryObservation'
+import { useAsyncRead } from '../../components/useAsyncRead'
+import { useCallback, useState } from 'react'
+import { memorySnapshot, memorySnapshots, type MemoryContext } from '../../api/memoryObservation'
 import type { MemoryItem } from '../../api/client'
 import { MemoryButton } from './MemoryControls'
 import { errorText, identityNames, status, time } from './model'
 /* 异步观察查询开始时必须清除上个上下文的结果，避免旧权限 / 历史留痕短暂冒充新范围。 */
-/* oxlint-disable react/set-state-in-effect */
 
 export default function MemoryReplay({ context, items, agentNames, projectNames, inspect, refresh, initialTurn = '' }: {
   context: Partial<MemoryContext>; items: MemoryItem[]; agentNames: Map<string, string>; projectNames: Map<string, string>
   initialTurn?: string; inspect: (id: number) => void; refresh: number
 }) {
-  const [list, setList] = useState<SnapshotSummary[]>([])
-  const [selected, setSelected] = useState('')
-  const [detail, setDetail] = useState<SnapshotDetail | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [detailLoading, setDetailLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [detailError, setDetailError] = useState('')
-  const [retry, setRetry] = useState(0)
   const { agentId, projectId, sessionId } = context
-  useEffect(() => {
-    let live = true
-    setLoading(true); setError(''); setSelected(''); setDetail(null)
-    memorySnapshots({ agentId, projectId, sessionId }).then(v => { if (live) { setList(v); setSelected(v.some(s => s.turnId === initialTurn) ? initialTurn : v[0]?.turnId ?? '') } }).catch(e => { if (live) setError(errorText(e)) }).finally(() => { if (live) setLoading(false) })
-    return () => { live = false }
-  }, [agentId, projectId, sessionId, refresh, retry, initialTurn]) // 查询只支持 Agent / 项目 / 会话
-  useEffect(() => {
-    let live = true
-    setDetail(null); setDetailError('')
-    if (!selected) { setDetailLoading(false); return }
-    setDetailLoading(true)
-    memorySnapshot(selected).then(v => { if (live) setDetail(v) }).catch(e => { if (live) setDetailError(errorText(e)) }).finally(() => { if (live) setDetailLoading(false) })
-    return () => { live = false }
-  }, [selected, refresh, retry])
+  const readList = useCallback(() => memorySnapshots({ agentId, projectId, sessionId }), [agentId, projectId, sessionId])
+  const { data, loading, error, retry } = useAsyncRead(readList, { revision: refresh, reportError: errorText })
+  const list = data ?? []
+  const [choice, setChoice] = useState<{ list: typeof data; turn: string; initialTurn: string } | null>(null)
+  const selected = choice && choice.list === data && choice.initialTurn === initialTurn ? choice.turn
+    : list.some(s => s.turnId === initialTurn) ? initialTurn : list[0]?.turnId ?? ''
+  const readDetail = useCallback(() => memorySnapshot(selected), [selected])
+  const { data: detail, loading: detailLoading, error: detailError } = useAsyncRead(
+    selected ? readDetail : null, { reportError: errorText },
+  )
   const current = new Map(items.map(i => [i.id, i]))
   return <section className="mem-replay">
-    <div className="mem-section-heading"><div><h3>执行记录</h3><p className="mem-muted">最近 100 份快照，可对照模型实际收到的内容。</p></div><MemoryButton onClick={() => setRetry(v => v + 1)}>重读回放</MemoryButton></div>
-    {loading ? <p role="status">正在读取快照索引…</p> : error ? <p role="alert" className="mem-error">{error}</p> : !list.length ? <div className="mem-empty">此范围还没有保存的快照。实际执行后再来观察；浏览页面不会生成快照。</div> : <div className="mem-replay-layout"><nav className="mem-snapshot-list scrollbar-slim" aria-label="执行记录">{list.map(s => <button key={s.turnId} className={s.turnId === selected ? 'is-selected' : ''} onClick={() => setSelected(s.turnId)} aria-pressed={s.turnId === selected}><strong>{agentNames.get(s.agentId || 'builtin') ?? s.agentId ?? '内置 Agent'} · {s.turnId}</strong><span>{time(s.builtAt)}</span><span>{s.itemCount} 条记忆 · {s.workCount ?? '未知'} 条工作项</span><small>{s.complete ? '完整启动快照' : '缺少完整快照'} · {s.projectId ? projectNames.get(s.projectId) ?? s.projectId : '无项目'}</small></button>)}</nav>
+    <div className="mem-section-heading"><div><h3>执行记录</h3><p className="mem-muted">最近 100 份快照，可对照模型实际收到的内容。</p></div><MemoryButton onClick={retry}>重读回放</MemoryButton></div>
+    {loading ? <p role="status">正在读取快照索引…</p> : error ? <p role="alert" className="mem-error">{error}</p> : !list.length ? <div className="mem-empty">此范围还没有保存的快照。实际执行后再来观察；浏览页面不会生成快照。</div> : <div className="mem-replay-layout"><nav className="mem-snapshot-list scrollbar-slim" aria-label="执行记录">{list.map(s => <button key={s.turnId} className={s.turnId === selected ? 'is-selected' : ''} onClick={() => setChoice({ list: data, turn: s.turnId, initialTurn })} aria-pressed={s.turnId === selected}><strong>{agentNames.get(s.agentId || 'builtin') ?? s.agentId ?? '内置 Agent'} · {s.turnId}</strong><span>{time(s.builtAt)}</span><span>{s.itemCount} 条记忆 · {s.workCount ?? '未知'} 条工作项</span><small>{s.complete ? '完整启动快照' : '缺少完整快照'} · {s.projectId ? projectNames.get(s.projectId) ?? s.projectId : '无项目'}</small></button>)}</nav>
       <div className="mem-replay-detail">{detailLoading ? <p role="status">正在读取该执行的留痕…</p> : detailError ? <p role="alert" className="mem-error">{detailError}</p> : detail && <>
         <div className="mem-section-heading"><h3>执行 {detail.summary.turnId}</h3><span className="mem-tag">水位 {detail.summary.watermark}</span></div>
         <p className="mem-muted">{time(detail.summary.builtAt)} · 普通预算用量 {detail.summary.budgetTokens} token（不含豁免保护条目，非请求总 token）</p>

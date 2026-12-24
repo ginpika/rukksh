@@ -45,14 +45,20 @@ public class MemoryIngest {
         if(!ScopeGuard.allowWrite(props,scope,"MemoryIngest.tap")) return;
         if(access!=null && !access.currentConversation(scope)) return;
         if (!session.equals(scope.sessionId())) return;
-        if (conversation != null) conversation.capture(scope, user, refs);
+        boolean personal = conversation != null && conversation.capture(scope, user, refs);
         refs=MemoryTime.anchor(refs,props.getTimeZone());
         String clippedAssistant = assistant == null ? "" : assistant.strip();
         if (clippedAssistant.length() > ASSISTANT_INGEST_CLIP) {
             clippedAssistant = clippedAssistant.substring(0, ASSISTANT_INGEST_CLIP) + "…";
         }
         String text="【用户】"+user.strip()+(clippedAssistant.isEmpty()?"":"\n【助手】"+clippedAssistant);
-        jobs.enqueue(scope,text,refs,false,props.getIdleMs());
+        boolean immediate = personal && props.isPersonalMode() && props.isRealtimeProfile();
+        String group = jobs.enqueue(scope, text, refs, false, immediate ? 1000 : props.getIdleMs());
+        if (immediate && !group.isBlank() && scanner != null && !scanner.isShutdown()) {
+            scanner.schedule(() -> {
+                if (props.isEnabled()) work.execute(() -> flush(group));
+            }, 1, TimeUnit.SECONDS);
+        }
     }
     public void tapExec(String title,String output) { tapExec(null,title,output); }
     public void tapExec(MemoryExec explicit,String title,String output) {

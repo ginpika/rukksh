@@ -1,5 +1,5 @@
 import type { ITheme } from '@xterm/xterm'
-import { isDark, mix, readableText } from '../../theme/color'
+import { isDark, mix, readableText } from '../../color'
 
 export function terminalTheme(vars: Record<string, string>): ITheme {
   const background = vars['--c-bg'], foreground = vars['--c-fg'], accent = vars['--c-accent']

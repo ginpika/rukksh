@@ -28,24 +28,26 @@ public class ConversationMemory {
     }
 
     @Transactional
-    public void capture(MemoryExec exec, String input, String refs) {
+    /** 返回是否为经过来源核验、可参与个人画像提炼的普通单聊。 */
+    public boolean capture(MemoryExec exec, String input, String refs) {
         if (!props.isEnabled() || exec.human() || exec.surface() != MemorySurface.CHAT
                 || exec.sessionId() == null || exec.sessionId().isBlank()
-                || exec.identityOrInferred() != MemoryIdentity.REAL) return;
+                || exec.identityOrInferred() != MemoryIdentity.REAL) return false;
         String quote = MemoryEvidence.userQuote(refs, input);
         var sources = MemoryEvidence.references(quote);
-        if (sources.size() != 1 || !retractions.current(refs)) return;
+        if (sources.size() != 1 || !retractions.current(refs)) return false;
         String ref = sources.iterator().next();
-        if (!ref.matches("chat_message:[1-9][0-9]*")) return;
+        if (!ref.matches("chat_message:[1-9][0-9]*")) return false;
         long message = Long.parseLong(ref.substring("chat_message:".length()));
         long now = System.currentTimeMillis();
         long observed = MemoryEvidence.latestObservation(quote);
-        if (observed <= 0 || observed > now) return;
+        if (observed <= 0 || observed > now) return false;
         String mode = access.inputMode(exec, message, input, observed);
-        if (mode == null) return;
+        if (mode == null) return false;
         long ttl = props.getWork().getTtlMs();
         long expiry = observed + (ttl > 0 ? Math.min(DAY, ttl) : DAY);
-        if (expiry <= now) return;
+        if (expiry <= now) return false;
         work.rememberInput(exec, message, input, expiry);
+        return "ai".equals(mode) && exec.projectId() == null;
     }
 }

@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { ApiError } from '../api/client'
 import { terminalError, type TerminalView } from '../api/terminal'
-import { useThemeState } from '../theme/store'
+import { useAppearance } from '../appearance'
 import { Button } from './ui'
 import { terminalTheme } from './terminal/terminalTheme'
 import './terminal/session.css'
@@ -21,7 +21,7 @@ function readTerminalTheme(host: HTMLElement) {
 
 export default function TerminalSession({ scope, terminal, active, onExit, connect: openConnection, shellName = 'Shell' }: { scope: string; terminal: TerminalView; active: boolean; onExit: (id: string, error?: string) => void; connect: (scope: string, id: string, after: number) => Promise<WebSocket>; shellName?: string }) {
   const host = useRef<HTMLDivElement>(null), instance = useRef<Terminal | null>(null)
-  const { vars } = useThemeState()
+  const { scheme } = useAppearance()
   const [error, setError] = useState(''), [status, setStatus] = useState(`正在连接 ${shellName}…`), [retry, setRetry] = useState(0)
   useEffect(() => {
     if (!host.current) return
@@ -101,7 +101,7 @@ export default function TerminalSession({ scope, terminal, active, onExit, conne
   }, [scope, terminal.id, terminal.title, retry, onExit, openConnection, shellName])
   useLayoutEffect(() => {
     if (host.current && instance.current) instance.current.options.theme = readTerminalTheme(host.current)
-  }, [vars])
+  }, [scheme])
   useEffect(() => { if (active && document.activeElement?.getAttribute('role') !== 'tab') instance.current?.focus() }, [active, retry])
   return <div className="coding-terminal-session"><div className="coding-terminal-emulator" ref={host} /><div className="coding-terminal-state"><span role="status">{status}</span>{error && <><span role="alert">{error}</span><Button size="sm" variant="quiet" onClick={() => setRetry(value => value + 1)}>重新连接</Button></>}</div></div>
 }

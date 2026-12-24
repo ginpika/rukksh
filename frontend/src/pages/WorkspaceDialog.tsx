@@ -3,8 +3,16 @@ import { BRAND } from '../branding'
 import type { TerminalTarget, TerminalTargetRequest } from '../api/client'
 import { AppIcon } from '../components/AppIcon'
 import FloatWindow from '../components/FloatWindow'
-import { Field, INPUT, Select, linesToPatterns } from '../components/formKit'
+import { Field, INPUT, Select } from '../components/formKit'
 import './workspaceDialog.css'
+
+/** 规则清单 ↔ 多行文本（一行一条正则；空行忽略） */
+function linesToPatterns(text: string): string[] {
+  return text
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
 
 const MONO_INPUT = `${INPUT} workspace-dialog__mono`
 

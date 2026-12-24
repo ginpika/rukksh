@@ -28,14 +28,7 @@ try {
     const context = await browser.newContext({ viewport: variant.viewport, deviceScaleFactor: 2 })
     await context.addInitScript(({ schemeMode }) => {
       window.__RUKKSH_LOCAL_TOKEN__ = 'fixture-token'
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-        v: 4,
-        themeId: 'astrolabe',
-        schemeMode,
-        override: { seed: {} },
-        mono: { sidebar: false, hideChrome: true },
-        astrolabe: { hideChrome: false, material: 'paper' },
-      }))
+      localStorage.setItem('rukksh.appearance', schemeMode)
     }, variant)
 
     const errors = []

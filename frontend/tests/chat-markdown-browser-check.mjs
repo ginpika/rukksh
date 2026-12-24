@@ -69,9 +69,9 @@ const xmlReply = [
 const xmlUserText = '<jp>用户原文</jp><zh>保持原样</zh>'
 const fixture = `import React from 'react'; import {createRoot} from 'react-dom/client';
 import ChatMarkdown from '/src/components/ChatMarkdown';
-import {initTheme} from '/src/theme/store'; import '/src/index.css';
+import {initAppearance} from '/src/appearance'; import '/src/index.css';
 import '/src/components/rukkshAppearance.css'; import '/src/pages/agent/agent.css';
-initTheme(); createRoot(document.getElementById('root')).render(<main className="p-4 font-sans text-md leading-relaxed text-fg bg-bg">
+initAppearance(); createRoot(document.getElementById('root')).render(<main className="p-4 font-sans text-md leading-relaxed text-fg bg-bg">
 <section id="answer"><ChatMarkdown content={${JSON.stringify(content)}}/></section>
 <section id="user"><ChatMarkdown content={${JSON.stringify(userText)}} onBubble/></section>
 <section id="home-surface" className="rukksh-surface mt-6 rounded-xl p-6">

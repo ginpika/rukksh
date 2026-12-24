@@ -1,44 +1,20 @@
-/* ============================================================================
- * 桌面框架样式 —— 无边框窗口的自绘外壳（见 DesktopFrame.tsx）
- *
- * 外壳保留 12px 圈、20px 圆角和 88px 菜单栏；颜色跟随明暗主题。
- * 标题栏、身份胶囊与菜单栏使用同一组纯色，避免外壳与应用内容割裂。
- *
- * 本文件是「无层（unlayered）」规则：需要压过 utilities 层的少数几处（外壳根元素的
- * h-screen → 填满主视图、.df-chip 压住 UserMenu 的默认底色）依赖这一点，改动时勿加 @layer。
- * ========================================================================= */
-
-/* 窗口本身是透明的（见 desktop/src/main.rs 的 .transparent(true)），桌面从外壳的圆角外与
-   那一圈亚克力里透出来。所以页面不铺「壁纸」，只把底下的桌面让出来 */
+/* 桌面窗口使用系统控件或悬浮按钮，所有页面铺满窗口。 */
 body[data-df] {
   background: transparent;
 }
 
 .df {
   /* 结构常数不变；默认浅色配色，深档见下方 data-scheme 覆盖。 */
-  --df-pad: 12px;
-  --df-gap: 10px;
   --df-radius: 20px;
-  --df-rail-w: 88px;
   --df-chrome: #f6f8fa;
   --df-chrome-hover: #eaeef2;
   --df-ink: #1f2328;
   --df-ink-dim: #59636e;
-  --df-ink-mute: #59636e;
-  --df-line: #d1d9e0;
   --df-edge-line: rgba(15, 15, 15, 0.12);
-  --df-accent: var(--c-accent, #1f883d);
-  --df-accent-soft: var(--c-accent-soft, #dafbe1);
-  --df-frame: #eaeef2;
-  --df-shadow-card: 0 0 0 1px var(--df-line);
-  --df-shadow-chip: none;
 
   position: relative;
   display: flex;
-  gap: var(--df-gap);
-  height: 100vh;
-  padding: var(--df-pad);
-  /* 外壳圆角与内部两个容器完全一致；圆角外露出桌面 */
+  height: 100dvh;
   border-radius: var(--df-radius);
   overflow: hidden;
 }
@@ -48,10 +24,7 @@ body[data-df] {
   --df-chrome-hover: #24292e;
   --df-ink: #e6edf3;
   --df-ink-dim: #a0a9b2;
-  --df-ink-mute: #a0a9b2;
-  --df-line: #2c3236;
   --df-edge-line: rgba(255, 255, 255, 0.14);
-  --df-frame: #0d0f10;
 }
 
 /* 无边框窗口在浅色主界面下边缘与白色背景难以区分：非最大化时在最顶层补一圈 1px 细描边，
@@ -66,106 +39,8 @@ body[data-df] {
   pointer-events: none;
 }
 
-/* 最底层使用纯色窗缘；不叠加渐变或光晕。 */
-.df__acrylic {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border-radius: var(--df-radius);
-  background: var(--df-frame);
-}
-
-/* macOS 使用原生系统窗口（自带圆角、阴影与细描边），不再在页面层裁圆角或叠一层假边框。 */
-.df.df--mac,
-.df.df--mac .df__acrylic {
-  border-radius: 0;
-}
-.df.df--mac::after,
-.df.df--mac:not(.df--maximized)::after {
-  content: none;
-}
-
-/* 兼容外框路由（/search、/memory/ops）在 macOS 非全屏下为原生红绿灯让出左上角栏顶空间。 */
-.df--mac:not(.df--frameless):not(.df--fullscreen) .df__rail {
-  padding-top: 42px;
-}
-.df--mac:not(.df--frameless):not(.df--fullscreen) .df__menu {
-  margin-top: 24px;
-}
-
-/* ------------------------------------------------ 左：菜单栏（88px 独立圆角容器） */
-
-.df__rail {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  align-items: center;
-  width: var(--df-rail-w);
-  padding: 16px 0 18px;
-  border-radius: var(--df-radius);
-  background: var(--df-chrome);
-  box-shadow: var(--df-shadow-card);
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-/* 品牌标：白色圆底 + 深色 logo（logo 图本身是深色 + 透明底，不用再上色） */
-.df__brand {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 64px;
-  height: 64px;
-  border-radius: 20px;
-  background: #fff;
-}
-.df__brand img {
-  width: 46px;
-  height: 46px;
-}
-
-/* 导航项多于一屏时自身滚动，不撑破菜单栏 */
-.df__menu {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  margin-top: 42px;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.df__item {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  color: var(--df-ink-mute);
-  transition:
-    background 150ms ease,
-    color 150ms ease;
-}
-.df__item:hover {
-  background: var(--df-chrome-hover);
-  color: var(--df-ink);
-}
-.df__item[aria-current='page'] {
-  background: var(--df-accent-soft);
-  color: var(--df-accent);
-}
-.df__icon {
-  width: 20px;
-  height: 20px;
-}
-
-/* ------------------------------------------- 右：主视图（独立圆角容器） */
+.df.df--mac { border-radius: 0; }
+.df.df--mac::after { content: none; }
 
 .df__stage {
   position: relative;
@@ -174,42 +49,39 @@ body[data-df] {
   flex: 1;
   flex-direction: column;
   min-width: 0;
-  border-radius: var(--df-radius);
   overflow: hidden;
   /* 主视图底色跟随应用主题。 */
   background: var(--c-bg);
-  box-shadow: var(--df-shadow-card);
 }
 
-/* 标题栏：一行 = 左侧拖拽区 + 身份胶囊 + 窗口按钮。
-   与引导页同构：拖拽区是按钮的同层前兄弟，不覆盖按钮 */
 .df__titlebar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  height: 48px;
-  padding: 0 12px 0 8px;
-  border-bottom: 1px solid var(--df-line);
-  background: var(--df-chrome);
-  color: var(--df-ink);
+  position: absolute;
+  z-index: 40;
+  inset: 0 0 auto;
+  height: 0;
+  pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
 }
 .df__drag {
-  flex: 1;
-  align-self: stretch;
+  position: absolute;
+  top: 0;
+  right: 136px;
+  left: 100px;
+  height: 10px;
+  pointer-events: auto;
 }
 .df__win {
+  position: absolute;
+  top: 15px;
+  right: 16px;
   display: flex;
   align-items: center;
   gap: 8px;
+  pointer-events: auto;
 }
 
-/* 窗口按钮使用外壳纯色，hover 提亮一档。
-   .df__toolbtn 是标题栏里的工具钮（隐藏顶栏时挪来的主题按钮），与窗口按钮同风格 */
-.df__wbtn,
-.df__toolbtn {
+.df__wbtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -218,15 +90,13 @@ body[data-df] {
   border: 0;
   border-radius: 50%;
   background: var(--df-chrome);
-  box-shadow: var(--df-shadow-chip);
   color: var(--df-ink-dim);
   cursor: pointer;
   transition:
     background 150ms ease,
     color 150ms ease;
 }
-.df__wbtn:hover,
-.df__toolbtn:hover {
+.df__wbtn:hover {
   background: var(--df-chrome-hover);
   color: var(--df-ink);
 }
@@ -238,49 +108,6 @@ body[data-df] {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.df__toolbtn svg {
-  width: 16px;
-  height: 16px;
-}
-
-/* 身份胶囊由 UserMenu 的 chip 档挂上这个类。 */
-.df-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 260px;
-  height: 32px;
-  padding: 0 14px 0 8px;
-  border: 0;
-  border-radius: 16px;
-  background: var(--df-chrome);
-  box-shadow: inset 0 0 0 1px var(--df-line);
-  color: var(--df-ink);
-  font: inherit;
-  font-size: 13px;
-  letter-spacing: 0.4px;
-  transition: background 150ms ease;
-}
-.df-chip:hover {
-  background: var(--df-chrome-hover);
-}
-/* 胶囊里的头像位（与引导页 .avatar.sm 同值） */
-.df-chip .df-chip__avatar {
-  width: 20px;
-  height: 20px;
-  font-size: 12px;
-  background: var(--df-chrome-hover);
-  color: var(--df-ink-dim);
-}
-.df-chip__name {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* 页面内容：外壳（shell）渲染在这一格。
-   外壳根元素按整屏写死 h-screen，在这里要改成填满主视图 —— 无层规则压得住
-   utilities 层，故不必去改三套 shell */
 .df__view {
   position: relative;
   flex: 1;
@@ -291,94 +118,58 @@ body[data-df] {
   height: 100%;
 }
 
-/* Standalone pages (conversation, Dashboard and tool pages) fill the window without
-   an outer bezel or second title bar; only window drag/controls float over their header. */
-.df.df--maximized,
-.df.df--maximized .df__acrylic {
+.df.df--maximized {
   border-radius: 0;
 }
-.df--frameless {
-  --df-pad: 0px;
-  --df-gap: 0px;
-  height: 100dvh;
-}
-.df--frameless .df__stage {
-  border-radius: 0;
-  box-shadow: none;
-}
-.df--frameless .df__titlebar {
-  position: absolute;
-  z-index: 40;
-  inset: 0 0 auto;
-  height: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  pointer-events: none;
-}
-.df--frameless .df__drag {
-  position: absolute;
-  top: 0;
-  right: 136px;
-  left: 100px;
-  height: 10px;
-  pointer-events: auto;
-}
-.df--frameless .df__win {
-  position: absolute;
-  top: 15px;
-  right: 16px;
-  pointer-events: auto;
-}
-.df--frameless :is(.sl-page__header, .coding-toolbar) {
+.df :is(.sl-page__header, .coding-toolbar) {
   user-select: none;
   -webkit-user-select: none;
 }
-.df--frameless .coding-studio.is-fullscreen {
+.df .coding-studio.is-fullscreen {
   z-index: 35;
 }
-.df--frameless:not(.df--maximized):not(.df--mac) .coding-studio.is-fullscreen {
+.df:not(.df--maximized):not(.df--mac) .coding-studio.is-fullscreen {
   border-radius: var(--df-radius);
 }
-.df--frameless:not(.df--mac) .sl-chat__header {
+.df:not(.df--mac) .sl-chat__header {
   padding-right: 136px;
 }
-.df--frameless:not(.df--mac) .sl-page__header > .sl-appearance {
+.df:not(.df--mac) .sl-page__header > .sl-appearance {
   margin-right: 112px;
 }
-.df--frameless:not(.df--mac) .coding-toolbar {
+.df:not(.df--mac) .coding-toolbar {
   padding-right: 138px;
 }
 /* macOS 使用原生红绿灯（Unified 样式：x=19..79, y=19..33, center_y=26px），页面只需让出左上角区域。 */
-.df--frameless.df--mac .df__drag {
+.df.df--mac .df__drag {
   right: 12px;
 }
-.df--frameless.df--mac.df--fullscreen .df__drag {
+.df.df--mac.df--fullscreen .df__drag {
   left: 12px;
 }
-.df--frameless.df--mac:not(.df--fullscreen) .sl-agents__head {
+.df.df--mac:not(.df--fullscreen) .sl-agents__head {
   padding-top: 8px;
   padding-bottom: 16px;
 }
-.df--frameless.df--mac .sl-agents__close {
+.df.df--mac .sl-agents__close {
   margin-left: 78px;
 }
-.df--frameless.df--mac.df--fullscreen .sl-agents__close {
+.df.df--mac.df--fullscreen .sl-agents__close {
   margin-left: 0;
 }
-.df--frameless.df--mac:not(.df--fullscreen) .sl-chat:not(.is-sidebar-open) .sl-chat__header {
+.df.df--mac:not(.df--fullscreen) .sl-chat:not(.is-sidebar-open) .sl-chat__header {
   padding-left: 100px;
 }
-.df--frameless.df--mac .sl-page__back {
+.df.df--mac .sl-page__back {
   margin-left: 76px;
 }
-.df--frameless.df--mac.df--fullscreen .sl-page__back {
+.df.df--mac.df--fullscreen .sl-page__back {
   margin-left: 0;
 }
-.df--frameless.df--mac .coding-toolbar {
+.df.df--mac .coding-toolbar {
   padding-left: 100px;
 }
-.df--frameless.df--mac.df--fullscreen .coding-toolbar {
+.df.df--mac.df--fullscreen .coding-toolbar {
   padding-left: clamp(.375rem, 2vw, 1.25rem);
 }
 

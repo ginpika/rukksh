@@ -1,8 +1,9 @@
 import { AppIcon } from '../../components/AppIcon'
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { ModelView, WorkspaceDirView, WorkspaceFileView } from '../../api/client'
+import { useAsyncRead } from '../../components/useAsyncRead'
+import type { ModelView } from '../../api/client'
 import { listProjectWorkspaceBindings, type ProjectWorkspaceBinding } from '../../api/groups'
 import { acceptCodingChanges, cancelCodingRun, codingDiff, codingError, codingProjectFile, codingProjectFiles, resumeCodingRun, startCodingRun, steerCodingRun, type CodingAgent, type CodingCapabilities, type CodingDiff, type CodingEvent, type CodingProject, type CodingRun } from '../../api/coding'
 import { Button } from '../../components/ui'
@@ -79,14 +80,9 @@ type Props = {
 }
 
 const FileTree = memo(function ProjectFileTree({ projectId, path = '.', runId, revision, active, onOpen, depth = 0 }: { projectId: string; path?: string; runId?: string; revision: number | string; active: string; onOpen: (path: string) => void; depth?: number }) {
-  const [view, setView] = useState<WorkspaceDirView | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [error, setError] = useState('')
-  useEffect(() => {
-    let stopped = false; setError('')
-    void codingProjectFiles(projectId, path, runId).then(result => { if (!stopped) setView(result) }).catch(e => { if (!stopped) setError(codingError(e)) })
-    return () => { stopped = true }
-  }, [projectId, path, runId, revision])
+  const read = useCallback(() => codingProjectFiles(projectId, path, runId), [projectId, path, runId])
+  const { data: view, error } = useAsyncRead(read, { revision, reportError: codingError, keepPrevious: true })
   if (error) return <p className="coding-tree-note" role="alert">{error}</p>
   if (!view) return <p className="coding-tree-note">读取文件…</p>
   if (!view.entries.length) return depth === 0 ? <p className="coding-tree-note">项目目录为空。从右侧描述你想创建的内容。</p> : <p className="coding-tree-note" style={{ paddingLeft: depth * 14 + 24 }}>空目录</p>
@@ -113,9 +109,6 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
   const [greeting, setGreeting] = useState(() => randomGreeting())
   const memberHintId = useId()
   const [transcript, setTranscript] = useState<TranscriptView>(() => { const saved = localStorage.getItem('rukksh.coding.transcript'); return saved === 'normal' || saved === 'verbose' ? saved : 'thinking' })
-  const [diff, setDiff] = useState<CodingDiff | null>(null)
-  const [diffError, setDiffError] = useState('')
-  const [diffLoading, setDiffLoading] = useState(false)
   const [view, setView] = useState<'code' | 'diff'>('code')
   const [projectTabActive, setProjectTabActive] = useState(false)
   const showProjectPicker = !!projectPicker && projectTabActive
@@ -157,9 +150,6 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
   useEffect(() => { saveTerminalLayout(project.id, terminalLayout) }, [project.id, terminalLayout])
   const [filePath, setFilePath] = useState('')
   const [tabs, setTabs] = useState<string[]>([])
-  const [file, setFile] = useState<WorkspaceFileView | null>(null)
-  const [fileError, setFileError] = useState('')
-  const [fileLoading, setFileLoading] = useState(false)
   const [source, setSource] = useState<'origin' | 'copy'>('origin')
   const [revision, setRevision] = useState(0)
   const { input, model, reviewChoice, edit, requestId, started } = useCodingDraft(draftKey, initialDraft, home ? created => {
@@ -170,11 +160,15 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
   const setInput = (input: string) => edit({ input })
   const setModel = (model: string) => edit({ model })
   const [settings, setSettings] = useState(false)
-  const [savedReview, setAutoReview] = useState(() => localStorage.getItem('rukksh.coding.autoReview') !== 'false')
-  const autoReview = reviewChoice?.attempt === (run?.attempt ?? 0) ? reviewChoice.enabled : savedReview
-  const [managedId, setManagedId] = useState('')
-  const managed = !!runId && managedId === runId
-  const [permissionLoading, setPermissionLoading] = useState(!!runId), [permissionError, setPermissionError] = useState(''), [permissionRevision, setPermissionRevision] = useState(0)
+  const [defaultReview, setDefaultReview] = useState(() => localStorage.getItem('rukksh.coding.autoReview') !== 'false')
+  const readPermissions = useCallback(() => codingPermissions(runId), [runId])
+  const permissions = useAsyncRead(runId && !paused ? readPermissions : null, {
+    revision: run?.attempt, reportError: codingError,
+  })
+  const { loading: permissionLoading, error: permissionError } = permissions
+  const autoReview = reviewChoice?.attempt === (run?.attempt ?? 0) ? reviewChoice.enabled
+    : permissions.data?.autoReview ?? defaultReview
+  const managed = !!permissions.data?.projectManaged
   const [acknowledge, setAcknowledge] = useState(false)
   const [reviewedDiff, setReviewedDiff] = useState<CodingDiff | null>(null)
   const [busy, setBusy] = useState(false)
@@ -193,7 +187,7 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
   const confirmElement = useRef<HTMLElement>(null)
   const working = !!run && ACTIVE.has(run.status)
   const [answered, setAnswered] = useState('')
-  const pending = run?.status === 'RUNNING' && !managed && !paused ? pendingCommand(events, run.attempt) : null
+  const pending = run?.status === 'RUNNING' && !managed && !permissionLoading && !permissionError && !paused ? pendingCommand(events, run.attempt) : null
   const decide = (allow: boolean) => void action(async () => {
     if (!pending) return
     await decideCodingCommand(runId, pending.requestId, allow)
@@ -202,37 +196,45 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
   const copyId = source === 'copy' && runId ? runId : undefined
   const selectRun = (id: string) => { if (id !== runId || !id) { if (!id) setInput(''); onSelectRun(id) } }
   const action = async (work: () => Promise<void>) => { if (busy) return; const task = runId; setBusy(true); setError(''); try { await work() } catch (e) { if (selected.current === task) setError(codingError(e)) } finally { setBusy(false) } }
-  useEffect(() => {
-    if (paused) return
-    setPermissionError(''); setPermissionLoading(!!runId)
-    if (!runId) { setAutoReview(localStorage.getItem('rukksh.coding.autoReview') !== 'false'); return }
-    let stopped = false
-    void codingPermissions(runId).then(policy => { if (!stopped) { setAutoReview(policy.autoReview); setManagedId(policy.projectManaged ? runId : '') } }).catch(e => { if (!stopped) setPermissionError(codingError(e)) }).finally(() => { if (!stopped) setPermissionLoading(false) })
-    return () => { stopped = true }
-  }, [runId, permissionRevision, paused, run?.attempt])
-  useEffect(() => {
-    setDiff(null); setDiffError(''); setDiffLoading(false); setReviewedDiff(null)
-    setError(''); setAcknowledge(false); setFollowing(true)
+  // Reset only run-specific UI. File tabs and the project's terminal must stay mounted.
+  const [previousRun, setPreviousRun] = useState({ runId, home })
+  if (previousRun.runId !== runId || previousRun.home !== home) {
+    setPreviousRun({ runId, home })
+    setReviewedDiff(null)
+    setError('')
+    setAcknowledge(false)
+    setFollowing(true)
     if (home) { setSide('agent'); setView('code') }
     if (!runId) setSource('origin')
-  }, [runId, home])
+  }
   useEffect(() => {
     if (run?.id) edit({ model: run.modelId || '', attempt: run.attempt })
   }, [run?.id, run?.attempt, run?.modelId, edit])
   const artifact = run?.artifactHash
   const fileRevision = copyId ? `${revision}:${artifact || ''}` : revision
+  const diffRequest = useMemo(() => !paused && view === 'diff' && runId
+    ? { runId, artifact, revision } : null, [paused, view, runId, artifact, revision])
+  const [comparison, setComparison] = useState<{
+    request: typeof diffRequest; runId: string; diff: CodingDiff | null; error: string
+  } | null>(null)
+  const diffLoading = !!diffRequest && comparison?.request !== diffRequest
+  const displayed = !diffLoading && comparison?.runId === runId ? comparison : null
+  const diff = displayed?.diff ?? null
+  const diffError = displayed?.error ?? ''
   useEffect(() => {
-    if (paused || view !== 'diff' || !runId) return
-    let stopped = false; setDiffError(''); setDiffLoading(true); setDiff(null)
-    void codingDiff(runId).then(result => { if (!stopped) setDiff(result) }).catch(e => { if (!stopped) setDiffError(codingError(e)) }).finally(() => { if (!stopped) setDiffLoading(false) })
-    return () => { stopped = true }
-  }, [view, runId, artifact, revision, paused])
-  useEffect(() => {
-    setFile(null); setFileError(''); setFileLoading(false); if (!filePath) return
-    let stopped = false; setFileLoading(true)
-    void codingProjectFile(project.id, filePath, copyId).then(result => { if (!stopped) setFile(result) }).catch(e => { if (!stopped) setFileError(codingError(e)) }).finally(() => { if (!stopped) setFileLoading(false) })
-    return () => { stopped = true }
-  }, [project.id, filePath, copyId, fileRevision])
+    if (!diffRequest) return
+    let active = true
+    const { runId } = diffRequest
+    void codingDiff(runId).then(diff => {
+      if (active) setComparison({ request: diffRequest, runId, diff, error: '' })
+    }, reason => {
+      if (active) setComparison({ request: diffRequest, runId, diff: null, error: codingError(reason) })
+    })
+    return () => { active = false }
+  }, [diffRequest])
+  const readFile = useCallback(() => codingProjectFile(project.id, filePath, copyId), [project.id, filePath, copyId])
+  const { data: file, loading: fileLoading, error: fileError } = useAsyncRead(filePath ? readFile : null,
+    { revision: fileRevision, reportError: codingError })
   useLayoutEffect(() => {
     const log = scroll.current
     if (!runId || !following || !log) return
@@ -296,7 +298,8 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
     if (!run || !canReview) return
     const fresh = await codingDiff(run.id)
     if (selected.current !== run.id) return
-    setDiff(fresh); setDiffError(''); selectEditorView('diff'); setSide('files')
+    setComparison({ request: diffRequest, runId, diff: fresh, error: '' })
+    selectEditorView('diff'); setSide('files')
     if (view === 'diff' && !showProjectPicker) {
       if (!diff || diff.artifactHash !== fresh.artifactHash) {
         setError('差异已更新，请重新审阅后再应用')
@@ -509,7 +512,7 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
         <div className="coding-composer-area">
           {!member && <div role="alert" className="coding-inline-error">成员已移除或名册加载失败，无法以此身份发起新任务。</div>}
           {(error || pollError) && <div role="alert" className="coding-inline-error">{error || pollError}</div>}
-          {permissionError && <div role="alert" className="coding-inline-error">权限配置读取失败：{permissionError}<Button size="sm" variant="quiet" onClick={() => setPermissionRevision(value => value + 1)}>重试</Button></div>}
+          {permissionError && <div role="alert" className="coding-inline-error">权限配置读取失败：{permissionError}<Button size="sm" variant="quiet" onClick={permissions.retry}>重试</Button></div>}
           {sessionError && <div role="alert" className="coding-inline-error">会话历史加载失败：{sessionError}</div>}
           {loadError && <div role="alert" className="coding-inline-error">{loadError}{onReload && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void action(onReload)}>重新加载项目配置</Button>}</div>}
           {!project.enabled && <div className="coding-inline-error">项目工作空间不可用，请先检查工作空间连接与启用状态。</div>}
@@ -560,6 +563,7 @@ export default function CodingStudio({ home, draftKey, paused, chatSessionId, me
             autoReview={autoReview} disabled={working || historical || busy || permissionLoading || !!permissionError}
             onReviewChange={enabled => {
               edit({ reviewChoice: { enabled, attempt: run?.attempt ?? 0 } })
+              setDefaultReview(enabled)
               localStorage.setItem('rukksh.coding.autoReview', String(enabled))
             }} onClose={() => setSettings(false)} />}
           </>}

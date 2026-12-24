@@ -1,6 +1,6 @@
 import { useDashboardRoute } from './dashboard/dashboardContext'
 import { AppIcon } from '../components/AppIcon'
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -29,10 +29,6 @@ import './knowledge.css'
 
 /**
  * 文档分析页：三步工作流 —— 选择 Chunk → 知识提取 → Chunk 增强。
- *
- * <p>本页持有工作流时序与全部数据操作；步骤条、状态徽章、空态、面板与表格外壳
- * 全部来自 PageKit —— 于是同一套工作流在 flat 下是「表单式的表格页」、
- * 在 Endfield 下是「切角仪表盘 + 等宽读数」、在 BlueArchive 下是「窄栏卡片流」。
  */
 
 function fmtTime(ts: number): string {
@@ -56,7 +52,7 @@ function DocStatusBadge({ doc }: { doc: DocItem }) {
 
 /**
  * 文档类型标签（摘要生成时 LLM 判定）：取分类色板取色。
- * 这里刻意保留彩色：它是**语义色**（类型区分），不是装饰，所以不并入 kit.Badge 的通用色调。
+ * 这里刻意保留彩色：它是**语义色**（类型区分），不是装饰，所以不并入 Badge 的通用色调。
  */
 const DOC_TYPE_META: Record<DocType, { tip: string; cls: string }> = {
   TECHNICAL: {
@@ -414,7 +410,7 @@ export default function Analyze() {
   const [docs, setDocs] = useState<DocItem[] | null>(null)
   const [docsLoading, setDocsLoading] = useState(true)
   const [docsError, setDocsError] = useState<string | null>(null)
-  const docsRequest = useRef(0)
+  const [docsRevision, setDocsRevision] = useState(0)
   const { params } = useDashboardRoute()
   const requestedDoc = useRef(Number(params.get('doc')))
   /** 展开的文档行（折叠面板；同一时间仅一行展开） */
@@ -434,40 +430,35 @@ export default function Analyze() {
   /** 全文摘要弹窗（可拖动悬浮窗） */
   const [summaryWin, setSummaryWin] = useState<SummaryState | null>(null)
 
-  const loadDocs = useCallback(async () => {
-    const request = ++docsRequest.current
+  const loadDocs = () => {
+    setDocsRevision(value => value + 1)
     setDocsLoading(true)
     setDocsError(null)
-    try {
-      const next = await listDocs()
-      if (request === docsRequest.current) {
-        setDocs(next)
-        const id = requestedDoc.current
-        if (id > 0 && next.some(doc => doc.id === id)) {
-          requestedDoc.current = 0
-          setStep(1)
-          setOpenDocs({ [id]: true })
-          const rows = await listDocChunks(id)
-          if (request === docsRequest.current) setChunksCache(prev => ({ ...prev, [id]: rows }))
-        }
+  }
+  useEffect(() => {
+    let active = true
+    void listDocs().then(async next => {
+      if (!active) return
+      setDocs(next)
+      const id = requestedDoc.current
+      if (id > 0 && next.some(doc => doc.id === id)) {
+        requestedDoc.current = 0
+        setStep(1)
+        setOpenDocs({ [id]: true })
+        const rows = await listDocChunks(id)
+        if (active) setChunksCache(prev => ({ ...prev, [id]: rows }))
       }
-    } catch (e: unknown) {
-      if (request !== docsRequest.current) return
+    }).catch((e: unknown) => {
+      if (!active) return
       const loginUrl = loginUrlOf(e)
       if (loginUrl) {
         window.location.assign(loginUrl)
         return
       }
       setDocsError(e instanceof Error ? e.message : String(e))
-    } finally {
-      if (request === docsRequest.current) setDocsLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadDocs()
-    return () => { docsRequest.current++ }
-  }, [loadDocs])
+    }).finally(() => { if (active) setDocsLoading(false) })
+    return () => { active = false }
+  }, [docsRevision, setStep])
 
   /** 展开文档行时惰性拉取其 chunk（未缓存才请求） */
   const fetchChunks = (docId: number) => {
@@ -542,7 +533,7 @@ export default function Analyze() {
         ...prev,
         [chunk.docId]: (prev[chunk.docId] ?? []).filter((c) => c.id !== chunk.id),
       }))
-      void loadDocs()
+      loadDocs()
     } catch (e: unknown) {
       const loginUrl = loginUrlOf(e)
       if (loginUrl) {
@@ -589,7 +580,7 @@ export default function Analyze() {
       if (openDocs[doc.id]) {
         fetchChunks(doc.id)
       }
-      void loadDocs()
+      loadDocs()
     } catch (e: unknown) {
       const loginUrl = loginUrlOf(e)
       if (loginUrl) {
@@ -609,7 +600,7 @@ export default function Analyze() {
     try {
       const r = await summarizeDoc(doc.id)
       setSummaryWin({ doc, loading: false, contextualizing: r.contextualizing })
-      void loadDocs()
+      loadDocs()
     } catch (e: unknown) {
       const loginUrl = loginUrlOf(e)
       if (loginUrl) {
@@ -648,7 +639,7 @@ export default function Analyze() {
       const r = await summarizeDoc(doc.id)
       setSummaryPending(null)
       enter(r.contextualizing, r.docType)
-      void loadDocs()
+      loadDocs()
     } catch (e: unknown) {
       setSummaryPending(null)
       const loginUrl = loginUrlOf(e)
@@ -682,7 +673,7 @@ export default function Analyze() {
       setEnhanceCtx(extractCtx)
     }
     setStep(3)
-    void loadDocs()
+    loadDocs()
   }
 
   /** 从步骤 2 返回选择：刷新该 chunk 所属文档的 chunk 缓存与统计（提取提交/增强可能已改变状态） */
@@ -698,7 +689,7 @@ export default function Analyze() {
         fetchChunks(docId)
       }
     }
-    void loadDocs()
+    loadDocs()
     setStep(1)
   }
 
@@ -722,7 +713,7 @@ export default function Analyze() {
       {/* 步骤 1：选择 Chunk */}
       {step === 1 && (
         <div className="kn-stack" style={{ gap: '1rem' }}>
-          <LoadState loading={docsLoading} error={docsError} hasData={docs !== null} onRetry={() => void loadDocs()} label="文档列表" />
+          <LoadState loading={docsLoading} error={docsError} hasData={docs !== null} onRetry={() => loadDocs()} label="文档列表" />
           <div className="kn-toolbar kn-toolbar--flush">
             <p className="kn-hint">文档发布后按 markdown 标题与段落自动分块（约 500~800 字，最长 1200），超长段落由 AI 语义切分，chunk 初始状态为「未分析」。</p>
             <div className="kn-toolbar__right">

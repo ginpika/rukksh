@@ -1,5 +1,5 @@
 /* Rukksh PWA Service Worker: network-first navigation with offline fallback, cache-first immutable assets, zero API interception. */
-const CACHE_NAME = 'rukksh-pwa-v1'
+const CACHE_NAME = 'rukksh-pwa-v2'
 const MAX_ASSET_ENTRIES = 80
 
 const OFFLINE_HTML = `<!doctype html>
@@ -65,7 +65,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))))
+      .then(keys => Promise.all(keys.filter(key => key.startsWith('rukksh-pwa-') && key !== CACHE_NAME).map(key => caches.delete(key))))
       .then(() => self.clients.claim()),
   )
 })

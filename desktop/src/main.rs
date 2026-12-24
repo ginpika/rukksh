@@ -59,9 +59,8 @@ const ENTER_VEIL_JS: &str = r#"(function () {
 
   var dark = false;
   try {
-    var raw = localStorage.getItem('rukksh.theme.v4') ?? localStorage.getItem('minis.theme.v4');
-    var parsed = raw ? JSON.parse(raw) : null;
-    if (parsed && parsed.scheme) dark = parsed.scheme === 'dark';
+    var mode = localStorage.getItem('rukksh.appearance');
+    if (mode === 'dark' || mode === 'light') dark = mode === 'dark';
     else if (document.documentElement.dataset.scheme) dark = document.documentElement.dataset.scheme === 'dark';
     else dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   } catch (e) {

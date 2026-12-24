@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { ApiError, requestJson } from '../api/client'
-import { usePageKit } from '../kit'
+import { Field as EmbeddedField } from './PageElements'
+import { Field as SettingsField, Panel } from './SettingsFields'
 import { Select } from './formKit'
 import FloatWindow from './FloatWindow'
 import Toast, { type ToastKind } from './Toast'
 import { useConfirmDialog } from './useConfirmDialog'
-import { btnDanger, btnPrimary, miniBtn } from './ui'
+import { btnDanger, btnPrimary, miniBtn } from './buttonStyles'
 
 export type TtsEndpoint = { id: string; name: string; baseUrl: string; apiKey: string }
 export type TtsProfile = { id: string; name: string; endpointId: string; model: string; referenceId: string; parameters: Record<string, unknown> }
@@ -23,7 +24,7 @@ function errorMessage(e: unknown): string {
 }
 
 export default function TtsPanel({ agentId, embedded = false }: { agentId?: string; embedded?: boolean }) {
-  const kit = usePageKit()
+  const Field = embedded ? EmbeddedField : SettingsField
   const [view, setView] = useState<View>({ endpoints: [], profiles: [], defaultProfileId: null })
   const [selected, setSelected] = useState('')
   const [draft, setDraft] = useState<TtsProfile | null>(null)
@@ -119,9 +120,9 @@ export default function TtsPanel({ agentId, embedded = false }: { agentId?: stri
           refresh(await requestJson<View>('/api/settings/tts/endpoints' + (endpointDraft.id ? '/' + endpointDraft.id : ''), { method: endpointDraft.id ? 'PUT' : 'POST', body: JSON.stringify(endpointDraft) }))
           setEndpointDraft(null)
         }) }}>
-          {(['name', 'baseUrl', 'apiKey'] as const).map(key => <kit.Field key={key} label={{ name: '端点名称', baseUrl: 'Base URL', apiKey: 'API Key' }[key]}>
+          {(['name', 'baseUrl', 'apiKey'] as const).map(key => <Field key={key} label={{ name: '端点名称', baseUrl: 'Base URL', apiKey: 'API Key' }[key]}>
             <input required disabled={busy} autoFocus={key === 'name'} type={key === 'apiKey' ? 'password' : 'text'} value={endpointDraft[key]} onChange={e => setEndpointDraft({ ...endpointDraft, [key]: e.target.value })} />
-          </kit.Field>)}
+          </Field>)}
           <div className="flex justify-end gap-2"><button type="button" className={miniBtn} disabled={busy || !endpointDraft.baseUrl.trim() || !endpointDraft.apiKey.trim()} onClick={() => void testEndpoint(endpointDraft, true)}>{testing === 'draft' ? '测试中…' : '测试'}</button><button type="button" className={miniBtn} disabled={busy} onClick={() => setEndpointDraft(null)}>取消</button><button type="submit" className={btnPrimary()} disabled={busy}>保存端点</button></div>
         </form>
       </FloatWindow>}
@@ -132,15 +133,15 @@ export default function TtsPanel({ agentId, embedded = false }: { agentId?: stri
           refresh(await requestJson<View>('/api/settings/tts' + (draft.id ? '/' + draft.id : ''), { method: draft.id ? 'PUT' : 'POST', body: JSON.stringify({ ...draft, parameters: parsed }) }))
           setDraft(null)
         }) }}>
-          <kit.Field label="档案名称"><input required autoFocus disabled={busy} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></kit.Field>
+          <Field label="档案名称"><input required autoFocus disabled={busy} value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
           <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
-            <kit.Field label="API 端点" wrap={false} className="min-w-0"><Select label="API 端点" disabled={busy} searchable value={draft.endpointId} onChange={endpointId => setDraft({ ...draft, endpointId })} options={view.endpoints.map(e => ({ value: e.id, label: e.name }))} /></kit.Field>
-            <kit.Field label="合成模型" className="min-w-0"><input required disabled={busy} value={draft.model} onChange={e => setDraft({ ...draft, model: e.target.value })} /></kit.Field>
+            <Field label="API 端点" wrap={false} className="min-w-0"><Select label="API 端点" disabled={busy} searchable value={draft.endpointId} onChange={endpointId => setDraft({ ...draft, endpointId })} options={view.endpoints.map(e => ({ value: e.id, label: e.name }))} /></Field>
+            <Field label="合成模型" className="min-w-0"><input required disabled={busy} value={draft.model} onChange={e => setDraft({ ...draft, model: e.target.value })} /></Field>
           </div>
-          <kit.Field label="语音模型 ID（reference_id）"><input required disabled={busy} value={draft.referenceId} onChange={e => setDraft({ ...draft, referenceId: e.target.value })} /></kit.Field>
-          <kit.Field label="合成参数（JSON）" hint="可设置 temperature、top_p、prosody.speed / volume、format 等 Fish Audio 参数。">
+          <Field label="语音模型 ID（reference_id）"><input required disabled={busy} value={draft.referenceId} onChange={e => setDraft({ ...draft, referenceId: e.target.value })} /></Field>
+          <Field label="合成参数（JSON）" hint="可设置 temperature、top_p、prosody.speed / volume、format 等 Fish Audio 参数。">
             <textarea rows={10} disabled={busy} className="scrollbar-slim w-full font-mono" value={json} onChange={e => setJson(e.target.value)} />
-          </kit.Field>
+          </Field>
           <div className="flex justify-end gap-2"><button type="button" className={miniBtn} disabled={busy} onClick={() => setDraft(null)}>取消</button><button type="submit" className={btnPrimary()} disabled={busy || !draft.endpointId}>保存档案</button></div>
         </form>
       </FloatWindow>}
@@ -153,5 +154,5 @@ export default function TtsPanel({ agentId, embedded = false }: { agentId?: stri
       {content}
       {loaded && !view.defaultProfileId && <p className="ad-hint">系统尚未设置默认档案。选择具体档案后可启用语音。</p>}
     </section>
-  ) : <kit.Panel title={agentId ? '语音配置' : 'Text To Speech · Fish Audio'}>{content}</kit.Panel>
+  ) : <Panel title={agentId ? '语音配置' : 'Text To Speech · Fish Audio'}>{content}</Panel>
 }

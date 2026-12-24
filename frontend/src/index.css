@@ -1,16 +1,5 @@
-@import 'tailwindcss';
-
-/*
- * 主题系统 v4 · 令牌 → Tailwind 映射
- *
- * 两层设计：
- *  1) 色彩层 --c-* 与六层投影 --ui-* 由 theme/derive.ts 在运行时写入 :root；
- *  2) 本文件把 Tailwind 的原生刻度（radius / shadow / text / font / ease）
- *     直接"劫持"为语义刻度，于是页面里既有的 rounded-md / shadow-lg / text-sm
- *     会立刻变成主题驱动——这是迁移成本能压下来的关键。
- *
- * 角色分工（沿用）：底色=背景，主色=文字，辅色=线条，点缀色=按钮/链接/强调。
- */
+@import 'tailwindcss' source('./');
+@import './appearance.css';
 
 @theme inline {
   /* ============================ 色彩层 ============================ */
@@ -33,7 +22,6 @@
   --color-mark: var(--c-mark);
   --color-contrast: var(--c-contrast);
 
-  /* 语义色（跟随主题，替代硬编码 red-500 / emerald-500） */
   --color-danger: var(--c-danger);
   --color-danger-soft: var(--c-danger-soft);
   --color-warn: var(--c-warn);
@@ -48,7 +36,6 @@
   --color-entity-3: var(--c-entity-3);
   --color-entity-4: var(--c-entity-4);
 
-  /* Material 角色阶梯（各主题共用同一批词汇） */
   --color-surface-container-lowest: var(--c-surface-container-lowest);
   --color-surface-container-low: var(--c-surface-container-low);
   --color-surface-container: var(--c-surface-container);
@@ -60,10 +47,6 @@
   --color-outline: var(--c-outline);
   --color-outline-variant: var(--c-outline-variant);
 
-  /* ====================== 形状层：劫持 radius 刻度 ======================
-     Tailwind 8 档 → 主题 6 档。按「后缀越大越圆」单调映射：
-     xs…xl 依次取同名令牌；2xl / 3xl 复用令牌层更大的两档
-     （--ui-r-xl / --ui-r-2xl），不再出现大档反而更小的情况。 */
   --radius-xs: var(--ui-r-xs);
   --radius-sm: var(--ui-r-sm);
   --radius-md: var(--ui-r-md);
@@ -73,11 +56,6 @@
   --radius-3xl: var(--ui-r-2xl);
   --radius-full: var(--ui-r-pill);
 
-  /* ====================== 深度层：劫持 shadow 刻度 ======================
-     注：Tailwind 7 档（2xs…2xl）映射到主题 6 级（--ui-e0…e5），
-     必然有一处相邻档合并——此处 xs 与 sm 同取 e1；2xs 取 e0（= none，
-     即主题的「无高度」档）。合流处会改变已在使用中的 shadow-sm 观感，
-     属视觉决策，不在本次缺陷修复范围内，故保留现状并在此写明。 */
   --shadow-2xs: var(--ui-e0);
   --shadow-xs: var(--ui-e1);
   --shadow-sm: var(--ui-e1);
@@ -99,10 +77,6 @@
   --text-xl: var(--ui-fs-xl);
   --text-2xl: var(--ui-fs-2xl);
   --text-3xl: var(--ui-fs-3xl);
-
-  /* ====================== 动效层 ====================== */
-  --ease-theme: var(--ui-ease);
-  --ease-mech: var(--ui-ease-mech);
 }
 
 /* ============================================================== 基础 */
@@ -125,13 +99,6 @@ button:not(:disabled) {
   cursor: pointer;
 }
 
-/*
- * 按钮统一关掉原生外观。
- * WebView2 仍按系统主题给 <button> 画原生外观——那是一层「上亮下暗」的斜角填充，
- * 会把 bg-accent 这类实底色冲淡成竖向渐变（Chrome 不会这么做）。于是同一份产物在
- * 桌面端和 Web 端长得不一样。原生外观只作用于填充与边框，不影响 color，所以文字色一直是对的，
- * 只有背景被改。桌面壳里的引导页（desktop/ui/index.html）有同样的规则，两处要成对保留。
- */
 button,
 [type='button'],
 [type='submit'],
@@ -146,16 +113,9 @@ button,
     outline: none;
   }
 
-  /*
-   * 文本类表单控件的「形状」随主题改变 —— Endfield 下会变成切角输入框。
-   * 说明：input / textarea 是替换元素，不支持伪元素描边环，所以这里只接管形状；
-   * 描边仍由 border 工具类提供；需要「完美描边环 + 玻璃」的场景用 .ui-control 包裹。
-   */
   input:not([type='color']):not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='submit']):not([type='button']),
   textarea,
   select {
-    clip-path: var(--ui-clip-sm, none);
-    /* 原生控件圆角：--ui-r-control 由主题形状层登记（Endfield 工业风 2px） */
     border-radius: var(--ui-r-control, 0px);
     font-family: var(--ui-font-sans);
   }
@@ -171,15 +131,6 @@ button,
 /* ============================================================ 原语层 */
 
 @layer components {
-  /* ---------------------------------------------------------------------
-   * 主题化按钮
-   * 零额外 DOM 的「描边环 + 填充」双层：
-   *   ::before 贴外缘画描边色，::after 内缩 --ui-ring-w 画填充色。
-   *   两者与宿主使用同一个 --ui-clip，于是 Endfield 的切角描边自动成立，
-   *   而 --ui-clip: none 的主题（如 Tailwind Mono）退化为普通圆角描边。
-   *   主题补丁锚点：BlueArchive 在此收口 4px 圆角，
-   *   见 shell.css「BlueArchive 交互态补丁」。
-   * ------------------------------------------------------------------- */
   .ui-btn {
     position: relative;
     z-index: 0;
@@ -192,11 +143,7 @@ button,
     cursor: pointer;
     border: 0;
     background: transparent;
-    /* 按钮用"小切角"，卡片用"大切角"——两者比例不同，所以分成两个令牌 */
-    --ui-clip: var(--ui-clip-sm, none);
-    clip-path: var(--ui-clip, none);
-    /* 圆角主权在主题形状层（--ui-r-btn）；fallback 999px = 胶囊（工厂默认形态）。
-       调用处显式传 rounded-* 工具类时仍以调用处为准（utilities 层在后） */
+
     border-radius: var(--ui-r-btn, 999px);
 
     padding: var(--ui-btn-py, 6px) var(--ui-btn-px, 14px);
@@ -226,15 +173,11 @@ button,
     inset: 0;
     z-index: -2;
     background: var(--ui-btn-ring);
-    clip-path: var(--ui-clip, none);
+
     /* 伪元素不继承宿主圆角，显式 inherit 才能跟随宿主形状，
        否则描边环 / 填充层在宿主圆角时仍是直角矩形 */
     border-radius: inherit;
-    /* 斜切令牌：形状层登记 skewX() 即得平行四边形底（BA 右倾 15°）。
-       只斜切描边环 / 填充层，宿主排版盒与文字保持正体，圆角照常继承 */
-    transform: var(--ui-btn-shear, none);
-    /* 按钮影挂在描边环层（= 身体外轮廓）而非宿主：宿主是未斜切的
-       排版矩形，斜切形态下其右下角会露出脱离主体的阴影碎片 */
+
     box-shadow: var(--ui-btn-shadow, none);
     transition: background var(--ui-dur-base, 150ms) var(--ui-ease, ease);
   }
@@ -244,9 +187,9 @@ button,
     inset: var(--ui-ring-w, 1px);
     z-index: -1;
     background: var(--ui-btn-fill);
-    clip-path: var(--ui-clip, none);
+
     border-radius: inherit;
-    transform: var(--ui-btn-shear, none);
+
     transition: background var(--ui-dur-base, 150ms) var(--ui-ease, ease);
   }
   .ui-btn:hover::before {
@@ -270,70 +213,51 @@ button,
     flex: none;
   }
 
-  /* 变体令牌族：色值默认走色彩令牌（--c-*），主题可在按钮层登记
-     --ui-btn-{variant}-* 覆盖（如 Endfield 的工业风实底 + 混白提亮） */
   .ui-btn--primary {
-    --ui-btn-ring: var(--ui-btn-primary-ring, var(--c-accent));
-    --ui-btn-ring-hover: var(--ui-btn-primary-ring-hover, var(--c-accent));
-    --ui-btn-fill: var(--ui-btn-primary-fill, var(--c-accent));
-    --ui-btn-fill-hover: var(--ui-btn-primary-fill-hover, var(--c-accent-hover));
-    --ui-btn-fill-active: var(--ui-btn-primary-fill-active, var(--c-accent-hover));
-    color: var(--ui-btn-primary-fg, var(--c-accent-fg));
-    /* 影随描边环层（::before 消费），非斜切主题下轮廓与宿主一致 */
-    --ui-btn-shadow: var(--ui-btn-primary-shadow, var(--ui-e1, none));
+    --ui-btn-ring: var(--c-accent);
+    --ui-btn-ring-hover: var(--c-accent);
+    --ui-btn-fill: var(--c-accent);
+    --ui-btn-fill-hover: var(--c-accent-hover);
+    --ui-btn-fill-active: var(--c-accent-hover);
+    color: var(--c-accent-fg);
+
+    --ui-btn-shadow: var(--ui-e1, none);
   }
   .ui-btn--outline {
-    --ui-btn-ring: var(--ui-btn-outline-ring, var(--c-line));
-    --ui-btn-ring-hover: var(--ui-btn-outline-ring-hover, var(--c-line-strong));
-    --ui-btn-fill: var(--ui-btn-outline-fill, var(--c-bg));
-    --ui-btn-fill-hover: var(--ui-btn-outline-fill-hover, var(--c-accent-soft));
-    --ui-btn-fill-active: var(--ui-btn-outline-fill-active, var(--c-accent-soft));
-    color: var(--ui-btn-outline-fg, var(--c-muted));
-    /* 实底变体可登记右下方向影等（BA 斜切平行四边形的配套柔影），
-       由 ::before 消费以贴合斜切轮廓 */
-    --ui-btn-shadow: var(--ui-btn-outline-shadow, none);
+    --ui-btn-ring: var(--c-line);
+    --ui-btn-ring-hover: var(--c-line-strong);
+    --ui-btn-fill: var(--c-bg);
+    --ui-btn-fill-hover: var(--c-accent-soft);
+    --ui-btn-fill-active: var(--c-accent-soft);
+    color: var(--c-muted);
+
+    --ui-btn-shadow: none;
   }
   .ui-btn--outline:hover {
-    color: var(--ui-btn-outline-fg-hover, var(--c-fg));
+    color: var(--c-fg);
   }
   .ui-btn--quiet {
-    --ui-btn-ring: var(--ui-btn-quiet-ring, var(--c-line));
-    --ui-btn-ring-hover: var(--ui-btn-quiet-ring-hover, var(--c-line-strong));
-    --ui-btn-fill: var(--ui-btn-quiet-fill, transparent);
-    --ui-btn-fill-hover: var(--ui-btn-quiet-fill-hover, var(--c-accent-soft));
-    --ui-btn-fill-active: var(--ui-btn-quiet-fill-active, var(--c-accent-soft));
-    color: var(--ui-btn-quiet-fg, var(--c-muted));
-  }
-  .ui-btn--quiet:hover {
-    color: var(--ui-btn-quiet-fg-hover, var(--c-fg));
-  }
-  .ui-btn--icon {
-    --ui-btn-ring: transparent;
-    --ui-btn-ring-hover: transparent;
+    --ui-btn-ring: var(--c-line);
+    --ui-btn-ring-hover: var(--c-line-strong);
     --ui-btn-fill: transparent;
     --ui-btn-fill-hover: var(--c-accent-soft);
-    /* 图标圆钮不参与斜切：圆形无法成为平行四边形，圆形是跨主题交互惯例 */
-    --ui-btn-shear: none;
-    --ui-btn-px: 0px;
-    --ui-btn-py: 0px;
-    width: 30px;
-    height: 30px;
+    --ui-btn-fill-active: var(--c-accent-soft);
     color: var(--c-muted);
   }
-  .ui-btn--icon:hover {
+  .ui-btn--quiet:hover {
     color: var(--c-fg);
   }
   .ui-btn--danger {
-    --ui-btn-ring: var(--ui-btn-danger-ring, var(--c-danger));
-    --ui-btn-ring-hover: var(--ui-btn-danger-ring-hover, var(--c-danger));
-    --ui-btn-fill: var(--ui-btn-danger-fill, var(--c-danger));
-    --ui-btn-fill-hover: var(--ui-btn-danger-fill-hover, var(--c-danger-soft));
-    --ui-btn-fill-active: var(--ui-btn-danger-fill-active, var(--c-danger-soft));
-    color: var(--ui-btn-danger-fg, var(--c-bg));
-    --ui-btn-shadow: var(--ui-btn-danger-shadow, none);
+    --ui-btn-ring: var(--c-danger);
+    --ui-btn-ring-hover: var(--c-danger);
+    --ui-btn-fill: var(--c-danger);
+    --ui-btn-fill-hover: var(--c-danger-soft);
+    --ui-btn-fill-active: var(--c-danger-soft);
+    color: var(--c-bg);
+    --ui-btn-shadow: none;
   }
   .ui-btn--danger:hover {
-    color: var(--ui-btn-danger-fg-hover, var(--c-danger));
+    color: var(--c-danger);
   }
   /* 小号：表格操作列等密集场景；圆角取控件刻度（非胶囊） */
   .ui-btn--sm {
@@ -343,20 +267,13 @@ button,
     border-radius: var(--ui-r-btn-sm, var(--ui-r-sm));
   }
 
-  /* ---------------------------------------------------------------------
-   * 主题化卡片
-   * 结构与按钮同构：外层画描边环，内层画"面板底"。
-   * 面板底的透明度与模糊来自材质层 —— Endfield 深档即碳黑玻璃。
-   * 主题补丁锚点：Tailwind Mono 的浮层卡（.ui-card.ui-surface）在此换
-   * 环色与影，见 shell.css「Mono 交互态补丁」。
-   * ------------------------------------------------------------------- */
   .ui-card {
     position: relative;
     z-index: 0;
     padding: var(--ui-ring-w, 1px);
     background: var(--ui-card-ring, var(--c-line));
     border-radius: var(--ui-r-card);
-    clip-path: var(--ui-clip, none);
+
     box-shadow: var(--ui-e1, none);
     transition:
       box-shadow var(--ui-dur-base, 150ms) var(--ui-ease, ease),
@@ -370,41 +287,16 @@ button,
     min-height: 0;
     height: 100%;
     border-radius: inherit;
-    clip-path: var(--ui-clip, none);
-    background: color-mix(
-      in srgb,
-      var(--ui-card-fill, var(--c-bg)) var(--ui-panel-alpha, 100%),
-      transparent
-    );
-    /* 平面材质显式用 none，避免无模糊时仍创建 WebView backdrop 合成层。 */
-    backdrop-filter: var(--ui-backdrop-filter, none);
-    -webkit-backdrop-filter: var(--ui-backdrop-filter, none);
+
+    background: var(--c-bg);
   }
-  /* 强描边款（重要面板：用点缀色作环，内层染柔色底作选中强调） */
-  .ui-card--accent {
-    --ui-card-ring: var(--c-accent);
-  }
-  .ui-card--accent > .ui-card__in {
-    background: var(--c-accent-soft);
-  }
-  /* 横排卡：内层默认纵向（标题+内容堆叠），分栏容器（目录+主区）需要横向。
-     宿主一旦变 flex 容器，内层就从块级收缩为 flex item——必须显式 flex:1
-     撑满宿主宽度，否则内容偏左、右侧露出空白。
-     不能写成 Tailwind 任意值 [&>.ui-card__in]:flex-row —— v4 编译器会把
-     类名里的双下划线断成空格（产出无效选择器 ".ui-card in"），规则静默失效 */
-  .ui-card--row > .ui-card__in {
-    flex-direction: row;
-    flex: 1;
-    min-width: 0;
-  }
-  /* 悬浮：抬一层 + 描边加强（主题各自决定位移与否，此位移用变量控制） */
+
   .ui-card--interactive {
     cursor: pointer;
   }
   .ui-card--interactive:hover {
-    --ui-card-ring: var(--ui-card-ring-hover, var(--c-line-strong));
+    --ui-card-ring: var(--c-line-strong);
     box-shadow: var(--ui-e2, none);
-    transform: translateY(var(--ui-lift, 0px));
   }
   .ui-card--interactive:focus-visible {
     outline: 2px solid var(--c-accent);
@@ -413,7 +305,6 @@ button,
 
   /* ------------------------------------------------ 排印层快捷类 */
 
-  /* 标题：字重 / 斜体 / 字距由主题排印层决定（BA = 900 斜体，Tailwind Mono = 600 常规） */
   .ui-heading {
     font-family: var(--ui-font-heading, var(--ui-font-sans));
     font-weight: var(--ui-heading-weight, 600);
@@ -422,27 +313,18 @@ button,
     color: var(--c-fg);
   }
 
-  /* 微标签：Endfield 会变成全大写 + 0.22em 字距 */
   .ui-label {
     font-size: var(--ui-fs-micro);
-    font-weight: var(--ui-label-weight, 700);
+    font-weight: 700;
     letter-spacing: var(--ui-label-tracking, 0.12em);
     text-transform: var(--ui-label-transform, none);
     color: var(--c-faint);
   }
 
-  /* 玻璃面：给 FloatWindow / 菜单 / Toast 复用（Endfield 深档即玻璃） */
   .ui-surface {
-    background: color-mix(in srgb, var(--c-bg) var(--ui-panel-alpha, 100%), transparent);
-    backdrop-filter: var(--ui-backdrop-filter, none);
-    -webkit-backdrop-filter: var(--ui-backdrop-filter, none);
+    background: var(--c-bg);
   }
 
-  /* ---------------------------------------------------------------------
-   * 表单控件外壳：给 input / textarea 补上它们自己做不到的「描边环 + 切角 + 玻璃」
-   * （替换元素不支持伪元素，所以由容器承担画环，内部控件被 CSS 透明化）。
-   * 这是纯令牌实现，因此不需要按 kit 分叉。
-   * ------------------------------------------------------------------- */
   .ui-control {
     position: relative;
     z-index: 0;
@@ -452,7 +334,7 @@ button,
     padding: var(--ui-ring-w, 1px);
     background: var(--c-line);
     border-radius: var(--ui-r-control, var(--ui-r-md));
-    clip-path: var(--ui-clip-sm, none);
+
     transition: background var(--ui-dur-base, 150ms) var(--ui-ease, ease);
   }
   .ui-control::before {
@@ -461,10 +343,8 @@ button,
     inset: var(--ui-ring-w, 1px);
     z-index: -1;
     border-radius: inherit;
-    clip-path: var(--ui-clip-sm, none);
-    background: color-mix(in srgb, var(--c-bg) var(--ui-panel-alpha, 100%), transparent);
-    backdrop-filter: var(--ui-control-backdrop-filter, none);
-    -webkit-backdrop-filter: var(--ui-control-backdrop-filter, none);
+
+    background: var(--c-bg);
   }
   .ui-control:hover {
     background: var(--c-line-strong);
@@ -492,7 +372,7 @@ button,
   .ui-control > textarea::placeholder {
     color: var(--c-hint);
   }
-  /* 控件自带 bg / border 工具类时，在外壳里应当隐形 */
+
   .ui-control > input.bg-bg,
   .ui-control > textarea.bg-bg {
     background: transparent;
@@ -501,7 +381,6 @@ button,
 
 /* ============================================================ 排印捷径 */
 
-/* 裸 mono 类：等宽字体族简写（kit / 外壳 / 页面大量以 `mono text-2xs` 组合做数据读数） */
 @utility mono {
   font-family: var(--ui-font-mono);
 }
@@ -536,43 +415,6 @@ button,
   }
 }
 
-/* 点缀色细滚动条 */
-@utility scrollbar-accent {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--c-accent, #0f0f0f) 50%, transparent) transparent;
-  &::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-  &::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  &::-webkit-scrollbar-thumb {
-    border-radius: 9999px;
-    background: color-mix(in srgb, var(--c-accent, #0f0f0f) 50%, transparent);
-  }
-  &::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--c-accent, #0f0f0f) 75%, transparent);
-  }
-}
-
-/* ---------------------------------------------------------------------------
- * 执行态「无限画布」底色：层次感靠画布与卡片的明暗差 + 卡片投影表达。
- *   浅档：比底色略深一档；
- *   深档：改为深灰——深色主题的底色与面板都近黑，画布得亮一档卡片才浮得出来。
- * 分档靠 :root[data-scheme]（applyVars 写入），颜色变化无需组件重渲染。
- * ------------------------------------------------------------------------- */
-:root {
-  --wf-canvas-bg: color-mix(in srgb, var(--c-bg, #ffffff) 92%, #000);
-}
-:root[data-scheme='dark'] {
-  --wf-canvas-bg: #23262a;
-}
-
-/* ---------------------------------------------------------------------------
- * 色调便签（surface container）：提示词页把上下文的不同部分做成便签，
- * 以低彩度色调区分角色。底色一律由主题令牌现混，各主题自适应。
- * ------------------------------------------------------------------------- */
 @utility note-tone-accent {
   background-color: color-mix(in srgb, var(--c-accent, #888888) 11%, var(--c-bg, #ffffff));
 }
@@ -584,70 +426,4 @@ button,
 }
 @utility note-tone-neutral {
   background-color: color-mix(in srgb, var(--c-fg, #0f0f0f) 4%, var(--c-bg, #ffffff));
-}
-
-/* 首页会话抽屉：滑块切入会话模式时的挂载淡入。
-   抽屉挂载即开没有 transition 起点（首帧就是终值），会硬生生闪现；
-   本动画只在元素插入时播一次，之后的拉手开合仍走原滑动 transition */
-@utility panel-fade-in {
-  animation: panel-fade-in 300ms ease-out;
-}
-@keyframes panel-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-/* 用户菜单入场：从触发点轻微放大浮出（社区式浮层手感）。
-   开合是条件渲染，挂载即开没有 transition 起点，故用动画补进场一帧。 */
-@utility menu-pop {
-  animation: menu-pop var(--ui-dur-base, 180ms) var(--ui-ease, ease) backwards;
-}
-@keyframes menu-pop {
-  from {
-    opacity: 0;
-    transform: translateY(-6px) scale(0.96);
-  }
-}
-
-/* 机械进场：闸门式分段展开（steps 硬切，消费动效层 mech 令牌）。
-   只声明 from 帧，to 即元素静态样式——结束后无缝交还宿主自身的
-   clip-path / transform，不会覆盖 ui-card 的大切角。
-   挂在无裁切的定位层上使用（如终末地外观终端的弹层容器） */
-@utility mech-in {
-  animation: mech-in var(--ui-dur-slow, 300ms) var(--ui-ease-mech, steps(6, end)) backwards;
-}
-@keyframes mech-in {
-  from {
-    opacity: 0;
-    clip-path: inset(0 0 100% 0);
-  }
-}
-
-/* 工作台窗口作用域（终末地窗口样式档）：把窗口内部的 --c-* 切到
-   --ui-win-c-* 源，令 FloatWindow 内容呈现浅色印刷环境（纯白底深字、
-   暖灰实线）。值登记于 layers.ts（ENDFIELD_WINDOW_WORKBENCH）；
-   未开启窗口样式档的主题不挂此类 → --c-* 仍取全局值 */
-.ui-win-workbench {
-  --c-bg: var(--ui-win-c-bg);
-  --c-fg: var(--ui-win-c-fg);
-  --c-fg-2: var(--ui-win-c-fg-2);
-  --c-muted: var(--ui-win-c-muted);
-  --c-faint: var(--ui-win-c-faint);
-  --c-dim: var(--ui-win-c-dim);
-  --c-line: var(--ui-win-c-line);
-  --c-line-strong: var(--ui-win-c-line-strong);
-}
-
-/* 进入会话的跨页滚动过渡：滚动条整体透明但槽保留（配合 main 的
-   scrollbar-gutter: stable，宽度恒定无抖动）——两页滚动是在模拟
-   「进入另一个页面」，过渡期间露出滚动条就穿帮了 */
-@utility scrollbar-stealth {
-  scrollbar-color: transparent transparent;
-  &::-webkit-scrollbar-thumb {
-    background: transparent;
-  }
 }

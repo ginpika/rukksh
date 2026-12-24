@@ -1,4 +1,4 @@
-import { btnOutline } from './ui'
+import { btnOutline } from './buttonStyles'
 
 /** Important failures remain next to their data; short notices are only supplementary. */
 export function LoadState({ loading, error, hasData, onRetry, label = '内容', stale }: {

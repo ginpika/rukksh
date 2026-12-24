@@ -17,7 +17,7 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 1000
 const page = await context.newPage()
 page.setDefaultTimeout(10000)
 page.on('pageerror', error => errors.push(error.message))
-await context.addInitScript(() => localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'light', override: { seed: {} }, mono: { sidebar: false, hideChrome: false } })))
+await context.addInitScript(() => localStorage.setItem('rukksh.appearance', 'light'))
 await context.route('**/*', async route => {
   const req = route.request(), url = new URL(req.url()), method = req.method()
   if (url.origin !== 'http://workspace.test') return route.abort()
@@ -66,7 +66,7 @@ try {
 
   await open()
   await dialog.getByRole('radio', { name: /Alpine/ }).check()
-  await dialog.getByText('绑定工作目录（可选）', { exact: true }).click()
+  await dialog.locator('summary').filter({ hasText: '绑定工作目录' }).click()
   await dialog.getByRole('textbox', { name: /^宿主机目录/ }).fill('D:\\Projects\\中文 项目')
   await dialog.getByRole('textbox', { name: /^容器内路径/ }).fill('/work/app')
   await page.setViewportSize({ width: 390, height: 844 })
@@ -87,7 +87,8 @@ try {
   assert.equal(submissions.at(-1).image, 'alpine:latest')
 
   await page.setViewportSize({ width: 1440, height: 1000 })
-  await page.getByRole('button', { name: '编辑', exact: true }).nth(1).click()
+  await page.locator('.workspace-environment').filter({ hasText: 'docker-w2' }).click()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
   assert.equal(await dialog.getByRole('textbox', { name: /^宿主机目录/ }).inputValue(), 'D:\\Projects\\中文 项目')
   assert.equal(await dialog.getByRole('textbox', { name: /^容器内路径/ }).inputValue(), '/work/app')
   assert.ok(await dialog.getByRole('radio', { name: /Alpine/ }).isChecked())

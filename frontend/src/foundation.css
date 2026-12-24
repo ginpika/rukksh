@@ -883,7 +883,7 @@
   color: var(--sl-fg, var(--c-fg));
 }
 
-[data-theme] .ui-control > :is(input,textarea,select):focus-visible { outline:none; box-shadow:none; }
+[data-scheme] .ui-control > :is(input,textarea,select):focus-visible { outline:none; box-shadow:none; }
 .ui-input:enabled:focus {
   border-color: var(--sl-focus-line, var(--c-muted));
   outline: none;

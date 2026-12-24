@@ -193,6 +193,7 @@ export default function MemoryPage() {
       </div>
       <nav>
         <button onClick={refresh} disabled={loading} aria-label="刷新星云" title="刷新星云"><AppIcon name={loading ? 'loading' : 'refresh'} /></button>
+        <a href="#/memory/profile"><AppIcon name="table" />用户画像</a>
         <a href="#/graph"><AppIcon name="graph" />知识图谱</a>
         <a href="#/memory/ops" className="mg-action"><AppIcon name="analyze" />运行时观察</a>
       </nav>

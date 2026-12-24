@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useAsyncRead } from '../components/useAsyncRead'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { listMaPeers, listProjects, listSessions, memoryHealth, memoryItems, memoryMetrics, memoryShared, memorySummary, type MaPeer, type MemoryHealth, type MemoryItem, type MemoryMetrics, type MemoryShare, type MemorySummary, type Project, type SessionItem, type WorkingItem } from '../api/client'
-import { memoryObservedWork, memorySnapshots, memoryVisibility, type MemoryContext, type MemoryVisibility, type SnapshotSummary } from '../api/memoryObservation'
+import { memoryObservedWork, memorySnapshots, memoryVisibility, type MemoryContext, type SnapshotSummary } from '../api/memoryObservation'
 import MemoryWorkbench, { type WorkbenchTab } from './MemoryWorkbench'
 import MemoryInspector from './memory/MemoryInspector'
 import MemoryReplay from './memory/MemoryReplay'
@@ -9,14 +10,13 @@ import { domainNames, errorText, identityNames, layers, scopeKind, scopeNames, s
 import { AppIcon } from '../components/AppIcon'
 import { useDashboardWindow } from './dashboard/dashboardContext'
 import { workKinds, workState } from './memory/galaxyModel'
-import { usePageKit } from '../kit'
+import { Badge, Empty, Stat } from '../components/PageElements'
 import { MemoryButton, MemoryField, MemorySelect } from './memory/MemoryControls'
 import MemoryFilters, { type CatalogFilters } from './memory/MemoryFilters'
 import MemoryHome from './memory/MemoryHome'
 import { memoryItem } from '../api/memoryCatalog'
 import './memory/memory.css'
 /* 外部异步查询切换时立即重置可读集合 / 加载状态；筛选变化将分页恢复到第一页。 */
-/* oxlint-disable react/set-state-in-effect */
 
 type View = 'catalog' | 'home' | 'overview' | 'agent' | 'replay' | 'governance'
 type Data = { items: MemoryItem[]; shares: MemoryShare[]; agents: MaPeer[]; projects: Project[]; sessions: SessionItem[]; work: WorkingItem[]; snapshots: SnapshotSummary[]; summary: MemorySummary | null; health: MemoryHealth | null; metrics: MemoryMetrics | null }
@@ -41,7 +41,6 @@ export default function MemoryPanel() {
 }
 
 function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; session: string }) {
-  const kit = usePageKit()
   const [view, setView] = useState<View>(initialTab ? 'governance' : 'overview')
   const root = useRef<HTMLElement>(null)
   const previousView = useRef(view)
@@ -53,16 +52,15 @@ function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; sessi
   const [data, setData] = useState<Data>(initial)
   const [errors, setErrors] = useState<Partial<Record<keyof Data, string>>>({})
   const [loaded, setLoaded] = useState<Partial<Record<keyof Data, boolean>>>({})
-  const [loading, setLoading] = useState(true)
   const [tick, setTick] = useState(0)
+  const request = useMemo(() => ({ tick, view }), [tick, view])
+  const [completed, setCompleted] = useState<typeof request | null>(null)
+  const loading = completed !== request
   const [updated, setUpdated] = useState<number | null>(null)
   const [agentId, setAgentId] = useState('builtin')
   const [projectId, setProjectId] = useState('')
   const [sessionId, setSessionId] = useState('')
   const [taskInput, setTaskInput] = useState('')
-  const [observedVisibility, setVisibility] = useState<MemoryVisibility | null>(null)
-  const [visError, setVisError] = useState('')
-  const [visLoading, setVisLoading] = useState(false)
   const [search, setSearch] = useState('')
   const [layer, setLayer] = useState('')
   const [range, setRange] = useState('')
@@ -85,7 +83,7 @@ function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; sessi
   }, [])
   useEffect(() => {
     let live = true
-    setLoading(true)
+    const { view } = request
     const keys: (keyof Data)[] = view === 'home' ? ['agents', 'projects', 'sessions', 'shares']
       : view === 'governance' ? []
       : view === 'overview' ? Object.keys(loaders) as (keyof Data)[]
@@ -101,10 +99,10 @@ function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; sessi
         if (result.status === 'fulfilled') { Object.assign(patch, { [key]: result.value }); success[key] = true }
         else failed[key] = errorText(result.reason)
       })
-      setData(old => ({ ...old, ...patch })); setErrors(failed); setLoaded(old => ({ ...old, ...success })); setLoading(false); setUpdated(Date.now())
+      setData(old => ({ ...old, ...patch })); setErrors(failed); setLoaded(old => ({ ...old, ...success })); setCompleted(request); setUpdated(Date.now())
     })
     return () => { live = false }
-  }, [tick, view])
+  }, [request])
   useEffect(() => {
     if(view !== 'home' || selected == null) return
     let live = true
@@ -113,15 +111,12 @@ function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; sessi
   }, [view, selected, tick])
   const validTask = taskInput === '' || (/^[0-9]+$/.test(taskInput) && Number.isSafeInteger(Number(taskInput)) && Number(taskInput) > 0)
   const context: MemoryContext = useMemo(() => ({ agentId, projectId: projectId || undefined, sessionId: sessionId || undefined, taskId: taskInput && validTask ? Number(taskInput) : undefined }), [agentId, projectId, sessionId, taskInput, validTask])
-  useEffect(() => {
-    let live = true
-    setVisibility(null); setVisError('')
-    if (view !== 'agent' || !validTask) { setVisLoading(false); return }
-    setVisLoading(true)
-    bounded(memoryVisibility(context)).then(v => { if (live) setVisibility(v) }).catch(e => { if (live) setVisError(errorText(e)) }).finally(() => { if (live) setVisLoading(false) })
-    return () => { live = false }
-  }, [context, tick, view, validTask])
-  // 在 effect 重置之前也不能把旧上下文的权限结果展示成新 Agent 的结果。
+  const readVisibility = useCallback(() => bounded(memoryVisibility(context)), [context])
+  const { data: observedVisibility, loading: visLoading, error: visError } = useAsyncRead(
+    view === 'agent' && validTask ? readVisibility : null,
+    { revision: tick, reportError: errorText },
+  )
+  // Also verify the scope returned by the server.
   const visibility = observedVisibility && observedVisibility.context.agentId === context.agentId
     && (observedVisibility.context.projectId ?? '') === (context.projectId ?? '')
     && (observedVisibility.context.sessionId ?? '') === (context.sessionId ?? '')
@@ -146,7 +141,12 @@ function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; sessi
   const active = data.items.filter(i => status(i) === '有效')
   const scopedItems = view === 'agent' ? data.items.filter(i => access.has(i.id)) : data.items.filter(i => (!projectId || i.projectId === projectId) && (!sessionId || i.sessionId === sessionId) && (!taskInput || i.taskId === Number(taskInput)))
   const filtered = scopedItems.filter(i => (!layer || i.layer === layer) && (!range || scopeKind(i, data.shares) === range) && (!owner || i.owner === owner) && (!domain || i.domain === domain) && (!identity || i.identity === identity) && (!state || status(i) === state) && (!search || `${i.id} ${i.title ?? ''} ${i.body} ${i.agentId ?? ''} ${i.producerAgent ?? ''}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()))).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt || b.id - a.id)
-  useEffect(() => setPage(1), [search, layer, range, owner, domain, identity, state, view, agentId, projectId, sessionId, taskInput])
+  const filters = JSON.stringify([search, layer, range, owner, domain, identity, state, view, agentId, projectId, sessionId, taskInput])
+  const [pageFilters, setPageFilters] = useState(filters)
+  if (filters !== pageFilters) {
+    setPageFilters(filters)
+    setPage(1)
+  }
   const pages = Math.max(1, Math.ceil(filtered.length / 25)), currentPage = Math.min(page, pages)
   const selectedItem = view === 'home' ? (homeItem?.id === selected ? homeItem : undefined) : data.items.find(i => i.id === selected)
   const selectedCount = selected == null || errors.snapshots || !loaded.snapshots ? null : data.snapshots.filter(s => s.itemIds.includes(selected)).length
@@ -196,6 +196,7 @@ function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; sessi
       <nav>
         <button aria-label="刷新观察" title="刷新观察" disabled={loading} onClick={refresh}><AppIcon name={loading ? 'loading' : 'refresh'} /></button>
         <a href="#/memory"><AppIcon name="graph" />记忆星云</a>
+        <a href="#/memory/profile"><AppIcon name="table" />用户画像</a>
         <button className="mg-action" onClick={() => manage('items')}><AppIcon name="plus" />添加记忆</button>
       </nav>
     </header>
@@ -290,10 +291,10 @@ function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; sessi
         <p className="mem-muted">后端运行时权限查询。没有会话 / 任务绑定时，不包含仅由该绑定授权的记忆。</p>
         {visLoading ? <p role="status">正在校验此上下文的权限…</p> : visError ? <p className="mem-error" role="alert">{visError}<MemoryButton onClick={refresh}>重试</MemoryButton></p> : visibility && <>
           <div className="mem-stats">
-            <div><kit.Stat label="可读长期条目" value={String(visibility.entries.length)} hint="权限命中，不等于本轮选入" /></div>
-            <div><kit.Stat label="绑定该 Agent · 全库" value={String(metric('items', active.filter(i => i.agentId === agentId).length))} hint="归属统计，不等于可读范围" /></div>
-            <div><kit.Stat label="可读工作材料" value={String(visibility.work.length)} hint="运行时工作集，上限 200" /></div>
-            <div><kit.Stat label="Agent 可编辑" value={String(visibility.entries.filter(e => e.editableByAgent).length)} hint="用户管理权限独立于 Agent" /></div>
+            <div><Stat label="可读长期条目" value={String(visibility.entries.length)} hint="权限命中，不等于本轮选入" /></div>
+            <div><Stat label="绑定该 Agent · 全库" value={String(metric('items', active.filter(i => i.agentId === agentId).length))} hint="归属统计，不等于可读范围" /></div>
+            <div><Stat label="可读工作材料" value={String(visibility.work.length)} hint="运行时工作集，上限 200" /></div>
+            <div><Stat label="Agent 可编辑" value={String(visibility.entries.filter(e => e.editableByAgent).length)} hint="用户管理权限独立于 Agent" /></div>
           </div>
           <p className="mem-muted">权限校验时间 {time(visibility.checkedAt)}{visibility.entries.some(e => !data.items.some(i => i.id === e.itemId)) && ' · 部分可读条目未在目录中读取，请刷新。'}</p>
         </>}
@@ -303,10 +304,10 @@ function Observation({ initialTab, session }: { initialTab?: WorkbenchTab; sessi
         <section className="mem-catalog">
           <h3>{view === 'agent' ? '这个上下文能读取的记忆' : '长期记忆目录'}</h3>
           <MemoryFilters values={filterValues} change={changeFilter} clear={resetFilters} count={hasCatalog ? filtered.length : null} />
-          {!loaded.items ? <kit.Empty>{loading ? '正在读取记忆目录…' : '目录读取失败，请重试。'}</kit.Empty> : view === 'agent' && (visLoading || !visibility) ? <kit.Empty>{visLoading ? '等待权限查询完成…' : visError ? '权限查询失败，暂不展示可读列表。' : '请选择有效的观察上下文。'}</kit.Empty> : !filtered.length ? <kit.Empty>{data.items.length ? '没有匹配的记忆。可清除筛选或补充会话与任务上下文。' : '还没有长期记忆。可在治理工作台添加条目，或完成一次执行后观察提炼结果。'}</kit.Empty> : <>
+          {!loaded.items ? <Empty>{loading ? '正在读取记忆目录…' : '目录读取失败，请重试。'}</Empty> : view === 'agent' && (visLoading || !visibility) ? <Empty>{visLoading ? '等待权限查询完成…' : visError ? '权限查询失败，暂不展示可读列表。' : '请选择有效的观察上下文。'}</Empty> : !filtered.length ? <Empty>{data.items.length ? '没有匹配的记忆。可清除筛选或补充会话与任务上下文。' : '还没有长期记忆。可在治理工作台添加条目，或完成一次执行后观察提炼结果。'}</Empty> : <>
             <div className="mem-item-list">{filtered.slice((currentPage - 1) * 25, currentPage * 25).map(i => <button type="button" className={`mem-item ${selected === i.id ? 'is-selected' : ''}`} key={i.id} onClick={() => inspect(i.id)}>
               <div className="mem-row"><strong>{i.pinned && '◆ '}{i.title || '未命名记忆'}</strong><span className="mem-tag">{i.layer} · #{i.id} · v{i.version ?? 0}</span></div>
-              <p>{i.body}</p><div className="mem-tags"><kit.Badge>{scopeLabel(i)}</kit.Badge><kit.Badge>{domainNames[i.domain ?? ''] ?? '域未分类'}</kit.Badge><kit.Badge tone={i.identity === 'FICTION' ? 'warn' : 'default'}>{identityNames[i.identity ?? ''] ?? '身份未标记'}</kit.Badge><kit.Badge>{status(i)}</kit.Badge>{i.agentId && <kit.Badge>{agentNames.get(i.agentId) ?? i.agentId}</kit.Badge>}{i.projectId && <kit.Badge>{projectNames.get(i.projectId) ?? i.projectId}</kit.Badge>}</div>
+              <p>{i.body}</p><div className="mem-tags"><Badge>{scopeLabel(i)}</Badge><Badge>{domainNames[i.domain ?? ''] ?? '域未分类'}</Badge><Badge tone={i.identity === 'FICTION' ? 'warn' : 'default'}>{identityNames[i.identity ?? ''] ?? '身份未标记'}</Badge><Badge>{status(i)}</Badge>{i.agentId && <Badge>{agentNames.get(i.agentId) ?? i.agentId}</Badge>}{i.projectId && <Badge>{projectNames.get(i.projectId) ?? i.projectId}</Badge>}</div>
               {view === 'agent' && <small className="mem-access-reason">可读原因：{access.get(i.id)?.reasons.join('；')}</small>}
             </button>)}</div>
             <div className="mem-pagination"><span>每页 25 条 · {currentPage} / {pages}</span><MemoryButton disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>上一页</MemoryButton><MemoryButton disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>下一页</MemoryButton></div>

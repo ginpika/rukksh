@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { ApiError, requestJson } from '../api/client'
-import { usePageKit } from '../kit'
+import { Field, Panel } from './SettingsFields'
 import { AppIcon } from './AppIcon'
 import { Select } from './formKit'
 import FloatWindow from './FloatWindow'
 import Toast, { type ToastKind } from './Toast'
 import { useConfirmDialog } from './useConfirmDialog'
-import { btnDanger, btnPrimary, btnQuiet } from './ui'
+import { btnDanger, btnPrimary, btnQuiet } from './buttonStyles'
 import ComfyImage from './ComfyImage'
 import './comfyui.css'
 
@@ -30,7 +30,6 @@ function errorMessage(error: unknown): string {
 }
 
 export default function ComfyUiPanel() {
-  const kit = usePageKit()
   const [view, setView] = useState<View>({ endpoints: [], profiles: [], defaultProfileId: null })
   const [loaded, setLoaded] = useState(false)
   const [selected, setSelected] = useState('')
@@ -65,7 +64,7 @@ export default function ComfyUiPanel() {
     finally { setBusy(false) }
   }
   function edit(profile: Profile) { setDraft(profile); setWorkflow(JSON.stringify(profile.workflow, null, 2)) }
-  return <kit.Panel title="ComfyUI 绘图" className="comfyui-panel">
+  return <Panel title="ComfyUI 绘图" className="comfyui-panel">
     <Toast message={toast?.message ?? null} kind={toast?.kind} onClose={() => setToast(null)} />
     <p className="mb-4 text-base leading-6 text-muted">配置远程绘图服务，将不同模型的工作流保存为档案。会话中的 AI 可以选择档案生成图片。</p>
     {!loaded && <p role="status" className="mb-3 text-sm text-muted">配置尚未加载完成。</p>}
@@ -123,13 +122,13 @@ export default function ComfyUiPanel() {
         refresh(await requestJson<View>(root + '/endpoints' + (endpoint.id ? '/' + endpoint.id : ''), { method: endpoint.id ? 'PUT' : 'POST', body: JSON.stringify(endpoint) }))
         setEndpoint(null)
       }) }}>
-        <kit.Field label="端点名称"><input required autoFocus disabled={busy} value={endpoint.name} onChange={e => setEndpoint({ ...endpoint, name: e.target.value })} /></kit.Field>
-        <kit.Field label="服务根地址" hint="例如 https://comfy.example.com；请求由应用后端发出，可包含网关路径前缀。">
+        <Field label="端点名称"><input required autoFocus disabled={busy} value={endpoint.name} onChange={e => setEndpoint({ ...endpoint, name: e.target.value })} /></Field>
+        <Field label="服务根地址" hint="例如 https://comfy.example.com；请求由应用后端发出，可包含网关路径前缀。">
           <input required type="url" disabled={busy} placeholder="https://comfy.example.com" value={endpoint.baseUrl} onChange={e => setEndpoint({ ...endpoint, baseUrl: e.target.value })} />
-        </kit.Field>
-        <kit.Field label="API Key（可选）" hint="配置后以 Authorization: Bearer 发送；自托管服务无需认证时留空。">
+        </Field>
+        <Field label="API Key（可选）" hint="配置后以 Authorization: Bearer 发送；自托管服务无需认证时留空。">
           <input type="password" disabled={busy} autoComplete="new-password" value={endpoint.apiKey} onChange={e => setEndpoint({ ...endpoint, apiKey: e.target.value })} />
-        </kit.Field>
+        </Field>
         <div className="flex flex-wrap justify-end gap-2"><button type="button" className={btnQuiet()} disabled={busy || !endpoint.baseUrl || !endpoint.name} onClick={() => void test(endpoint)}>测试连接</button>
           <button type="button" className={btnQuiet()} disabled={busy} onClick={() => setEndpoint(null)}>取消</button><button type="submit" className={btnPrimary()} disabled={busy}>保存端点</button></div>
       </form>
@@ -142,13 +141,13 @@ export default function ComfyUiPanel() {
         setDraft(null)
       }) }}>
         <div className="grid items-start gap-3 sm:grid-cols-2">
-          <kit.Field label="档案名称"><input required autoFocus disabled={busy} placeholder="例如 FLUX 插画" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></kit.Field>
-          <kit.Field label="API 端点" wrap={false}><Select label="工作流 API 端点" disabled={busy} value={draft.endpointId} onChange={endpointId => setDraft({ ...draft, endpointId })} options={view.endpoints.map(e => ({ value: e.id, label: e.name }))} menuClassName="comfyui-select" /></kit.Field>
+          <Field label="档案名称"><input required autoFocus disabled={busy} placeholder="例如 FLUX 插画" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
+          <Field label="API 端点" wrap={false}><Select label="工作流 API 端点" disabled={busy} value={draft.endpointId} onChange={endpointId => setDraft({ ...draft, endpointId })} options={view.endpoints.map(e => ({ value: e.id, label: e.name }))} menuClassName="comfyui-select" /></Field>
         </div>
-        <kit.Field label="用途说明（可选）" hint="AI 根据档案名称和说明选择适合的工作流。"><input disabled={busy} value={draft.description} onChange={e => setDraft({ ...draft, description: e.target.value })} /></kit.Field>
-        <kit.Field label="工作流 JSON" hint="从 ComfyUI 导出 API 格式 JSON。模型、尺寸、步数等保留工作流原值。">
+        <Field label="用途说明（可选）" hint="AI 根据档案名称和说明选择适合的工作流。"><input disabled={busy} value={draft.description} onChange={e => setDraft({ ...draft, description: e.target.value })} /></Field>
+        <Field label="工作流 JSON" hint="从 ComfyUI 导出 API 格式 JSON。模型、尺寸、步数等保留工作流原值。">
           <textarea required rows={8} disabled={busy} className="scrollbar-slim w-full font-mono text-sm leading-5" value={workflow} onChange={e => setWorkflow(e.target.value)} spellCheck={false} />
-        </kit.Field>
+        </Field>
         <div className="flex flex-wrap items-center gap-2.5">
           <label className={`${btnQuiet()} cursor-pointer focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--sl-focus-line)]`}>
             <AppIcon name="import" size={14} />
@@ -164,12 +163,12 @@ export default function ComfyUiPanel() {
           <span className="text-xs text-muted">最大 2 MB，支持 ComfyUI API 格式 JSON</span>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <kit.Field label="提示词节点 ID" hint="例如正向 CLIPTextEncode 节点的 ID。"><input required disabled={busy} value={draft.promptNodeId} onChange={e => setDraft({ ...draft, promptNodeId: e.target.value })} /></kit.Field>
-          <kit.Field label="提示词输入字段"><input required disabled={busy} value={draft.promptInput} onChange={e => setDraft({ ...draft, promptInput: e.target.value })} /></kit.Field>
-          <kit.Field label="随机种子节点 ID（可选）" hint="填写后每次生成随机种子；留空保留工作流种子。"><input disabled={busy} value={draft.seedNodeId} onChange={e => setDraft({ ...draft, seedNodeId: e.target.value })} /></kit.Field>
-          <kit.Field label="种子输入字段"><input required={!!draft.seedNodeId} disabled={busy} value={draft.seedInput} onChange={e => setDraft({ ...draft, seedInput: e.target.value })} /></kit.Field>
-          <kit.Field label="图片输出节点 ID（可选）" hint="留空接收所有 output 类型图片；填写可指定 SaveImage 等节点。"><input disabled={busy} value={draft.outputNodeId} onChange={e => setDraft({ ...draft, outputNodeId: e.target.value })} /></kit.Field>
-          <kit.Field label="等待超时（秒）"><input required type="number" min={10} max={3600} disabled={busy} value={draft.timeoutSeconds} onChange={e => setDraft({ ...draft, timeoutSeconds: Number(e.target.value) })} /></kit.Field>
+          <Field label="提示词节点 ID" hint="例如正向 CLIPTextEncode 节点的 ID。"><input required disabled={busy} value={draft.promptNodeId} onChange={e => setDraft({ ...draft, promptNodeId: e.target.value })} /></Field>
+          <Field label="提示词输入字段"><input required disabled={busy} value={draft.promptInput} onChange={e => setDraft({ ...draft, promptInput: e.target.value })} /></Field>
+          <Field label="随机种子节点 ID（可选）" hint="填写后每次生成随机种子；留空保留工作流种子。"><input disabled={busy} value={draft.seedNodeId} onChange={e => setDraft({ ...draft, seedNodeId: e.target.value })} /></Field>
+          <Field label="种子输入字段"><input required={!!draft.seedNodeId} disabled={busy} value={draft.seedInput} onChange={e => setDraft({ ...draft, seedInput: e.target.value })} /></Field>
+          <Field label="图片输出节点 ID（可选）" hint="留空接收所有 output 类型图片；填写可指定 SaveImage 等节点。"><input disabled={busy} value={draft.outputNodeId} onChange={e => setDraft({ ...draft, outputNodeId: e.target.value })} /></Field>
+          <Field label="等待超时（秒）"><input required type="number" min={10} max={3600} disabled={busy} value={draft.timeoutSeconds} onChange={e => setDraft({ ...draft, timeoutSeconds: Number(e.target.value) })} /></Field>
         </div>
         <div className="flex justify-end gap-2"><button type="button" className={btnQuiet()} disabled={busy} onClick={() => setDraft(null)}>取消</button><button type="submit" className={btnPrimary()} disabled={busy}>保存档案</button></div>
       </form>
@@ -178,7 +177,7 @@ export default function ComfyUiPanel() {
       <form className="comfyui-form space-y-4 text-base" onSubmit={event => { event.preventDefault(); setResult(null); void run(async () => {
         setResult(await requestJson<Generation>('/api/comfyui/generate', { method: 'POST', body: JSON.stringify({ profileId: preview.id, prompt }) }))
       }, '图片生成完成') }}>
-        <kit.Field label="提示词"><textarea required rows={4} maxLength={20000} disabled={busy} className="w-full" value={prompt} onChange={e => setPrompt(e.target.value)} /></kit.Field>
+        <Field label="提示词"><textarea required rows={4} maxLength={20000} disabled={busy} className="w-full" value={prompt} onChange={e => setPrompt(e.target.value)} /></Field>
         <p className="text-sm leading-5 text-muted">将实际调用远程服务并保存生成图片。超时或关闭页面后，远程任务可能继续运行。</p>
         {busy && <p role="status" className="text-base">正在等待 ComfyUI 生成图片…</p>}
         {result?.images.map(image => <ComfyImage key={image.id} src={image.url} alt="试生成图片" />)}
@@ -186,5 +185,5 @@ export default function ComfyUiPanel() {
       </form>
     </FloatWindow>}
     {deleteDialog}
-  </kit.Panel>
+  </Panel>
 }

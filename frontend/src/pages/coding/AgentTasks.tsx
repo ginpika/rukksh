@@ -12,30 +12,29 @@ export default function AgentTasks({ agentId }: { agentId: string }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const pending = useRef(false)
-  const load = useCallback(async (showLoading = true) => {
+  const load = useCallback(() => {
     if (pending.current) return
     pending.current = true
-    if (showLoading) setLoading(true)
-    setError('')
-    const [tasks, items] = await Promise.allSettled([memberCodingRuns(agentId), codingProjects()])
-    if (tasks.status === 'fulfilled') setRuns(tasks.value)
-    if (items.status === 'fulfilled') setProjects(items.value)
-    setError([tasks, items].flatMap(item => item.status === 'rejected' ? [codingError(item.reason)] : []).join('；'))
-    setLoading(false)
-    pending.current = false
+    void Promise.allSettled([memberCodingRuns(agentId), codingProjects()]).then(([tasks, items]) => {
+      pending.current = false
+      if (tasks.status === 'fulfilled') setRuns(tasks.value)
+      if (items.status === 'fulfilled') setProjects(items.value)
+      setError([tasks, items].flatMap(item => item.status === 'rejected' ? [codingError(item.reason)] : []).join('；'))
+      setLoading(false)
+    })
   }, [agentId])
-  useEffect(() => { void load() }, [load])
+  useEffect(load, [load])
   const active = runs.some(run => ACTIVE.has(run.status))
   useEffect(() => {
     if (!active || error) return
-    const timer = window.setInterval(() => void load(false), 3000)
+    const timer = window.setInterval(load, 3000)
     return () => window.clearInterval(timer)
   }, [active, error, load])
   return <div className="ad-stack">
     <section className="ad-section">
       <div className="ad-section-head">
         <h3>我的编码任务</h3>
-        <button type="button" className="ad-btn" disabled={loading} onClick={() => void load()}>
+        <button type="button" className="ad-btn" disabled={loading} onClick={() => { setLoading(true); setError(''); load() }}>
           <AppIcon name="refresh" size={14} />刷新任务
         </button>
       </div>

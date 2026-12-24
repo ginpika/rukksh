@@ -31,9 +31,7 @@
 }
 
 .comfyui-form .ui-label,
-.comfyui-form .text-2xs,
-.comfyui-form .astro-field > span,
-.comfyui-form .astro-field > small {
+.comfyui-form .text-2xs {
   font-size: 12px;
   line-height: 18px;
 }

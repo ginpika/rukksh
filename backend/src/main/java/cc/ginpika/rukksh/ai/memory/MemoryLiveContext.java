@@ -99,9 +99,16 @@ public class MemoryLiveContext {
     }
 
     public static String renderEvidence(MemorySnapshot snapshot, int maxChars, boolean includeDirectives) {
-        StringBuilder body = new StringBuilder(snapshot.items().stream()
+        boolean profile = UserProfileSnapshot.enabled(snapshot.exec());
+        StringBuilder body = new StringBuilder(profile ? UserProfileSnapshot.render(snapshot.items(), maxChars) : "");
+        String other = snapshot.items().stream()
+                .filter(it -> !profile || !UserProfileSnapshot.profile(it))
                 .filter(it -> includeDirectives || !directive(it))
-                .map(it -> MemoryItemRecall.oneLine(it, maxChars)).collect(Collectors.joining("\n")));
+                .map(it -> MemoryItemRecall.oneLine(it, maxChars)).collect(Collectors.joining("\n"));
+        if (!other.isBlank()) {
+            if (!body.isEmpty()) body.append("\n【其他相关记忆】\n");
+            body.append(other);
+        }
         if (!snapshot.work().isEmpty()) {
             if (!body.isEmpty()) { body.append('\n'); }
             body.append("【本会话工作集 · L3】\n");
@@ -155,7 +162,10 @@ public class MemoryLiveContext {
             var added = new HashSet<Long>();
             for (var old : initial.items()) {
                 var current = currentVersion(exec, old);
-                if (current != null && added.add(current.id()) && budget.accept(current)) allowed.add(current);
+                if (current == null || !added.add(current.id())) continue;
+                if (UserProfileSnapshot.enabled(exec) && UserProfileSnapshot.profile(current)) {
+                    if (UserProfileSnapshot.eligible(exec, current) && budget.acceptProfile(current)) allowed.add(current);
+                } else if (budget.accept(current)) allowed.add(current);
             }
             for (var old : initial.work()) {
                 var current = work.findById(old.id()).filter(w -> "open".equals(w.status())

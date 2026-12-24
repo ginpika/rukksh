@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useAsyncRead } from '../components/useAsyncRead'
+import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { listSessions, sessionContextManifests, sessionRawContext, sessionScenes, type ContextManifest } from '../api/client'
 import { AppIcon } from '../components/AppIcon'
 import { DebugAssemblyView } from '../components/JsonViewer'
@@ -23,26 +24,8 @@ type DebugRead<T> = {
 }
 
 function useDebugRead<T, Key>(read: (key: Key) => Promise<T>, key: Key, revision = 0) {
-  const [result, setResult] = useState<DebugRead<T>>({ data: null, loading: true, error: null })
-  const [attempt, setAttempt] = useState(0)
-
-  useEffect(() => {
-    let alive = true
-    setResult(current => ({ ...current, loading: true, error: null }))
-    read(key)
-      .then(data => { if (alive) setResult({ data, loading: false, error: null }) })
-      .catch((error: unknown) => {
-        if (!alive) return
-        setResult(current => ({
-          ...current,
-          loading: false,
-          error: error instanceof Error ? error.message : '加载失败',
-        }))
-      })
-    return () => { alive = false }
-  }, [read, key, revision, attempt])
-
-  return { ...result, retry: () => setAttempt(value => value + 1) }
+  const fetch = useCallback(() => read(key), [read, key])
+  return useAsyncRead(fetch, { revision, keepPrevious: true })
 }
 
 const fmtNum = (n: number) => Math.round(n).toLocaleString('en-US')
@@ -212,10 +195,9 @@ export default function ContextDebug() {
   const [selectedId, setSelectedId] = useState('')
   const [tab, setTab] = useState<Tab>('assembly')
   const firstId = sessions.data?.[0]?.id
-  useEffect(() => {
-    if (firstId) setSelectedId(id => id || firstId)
-  }, [firstId])
-  const current = sessions.data?.find(session => session.id === (selectedId || firstId))
+  // Pin the initial session even when new sessions move to the top after a refresh.
+  if (!selectedId && firstId) setSelectedId(firstId)
+  const current = sessions.data?.find(session => session.id === selectedId)
   const options = useMemo(() => (sessions.data ?? []).map(session => ({
     value: session.id,
     label: session.title || '未命名会话',

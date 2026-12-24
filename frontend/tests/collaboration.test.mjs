@@ -6,9 +6,8 @@ function moduleUrl(relative, rewrite = s => s) {
   const code = ts.transpileModule(readFileSync(new URL(relative, import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
   return 'data:text/javascript;base64,' + Buffer.from(rewrite(code)).toString('base64')
 }
-const nav = moduleUrl('../src/shell/nav.ts')
-const { NAV } = await import(nav)
-const { isKnownRoute, routeFromHash } = await import(moduleUrl('../src/shell/routes.ts', s => s.replace("'./nav'", `'${nav}'`)))
+import { tabs, routeFromHash, isKnownRoute } from './appRoutes.mjs'
+const NAV = tabs.DASHBOARD_TOOLS
 const { historyPage, appendEvent, rewindPreview } = await import(moduleUrl('../src/pages/groupTimeline.ts'))
 const message = (id, sessionId = 'A', role = 'user') => ({ id, sessionId, role, content: '消息' + id })
 

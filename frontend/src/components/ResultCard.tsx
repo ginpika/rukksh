@@ -1,8 +1,7 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import type { SearchHit, SearchResponse } from '../api/client'
 import { isDesktopShell, openExternalUrl } from '../api/desktop'
-import { Card } from './Card'
-import { usePageKit } from '../kit'
+import { Badge } from './PageElements'
 
 /** 命中词高亮（mark 语义令牌：随主题的点缀底 + 前景字，无圆角、无彩） */
 export function Mark({ text, terms }: { text: string; terms: string[] }) {
@@ -33,7 +32,7 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** chunk 状态标签（RAG 测试模式）：kit.Badge 印章式徽章，语义与 Analyze 页 ChunkStatusBadge 一致 */
+/** chunk 状态标签（RAG 测试模式）：Badge 印章式徽章，语义与 Analyze 页 ChunkStatusBadge 一致 */
 const STATUS_TONES: Record<string, { tone: 'ok' | 'default'; label: string }> = {
   enabled: { tone: 'ok', label: '启用' },
   disabled: { tone: 'default', label: '禁用' },
@@ -54,7 +53,6 @@ type Props = { compact?: boolean } & (
 
 /** Internal and DeepSeek hits share the same presentation; their links and source metadata stay distinct. */
 export default function ResultCard({ hit, web, compact = false }: Props) {
-  const kit = usePageKit()
   const [expandedText, setExpandedText] = useState<string | null>(null)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const isEntity = hit?.kind === 'entity'
@@ -93,7 +91,7 @@ export default function ResultCard({ hit, web, compact = false }: Props) {
         {web?.date && <time>{web.date}</time>}
         {isChunk && hit?.chunkId != null && <span>#{hit.chunkId}</span>}
         {isChunk && statusTone && (
-          <kit.Badge tone={statusTone.tone}>{statusTone.label}</kit.Badge>
+          <Badge tone={statusTone.tone}>{statusTone.label}</Badge>
         )}
         {compact && !isEntity && hit?.kind !== 'snapshot' && location !== source
           && <span className="break-all">{location}</span>}
@@ -127,5 +125,7 @@ export default function ResultCard({ hit, web, compact = false }: Props) {
     </>
   )
   return compact ? <article className="search-result search-result--compact">{content}</article>
-    : <Card as="article" interactive className="search-result w-full min-w-0">{content}</Card>
+    : <article className="ui-card ui-card--interactive search-result w-full min-w-0">
+        <div className="ui-card__in p-4">{content}</div>
+      </article>
 }

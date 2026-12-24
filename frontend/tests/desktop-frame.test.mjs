@@ -54,11 +54,7 @@ try {
   const origLoad = Module._load
   Module._load = function (request, ...rest) {
     if (typeof request === 'string' && request.endsWith('.css')) return {}
-    const loaded = origLoad.call(this, request, ...rest)
-    if (typeof request === 'string' && request.endsWith('/theme/store') && loaded?.getState) {
-      return { ...loaded, useThemeState: loaded.getState }
-    }
-    return loaded
+    return origLoad.call(this, request, ...rest)
   }
   after(() => {
     Module._load = origLoad
@@ -82,17 +78,11 @@ try {
           const html = renderToStaticMarkup(
             React.createElement(
               DesktopFrame,
-              {
-                hideRail: true,
-                activePath: path,
-                toolsSlot: React.createElement('span', { 'data-slot': 'tools' }),
-                homeSlot: React.createElement('span', { 'data-slot': 'home' }),
-                userSlot: React.createElement('span', { 'data-slot': 'user' }),
-              },
+              null,
               React.createElement('div', { 'data-content': path }, 'content'),
             ),
           )
-          assert.equal(html.includes('df--frameless'), true, `${platform} ${path}`)
+          assert.equal(html.includes('df__stage'), true, `${platform} ${path}`)
           assert.equal(html.includes('df--mac'), expectMac, `${platform} ${path}`)
           assert.doesNotMatch(html, /df--conversation/, path)
           assert.doesNotMatch(html, /df__acrylic/, path)
@@ -114,7 +104,7 @@ try {
     }
   })
 
-  test('legacy shell routes keep desktop rail and titlebar slots', () => {
+  test('legacy frame props cannot bring back the theme menu or navigation rail', () => {
     const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
     try {
       for (const [platform, expectMac] of [['Win32', false], ['MacIntel', true]]) {
@@ -134,13 +124,10 @@ try {
             React.createElement('div', null, 'legacy'),
           ),
         )
-        assert.doesNotMatch(html, /df--frameless/, platform)
+        assert.match(html, /df__stage/, platform)
         assert.equal(html.includes('df--mac'), expectMac, platform)
-        assert.match(html, /df__acrylic/, platform)
-        assert.match(html, /<aside class="df__rail" data-tauri-drag-region="true">/, platform)
-        assert.match(html, /data-slot="tools"/, platform)
-        assert.match(html, /data-slot="home"/, platform)
-        assert.match(html, /data-slot="user"/, platform)
+        assert.doesNotMatch(html, /df__acrylic|df__rail|data-slot=/, platform)
+        assert.match(html, />legacy<\/div>/, platform)
         if (expectMac) {
           assert.doesNotMatch(html, /class="df__win"/, platform)
           assert.doesNotMatch(html, /class="df__resize"/, platform)
@@ -173,17 +160,17 @@ try {
 
   test('frameless CSS clears outer frame and reserves space for Mac and Windows controls', () => {
     const css = readFileSync(join(frontend, 'src/shell/desktopFrame.css'), 'utf8')
-    assert.match(css, /\.df--frameless\s*\{\s*--df-pad:\s*0px;\s*--df-gap:\s*0px;/)
-    assert.match(css, /\.df--frameless\s+\.df__stage\s*\{\s*border-radius:\s*0;\s*box-shadow:\s*none;/)
+    assert.match(css, /\.df\s*\{[^}]*height:\s*100dvh;/)
+    assert.doesNotMatch(css, /\.df\s*\{[^}]*(?:padding|gap):|\.df__stage\s*\{[^}]*(?:border-radius|box-shadow):/)
     assert.match(css, /--df-edge-line:/)
     assert.match(css, /\.df:not\(\.df--maximized\)::after\s*\{[\s\S]*box-shadow:\s*inset 0 0 0 1px var\(--df-edge-line\)/)
-    assert.match(css, /\.df--frameless:not\(\.df--mac\)\s+\.sl-page__header\s*>\s*\.sl-appearance/)
-    assert.match(css, /\.df--frameless:not\(\.df--mac\)\s+\.coding-toolbar/)
-    assert.match(css, /\.df--frameless\.df--mac\s+\.sl-page__back/)
-    assert.match(css, /\.df--frameless\.df--mac\s+\.coding-toolbar/)
-    assert.match(css, /\.df\.df--mac,\s*\.df\.df--mac\s+\.df__acrylic\s*\{\s*border-radius:\s*0;/)
-    assert.match(css, /\.df--mac:not\(\.df--frameless\):not\(\.df--fullscreen\)\s+\.df__rail\s*\{\s*padding-top:\s*42px;/)
-    assert.match(css, /\.df--frameless\.df--mac\.df--fullscreen\s+\.coding-toolbar/)
+    assert.match(css, /\.df:not\(\.df--mac\)\s+\.sl-page__header\s*>\s*\.sl-appearance/)
+    assert.match(css, /\.df:not\(\.df--mac\)\s+\.coding-toolbar/)
+    assert.match(css, /\.df\.df--mac\s+\.sl-page__back/)
+    assert.match(css, /\.df\.df--mac\s+\.coding-toolbar/)
+    assert.match(css, /\.df\.df--mac\s*\{\s*border-radius:\s*0;/)
+    assert.doesNotMatch(css, /df__rail|df__acrylic|df__toolbtn/)
+    assert.match(css, /\.df\.df--mac\.df--fullscreen\s+\.coding-toolbar/)
     for (const fakeColor of ['#ff5f57', '#febc2e', '#28c840']) {
       assert.equal(css.includes(fakeColor), false, `desktopFrame.css should not draw fake traffic light ${fakeColor}`)
     }
@@ -193,7 +180,8 @@ try {
     assert.match(pageCss, /\.sl-page__back\s*\{\s*justify-self:\s*end;\s*\}/)
 
     const app = readFileSync(join(frontend, 'src/App.tsx'), 'utf8')
-    assert.match(app, /<DesktopFrame hideRail activePath=\{route\}>/)
+    assert.match(app, /<DesktopFrame>/)
+    assert.doesNotMatch(app, /AppShell|ThemePanel|theme\/registry/)
   })
 
   test('index.html first-frame skeleton enables frameless mode for Dashboard and content pages', () => {
@@ -223,26 +211,19 @@ try {
     }
 
     const homeClasses = classesFor('#/')
-    assert.equal(homeClasses.has('rukksh-df-frameless'), true)
+    assert.doesNotMatch(html, /mds-rail|mds-titlebar|mds-logo/)
     assert.equal(homeClasses.has('rukksh-df-conversation'), true)
     assert.equal(homeClasses.has('rukksh-df-mac'), false)
 
     const macHomeClasses = classesFor('#/', 'MacIntel')
     assert.equal(macHomeClasses.has('rukksh-df-mac'), true)
-    assert.equal(macHomeClasses.has('rukksh-df-frameless'), true)
+    assert.equal(macHomeClasses.has('rukksh-df-skeleton'), true)
     assert.equal(macHomeClasses.has('rukksh-df-conversation'), true)
 
-    for (const hash of ['#/dashboard', '#/coding', '#/knowledge', '#/todos', '#/memory', '#/article/1']) {
+    for (const hash of ['#/dashboard', '#/coding', '#/knowledge', '#/todos', '#/memory', '#/article/1',
+      '#/search?q=test', '#/memory/ops', '#/memory/profile', '#/missing']) {
       const classes = classesFor(hash)
       assert.equal(classes.has('rukksh-df-skeleton'), true, hash)
-      assert.equal(classes.has('rukksh-df-frameless'), true, hash)
-      assert.equal(classes.has('rukksh-df-conversation'), false, hash)
-    }
-
-    for (const hash of ['#/search?q=test', '#/memory/ops']) {
-      const classes = classesFor(hash)
-      assert.equal(classes.has('rukksh-df-skeleton'), true, hash)
-      assert.equal(classes.has('rukksh-df-frameless'), false, hash)
       assert.equal(classes.has('rukksh-df-conversation'), false, hash)
     }
   })

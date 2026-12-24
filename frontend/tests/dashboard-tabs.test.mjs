@@ -11,14 +11,7 @@ function moduleUrl(relative, rewrite = source => source) {
   return `data:text/javascript;base64,${Buffer.from(rewrite(code)).toString('base64')}`
 }
 
-const navUrl = moduleUrl('../src/shell/nav.ts')
-const routesUrl = moduleUrl('../src/shell/routes.ts', source => source.replace("'./nav'", `'${navUrl}'`))
-const codingNavUrl = moduleUrl('../src/pages/coding/navigation.ts')
-const tabsMod = await import(
-  moduleUrl('../src/pages/dashboard/dashboardTabs.ts', source => source
-    .replace("'../../shell/routes'", `'${routesUrl}'`)
-    .replace("'../coding/navigation'", `'${codingNavUrl}'`)),
-)
+import { tabs as tabsMod } from './appRoutes.mjs'
 
 const {
   DASHBOARD_HOME_ID,
@@ -41,7 +34,7 @@ const { normalizeBrowserUrl } = urlMod
 test('dashboard route classification covers all dashboard tools and sub-pages while excluding home and 404', () => {
   for (const route of [
     '/dashboard', '/multi-agent', '/multi-agent/builtin', '/multi-agent/new',
-    '/memory', '/memory/ops', '/knowledge', '/articles', '/article/hello%20world',
+    '/memory', '/memory/profile', '/memory/ops', '/knowledge', '/articles', '/article/hello%20world',
     '/snapshots', '/snapshots/s1', '/graph', '/import', '/analyze',
     '/todos', '/todos/projects', '/todos/tasks', '/coding', '/workspace',
     '/system', '/stats', '/settings', '/debug', '/browser', '/browser/new-1', '/browser/live-tab-1',

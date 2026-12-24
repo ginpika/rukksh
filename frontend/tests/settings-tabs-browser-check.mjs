@@ -22,7 +22,7 @@ try {
   ]) {
     const page = await browser.newPage({ viewport: { width, height } })
     await page.addInitScript(schemeMode => {
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode, override: { seed: {} } }))
+      localStorage.setItem('rukksh.appearance', schemeMode)
     }, scheme)
     const errors = [], writes = []
     let settings = [

@@ -18,6 +18,7 @@ export type DashboardQuickLink = {
   path: string
   href: string
   label: string
+  tabTitle?: string
   parent: string
   icon: AppIconName
   keywords: string[]
@@ -66,7 +67,7 @@ export const DASHBOARD_TOOLS: readonly DashboardToolDef[] = [
     path: '/memory',
     href: '#/memory',
     label: '记忆',
-    description: '在星云中查看长短期记忆与知识实体，回放运行记录',
+    description: '管理用户画像，在星云中查看记忆与知识实体，回放运行记录',
     icon: 'memory',
     group: 'intelligence',
     keywords: ['memory', '星云', '知识图谱', '短期', '工作集', '画像', '共享', '遗忘'],
@@ -146,37 +147,22 @@ export const DASHBOARD_TOOLS: readonly DashboardToolDef[] = [
 ]
 
 export const DASHBOARD_QUICK_LINKS: readonly DashboardQuickLink[] = [
+  { path: '/memory/profile', href: '#/memory/profile', label: '用户画像', parent: '记忆', icon: 'table', keywords: ['profile', '偏好', '近期状态'] },
   { path: '/multi-agent/new', href: '#/multi-agent/new', label: '新建成员', parent: '智能体', icon: 'plus', keywords: ['new agent', '创建智能体'] },
-  { path: '/articles', href: '#/articles', label: '文档目录', parent: '知识库', icon: 'doc', keywords: ['articles', 'docs', '文章'] },
+  { path: '/articles', href: '#/articles', label: '文档目录', tabTitle: '文档', parent: '知识库', icon: 'doc', keywords: ['articles', 'docs', '文章'] },
   { path: '/snapshots', href: '#/snapshots', label: '网页快照', parent: '知识库', icon: 'snapshot', keywords: ['snapshots', 'web', '网页'] },
   { path: '/graph', href: '#/graph', label: '知识图谱', parent: '知识库', icon: 'graph', keywords: ['graph', 'entity', '实体', '关系'] },
   { path: '/import', href: '#/import', label: '文档导入', parent: '知识库', icon: 'import', keywords: ['import', 'markdown'] },
   { path: '/analyze', href: '#/analyze', label: '文档分析', parent: '知识库', icon: 'analyze', keywords: ['analyze', 'extract', '提取'] },
-  { path: '/todos/projects', href: '#/todos/projects', label: '项目列表', parent: '项目与待办', icon: 'folder', keywords: ['projects', '项目'] },
-  { path: '/todos/tasks', href: '#/todos/tasks', label: '待办事项', parent: '项目与待办', icon: 'todo', keywords: ['tasks', 'todos', '待办'] },
+  { path: '/todos/projects', href: '#/todos/projects', label: '项目列表', tabTitle: '项目', parent: '项目与待办', icon: 'folder', keywords: ['projects', '项目'] },
+  { path: '/todos/tasks', href: '#/todos/tasks', label: '待办事项', tabTitle: '待办', parent: '项目与待办', icon: 'todo', keywords: ['tasks', 'todos', '待办'] },
   { path: '/memory/ops', href: '#/memory/ops', label: '记忆观察', parent: '记忆', icon: 'sliders', keywords: ['memory ops', '运行时观察', '治理'] },
 ]
 
-const STATIC_DASHBOARD_ROUTES = new Set<string>([
+const STATIC_DASHBOARD_ROUTES = new Set([
   DASHBOARD_HOME_ID,
-  '/multi-agent',
-  '/memory',
-  '/memory/ops',
-  '/knowledge',
-  '/articles',
-  '/snapshots',
-  '/graph',
-  '/import',
-  '/analyze',
-  '/todos',
-  '/todos/projects',
-  '/todos/tasks',
-  '/coding',
-  '/workspace',
-  '/system',
-  '/stats',
-  '/settings',
-  '/debug',
+  ...DASHBOARD_TOOLS.map(tool => tool.path),
+  ...DASHBOARD_QUICK_LINKS.map(link => link.path),
 ])
 
 export function browserTabRoute(browserId: string): string {
@@ -258,18 +244,9 @@ export function resolveDashboardTab(hash: string): DashboardTab {
     }
   }
 
-  const staticMeta: Record<string, { title: string; icon: AppIconName }> = {
-    '/memory/ops': { title: '记忆观察', icon: 'sliders' },
-    '/articles': { title: '文档', icon: 'doc' },
-    '/snapshots': { title: '网页快照', icon: 'snapshot' },
-    '/graph': { title: '知识图谱', icon: 'graph' },
-    '/import': { title: '文档导入', icon: 'import' },
-    '/analyze': { title: '文档分析', icon: 'analyze' },
-    '/todos/projects': { title: '项目', icon: 'folder-open' },
-    '/todos/tasks': { title: '待办', icon: 'todo' },
-  }
-  if (staticMeta[route]) {
-    return { id: route, route, href: normalizedHref, ...staticMeta[route] }
+  const link = DASHBOARD_QUICK_LINKS.find(item => item.path === route)
+  if (link) {
+    return { id: route, route, href: normalizedHref, title: link.tabTitle ?? link.label, icon: route === '/todos/projects' ? 'folder-open' : link.icon }
   }
 
   const agentMatch = /^\/multi-agent\/(.+)$/.exec(route)

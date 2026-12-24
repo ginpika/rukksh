@@ -1,11 +1,14 @@
+import { useAsyncRead } from '../components/useAsyncRead'
+import { knowledgeError } from './knowledgeError'
 import { AppIcon } from '../components/AppIcon'
-import { useEffect, useState, type FormEvent } from 'react'
-import { loginUrlOf, search, type SearchResponse } from '../api/client'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { search } from '../api/client'
 import ResultCard from '../components/ResultCard'
 import WebSearchResults from '../components/WebSearchResults'
 import Toast from '../components/Toast'
-import { Control, btnPrimary } from '../components/ui'
-import { usePageKit } from '../kit'
+import { Control } from '../components/ui'
+import { btnPrimary } from '../components/buttonStyles'
+import { Empty } from '../components/PageElements'
 
 /** 读取 hash 查询串参数（#/search?q=…&rag=1） */
 function paramFromHash(name: string): string {
@@ -29,23 +32,14 @@ function SearchIcon() {
   )
 }
 
-/** 搜索结果页（#/search?q=…）：Google 式结果列表（文档与实体命中；实体可跳转图谱页）；
- *  rag=1 为 RAG 测试模式（首页滑块「搜索」按钮双击进入），只返回 chunk 命中。
- *  本页只持有检索时序与输入法防护；标题区 / 空态 / 表单外壳交给 PageKit 与主题原语，
- *  满幅骨架（顶栏固定 + 结果区独立滚动）保持不变 */
+/** 独立检索页保留查询串与历史导航，rag=1 时仅展示知识片段。 */
 export default function Search() {
-  const kit = usePageKit()
   const [q, setQ] = useState(qFromHash)
   /* 已提交的检索词：输入框只更新 q，不触发检索（输入法组合期间逐字符重搜会把输入法卡死） */
   const [query, setQuery] = useState(qFromHash)
   const [rag, setRag] = useState(ragFromHash)
-  const [res, setRes] = useState<SearchResponse | null>(null)
-  /** 检索失败轻提示（message box，替代页内错误文案） */
-  const [toast, setToast] = useState<string | null>(null)
-  /** RAG 测试模式进入提示（message box，替代原页顶横幅；自动/点击关闭） */
-  const [ragToast, setRagToast] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [ms, setMs] = useState<number | null>(null)
+  const [ragToast, setRagToast] = useState(rag)
+  const [dismissed, setDismissed] = useState(false)
 
   /* hash 变化（含本页改写 q、浏览器前进后退）时同步输入框、已提交检索词与模式并重新检索 */
   useEffect(() => {
@@ -53,53 +47,23 @@ export default function Search() {
       const h = qFromHash()
       setQ(h)
       setQuery(h)
-      setRag(ragFromHash())
+      const nextRag = ragFromHash()
+      if (nextRag !== rag) setRagToast(nextRag)
+      setRag(nextRag)
+      setDismissed(false)
     }
     window.addEventListener('hashchange', onChange)
     return () => window.removeEventListener('hashchange', onChange)
-  }, [])
-
-  /* 经暗门（rag=1）进入 RAG 测试模式时弹出轻提示（替代原页顶常驻横幅；
-     页内继续检索时 rag 不变化，不会重复弹出） */
-  useEffect(() => {
-    if (rag) setRagToast(true)
   }, [rag])
 
-  /* 仅在提交的检索词变化时检索（点击搜索按钮 / 前进后退），输入过程不再触发 */
-  useEffect(() => {
-    const text = query.trim()
-    if (!text) {
-      setRes(null)
-      setToast(null)
-      return
-    }
-    let alive = true
-    setBusy(true)
-    setToast(null)
-    const t0 = performance.now()
-    search(text, rag)
-      .then((r) => {
-        if (!alive) return
-        setRes(r)
-        setMs(Math.round(performance.now() - t0))
-      })
-      .catch((e: unknown) => {
-        if (!alive) return
-        const loginUrl = loginUrlOf(e)
-        if (loginUrl) {
-          window.location.assign(loginUrl)
-          return
-        }
-        setRes(null)
-        setToast(`检索失败：${e instanceof Error ? e.message : String(e)}`)
-      })
-      .finally(() => {
-        if (alive) setBusy(false)
-      })
-    return () => {
-      alive = false
-    }
+  const read = useCallback(async (signal: AbortSignal) => {
+    const start = performance.now()
+    const res = await search(query.trim(), rag, signal)
+    return { res, ms: Math.round(performance.now() - start) }
   }, [query, rag])
+  const { data, loading: busy, error } = useAsyncRead(query.trim() ? read : null, { reportError: knowledgeError })
+  const res = data?.res
+  const ms = data?.ms ?? null
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -112,11 +76,14 @@ export default function Search() {
   }
 
   /* 未提交过检索词且非 RAG 模式：引导态（编辑中的输入不会切走当前结果视图，避免输入法被打断）；
-     标题区交给 kit.Page，搜索框外壳交给 Control（描边环 / 玻璃 / 焦点色随主题）；
      RAG 模式直接进入贴顶搜索页布局 */
   if (!query.trim() && !rag) {
     return (
-      <kit.Page title="检索" en="SEARCH">
+      <section className="flex flex-col gap-5 pt-6">
+        <header className="border-b border-line pb-3">
+          <h1 className="ui-heading text-xl">检索</h1>
+          <p className="ui-label mt-1">SEARCH</p>
+        </header>
         <p className="text-sm text-muted">输入关键词开始检索。</p>
         <form onSubmit={submit} className="w-full max-w-2xl">
           <Control className="w-full gap-2 rounded-full py-1.5 pl-5 pr-1.5">
@@ -146,7 +113,7 @@ export default function Search() {
             </button>
           </Control>
         </form>
-      </kit.Page>
+      </section>
     )
   }
 
@@ -154,7 +121,7 @@ export default function Search() {
     /* 顶栏固定在滚动容器之外、结果区独立滚动：搜索栏不再随滚动抖动（满幅页骨架保留） */
     <section className="flex h-full min-h-0 flex-col">
       {/* 检索失败 / RAG 测试模式进入提示（message box）：视口顶部居中悬浮，自动/点击关闭 */}
-      <Toast kind="error" message={toast} onClose={() => setToast(null)} />
+      <Toast kind="error" message={!dismissed && error ? `检索失败：${error}` : null} onClose={() => setDismissed(true)} />
       <Toast
         message={ragToast ? '当前处于 RAG 测试模式 —— 全量召回，仅返回 chunk 命中' : null}
         onClose={() => setRagToast(false)}
@@ -214,7 +181,7 @@ export default function Search() {
           <div className="mt-2 w-full max-w-3xl pb-10">
             {res.hits.length === 0 && !res.web?.results.length ? (
               <div className="py-10">
-                <kit.Empty>未找到与「{query.trim()}」相符的结果。</kit.Empty>
+                <Empty>未找到与「{query.trim()}」相符的结果。</Empty>
                 <ul className="mt-3 list-disc space-y-1.5 pl-5 text-base leading-relaxed text-muted">
                   <li>请检查输入字词有无错误，或去掉多余的条件</li>
                   <li>尝试更简短、更笼统的关键词</li>
@@ -222,7 +189,7 @@ export default function Search() {
                 </ul>
               </div>
             ) : res.hits.length > 0 ? (
-              /* 每条命中自带主题化 interactive 卡片，容器只负责以间隙分组 */
+              /* 每条命中使用独立卡片，容器只负责以间隙分组 */
               <section className="w-full space-y-3" aria-label="内部搜索结果">
                 <h2 className="text-xl font-bold">内部结果 <span className="text-sm font-normal text-muted">知识库</span></h2>
                 <div className="flex flex-col gap-3">

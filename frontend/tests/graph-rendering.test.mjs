@@ -10,8 +10,7 @@ async function source(name) {
   return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
 }
 const { forceLayout, physicsTick, FORCE_CONFIG } = await source('graphLayout')
-const { edgeKey, topologyKey, edgeSlots, edgeGeometry } = await source('graphRendering')
-const { syncForceDragHistory } = await source('echartsForceDrag')
+const { edgeKey, topologyKey, edgeSlots } = await source('graphRendering')
 const nodes = ['a', 'b', 'c'].map(id => ({ id, name: id, type: 'CONCEPT' }))
 const edge = (id, from = 'a', to = 'b') => ({ id, from, to, predicate: id })
 
@@ -42,15 +41,14 @@ test('single-node preview is centered and topology excludes editable metadata', 
   assert.notEqual(edgeKey({ ...edge(''), from: 'a|b', predicate: 'c' }), edgeKey({ ...edge(''), from: 'a', predicate: 'b|c' }))
 })
 
-test('self-loops and reciprocal parallel edges have distinct finite paths', () => {
+test('self-loops and reciprocal parallel edges get separate, stable drawing slots', () => {
   const edges = [edge('ab'), edge('ba', 'b', 'a'), edge('self1', 'a', 'a'), edge('self2', 'a', 'a')]
   const slots = edgeSlots(edges)
-  const point = { a: { x: 0, y: 0 }, b: { x: 120, y: 0 } }
-  const paths = edges.map(e => edgeGeometry(e, point[e.from], point[e.to], 12, 17, slots.get(edgeKey(e))).path)
-  assert.equal(new Set(paths).size, 4)
-  assert.ok(paths.slice(2).every(p => p.includes(' C ')))
-  assert.ok(paths.every(p => !/NaN|Infinity/.test(p)))
-  assert.equal(edgeGeometry(edge('ab'), point.a, point.a, 12, 17).path.includes('NaN'), false)
+  assert.deepEqual(slots, edgeSlots([...edges].reverse()))
+  for (const [first, second] of [['ab', 'ba'], ['self1', 'self2']]) {
+    assert.deepEqual(slots.get(first), { index: 0, count: 2 })
+    assert.deepEqual(slots.get(second), { index: 1, count: 2 })
+  }
 })
 
 test('large-graph approximate repulsion stays close to exact forces', () => {
@@ -80,33 +78,4 @@ test('large-graph approximate repulsion stays close to exact forces', () => {
   const same = { pos: new Map(ids.map(id => [id, { x: 0, y: 0 }])), vel: new Map(), alpha: 1 }
   physicsTick(same, ids, [])
   assert.ok([...same.pos.values()].every(p => Number.isFinite(p.x) && Number.isFinite(p.y)))
-})
-
-test('force drag clears stale inertia on release, including the last move between ticks', () => {
-  const nodes = [
-    { fixed: true, p: [1, 2], pp: [-100, -50] },
-    { fixed: false, p: [3, 4], pp: [0, 0] },
-  ]
-  let beforeStep, latest = [30, 40], installations = 0, unfixCalls = 0
-  const force = {
-    beforeStep(callback) { beforeStep = callback; installations++ },
-    setUnfixed(index) { nodes[index].fixed = false; unfixCalls++ },
-  }
-  syncForceDragHistory(force, () => latest)
-  syncForceDragHistory(force, () => [999, 999])
-  assert.equal(installations, 1, 'updated events must not stack wrappers')
-  beforeStep(nodes)
-  assert.deepEqual(nodes[0].p, [30, 40])
-  assert.deepEqual(nodes[0].pp, [30, 40])
-  assert.deepEqual(nodes[1].pp, [0, 0], 'other nodes retain their natural velocity')
-  latest = [35, 45] // 最后一次 pointermove 在上次 tick 之后。
-  force.setUnfixed(0)
-  beforeStep(nodes)
-  assert.equal(unfixCalls, 1)
-  assert.deepEqual(nodes[0].p, latest)
-  assert.deepEqual(nodes[0].pp, latest)
-  latest = [90, 90]
-  beforeStep(nodes)
-  assert.deepEqual(nodes[0].pp, [35, 45], 'only the first release tick resets history')
-  for (const unavailable of [null, {}, { beforeStep: 1 }]) assert.doesNotThrow(() => syncForceDragHistory(unavailable, () => undefined))
 })

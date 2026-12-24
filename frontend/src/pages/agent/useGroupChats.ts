@@ -111,23 +111,20 @@ export function useGroupChats({
     notifyRef.current = onNotify
   }, [onNotify])
 
-  const loadMeta = useCallback(async () => {
+  const loadMeta = useCallback(() => {
     const version = ++metaVersion.current
-    try {
-      const list = await listGroups()
+    return listGroups().then(list => {
       if (version !== metaVersion.current) return
       setMetaState('ready')
       setGroups(list)
-    } catch (e) {
+    }, reason => {
       if (version !== metaVersion.current) return
       setMetaState('error')
-      notifyRef.current(errMsg(e))
-    }
+      notifyRef.current(errMsg(reason))
+    })
   }, [])
 
-  useEffect(() => {
-    void loadMeta()
-  }, [loadMeta])
+  useEffect(() => { void loadMeta() }, [loadMeta])
 
   const loadMessages = useCallback(async (id: string, before?: number) => {
     const seq = (requests.current.get(id) ?? 0) + 1

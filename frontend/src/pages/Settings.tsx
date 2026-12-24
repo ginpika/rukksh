@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useAsyncRead } from '../components/useAsyncRead'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { AppIcon } from '../components/AppIcon'
 import { ModelBrandIcon } from '../components/ModelBrandIcon'
 import {
@@ -32,16 +33,17 @@ import { PortalAppearanceContext } from '../components/portalAppearance'
 import { Switch } from '../components/Switch'
 import Toast from '../components/Toast'
 import { useConfirmDialog } from '../components/useConfirmDialog'
-import { btnDanger, btnPrimary, btnQuiet, miniBtn } from '../components/ui'
+import { btnDanger, btnPrimary, btnQuiet, miniBtn } from '../components/buttonStyles'
 import { ModeBtn, Select } from '../components/formKit'
-import { PageKitProvider, usePageKit } from '../kit'
+import { Badge } from '../components/PageElements'
+import { Field, Panel } from '../components/SettingsFields'
 import { DraftNotice } from '../components/DraftNotice'
 import { LoadState } from '../components/LoadState'
 import { resetWindowStates, useDraftState, useRememberedState } from '../components/windowState'
-import { settingsKit } from './settings/SettingsKit'
 import SettingsTabs, { SettingsTabPanel, type SettingsTab } from './settings/SettingsTabs'
 import ClientSharingPanel from './settings/ClientSharingPanel'
-import DeploymentPanels, { deploymentTabs } from './settings/DeploymentPanels'
+import DeploymentPanels from './settings/DeploymentPanels'
+import { deploymentTabs } from './settings/deploymentTabs'
 import SiteSettingsPanel from './settings/SiteSettingsPanel'
 import './settings/settings.css'
 
@@ -169,7 +171,6 @@ function ModelDialog({
   onClose: () => void
   onSubmit: (req: ModelRequest) => Promise<boolean>
 }) {
-  const kit = usePageKit()
   const [modelDraft, setModelDraft, modelDraftState] = useDraftState(`settings:model:${initial?.id ?? 'new'}`, () => draftFromModel(initial))
   const { name, baseUrl, apiKey, model, contextWindow } = modelDraft
   const apiFormat = normalizeApiFormat(modelDraft.apiFormat)
@@ -183,15 +184,18 @@ function ModelDialog({
   const setModel = (value: string) => setModelDraft(v => ({ ...v, model: value }))
   const setContextWindow = (value: string) => setModelDraft(v => ({ ...v, contextWindow: value }))
   // Probe missing values as a suggestion without modifying the user's draft.
-  const [probing, setProbing] = useState(false)
-  const [detectedWindow, setDetectedWindow] = useState<number | null>(null)
   const initialFormat = normalizeApiFormat(initial?.apiFormat)
   const canProbeFormat = apiFormat === OPENAI_FORMAT || apiFormat === GOOGLE_FORMAT
   const probeEndpoint = canProbeFormat && initial && initialFormat === apiFormat
     && baseUrl === initial.baseUrl && apiKey === initial.apiKey && model === initial.model
     ? initial : null
-  const suggestion = probeEndpoint ? detectedWindow : null
-  const detecting = !!probeEndpoint && probing
+  const canProbe = probeEndpoint && !(probeEndpoint.contextWindow && probeEndpoint.contextWindow > 0)
+    && baseUrl.trim() && apiKey.trim() && model.trim()
+  const readWindow = useCallback(async () => {
+    const { contextWindow: found } = await fetchModelContextWindow({ baseUrl, apiKey, model, apiFormat })
+    return found != null && Number.isInteger(found) && found > 0 && found <= 2_147_483_647 ? found : null
+  }, [baseUrl, apiKey, model, apiFormat])
+  const { data: suggestion, loading: detecting } = useAsyncRead(canProbe ? readWindow : null)
   const win = contextWindow.trim() ? Number(contextWindow.trim()) : suggestion
   const output = maxOutputTokens.trim() ? Number(maxOutputTokens.trim()) : null
   const invalidWindow = win !== null && (!Number.isInteger(win) || win < 1 || win > 2_147_483_647)
@@ -201,27 +205,6 @@ function ModelDialog({
   useEffect(() => {
     initializeModelDraft(draftFromModel(initial))
   }, [initial, initializeModelDraft])
-
-  useEffect(() => {
-    if (!probeEndpoint || (probeEndpoint.contextWindow != null && probeEndpoint.contextWindow > 0)) return
-    const { baseUrl: base, apiKey: key, model: mid } = probeEndpoint
-    if (!base.trim() || !key.trim() || !mid.trim()) return
-    let alive = true
-    setProbing(true)
-    fetchModelContextWindow({ baseUrl: base, apiKey: key, model: mid, apiFormat: normalizeApiFormat(probeEndpoint.apiFormat) })
-      .then(({ contextWindow: found }) => {
-        if (alive && found != null && Number.isInteger(found) && found > 0 && found <= 2_147_483_647) setDetectedWindow(found)
-      })
-      .catch(() => {
-        /* 取不到就保留原值 */
-      })
-      .finally(() => {
-        if (alive) setProbing(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [probeEndpoint])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -261,15 +244,15 @@ function ModelDialog({
               maxOutputTokens: current.maxOutputTokens || '65536',
             }))}>使用 Google AI（Gemini 4 Neon）</button>
           </div>
-          <kit.Field label="名称" hint="用于在列表中区分，例如 Gemini 4 Neon / GPT-4o / 本地 vLLM">
+          <Field label="名称" hint="用于在列表中区分，例如 Gemini 4 Neon / GPT-4o / 本地 vLLM">
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={usesGoogle ? 'Gemini 4 Neon' : 'GPT-4o'}
               autoFocus
             />
-          </kit.Field>
-          <kit.Field label="API 格式" wrap={false}>
+          </Field>
+          <Field label="API 格式" wrap={false}>
             <Select
               label="API 格式"
               value={apiFormat}
@@ -277,8 +260,8 @@ function ModelDialog({
               options={MODEL_FORMAT_OPTIONS}
               disabled={busy}
             />
-          </kit.Field>
-          <kit.Field label="Base URL" hint={usesAnthropic
+          </Field>
+          <Field label="Base URL" hint={usesAnthropic
             ? '支持 Bedrock 的 /anthropic 基础路径，也可粘贴完整的 /anthropic/v1/messages 地址。'
             : usesGoogle
               ? 'Google AI API 根地址，默认 https://generativelanguage.googleapis.com/v1beta，也支持自定义反向代理。'
@@ -296,8 +279,8 @@ function ModelDialog({
                   : 'https://api.openai.com/v1'}
               spellCheck={false}
             />
-          </kit.Field>
-          <kit.Field label="API Key" hint={usesAnthropic
+          </Field>
+          <Field label="API Key" hint={usesAnthropic
             ? '连接 Bedrock 时填写 Amazon Bedrock API Key。'
             : usesGoogle
               ? '填写 Google AI Studio API Key（通过 x-goog-api-key 请求头发送）。'
@@ -311,8 +294,8 @@ function ModelDialog({
               spellCheck={false}
               autoComplete="off"
             />
-          </kit.Field>
-          <kit.Field label="模型名" hint={usesAnthropic
+          </Field>
+          <Field label="模型名" hint={usesAnthropic
             ? '使用 Bedrock 时填写 AWS 模型卡对应端点的模型 ID 或推理配置文件 ID。'
             : usesGoogle
               ? 'Gemini 模型 ID，例如 gemini-4-neon（支持低/中/高/极高思考强度）。'
@@ -324,8 +307,8 @@ function ModelDialog({
               placeholder={usesAnthropic ? undefined : usesGoogle ? 'gemini-4-neon' : 'gpt-4o'}
               spellCheck={false}
             />
-          </kit.Field>
-          <kit.Field
+          </Field>
+          <Field
             label="上下文窗口"
             hint={
               invalidWindow
@@ -348,8 +331,8 @@ function ModelDialog({
               inputMode="numeric"
               spellCheck={false}
             />
-          </kit.Field>
-          <kit.Field label="单次输出上限" hint={invalidOutput
+          </Field>
+          <Field label="单次输出上限" hint={invalidOutput
             ? '请输入 1 至 1000000 的整数。'
             : usesAnthropic
               ? '聊天和编码使用的最大输出 token 数，留空使用 8192。'
@@ -357,7 +340,7 @@ function ModelDialog({
                 ? '聊天和编码使用的 maxOutputTokens 上限；留空跟随模型默认（Gemini 4 Neon 默认 65536）。'
                 : '编码任务使用的 token 数；留空使用模型服务默认。'}>
             <input aria-label="单次输出上限" value={maxOutputTokens} onChange={e => setModelDraft(current => ({ ...current, maxOutputTokens: e.target.value.replace(/[^\d]/g, '') }))} className="font-mono" placeholder={usesAnthropic ? '8192' : '跟随模型服务'} inputMode="numeric" spellCheck={false} aria-invalid={invalidOutput || undefined} />
-          </kit.Field>
+          </Field>
         </fieldset>
         <div className="flex justify-end gap-2 pt-1">
           <button type="button" className={btnQuiet('rounded-md')} onClick={onClose}>
@@ -386,7 +369,6 @@ function ResetKnowledgeDialog({
   onClose: () => void
   onSubmit: (deleteProjectKnowledge: boolean) => void
 }) {
-  const kit = usePageKit()
   const [text, setText] = useState('')
   const [deleteProjectKnowledge, setDeleteProjectKnowledge] = useState(false)
   const confirmed = text.trim() === '确认'
@@ -410,7 +392,7 @@ function ResetKnowledgeDialog({
           <span>同时删除项目知识文档及全部历史版本<span className="mt-1 block text-sm text-muted">这是项目积累的成果。未勾选时正文与版本会保留，相关项目文档仍会出现在记忆目录。</span></span>
         </label>
         <p className="text-sm leading-relaxed text-muted">聊天与执行记录、文档原件、项目协作记录、模型配置保留；旧会话仍含历史内容。系统基础锚点会重建，防止旧任务回写的无正文标记会保留。请先结束正在运行的 Agent 执行。</p>
-        <kit.Field label="输入「确认」二字以继续">
+        <Field label="输入「确认」二字以继续">
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -419,7 +401,7 @@ function ResetKnowledgeDialog({
             autoComplete="off"
             autoFocus
           />
-        </kit.Field>
+        </Field>
         <div className="flex justify-end gap-2 pt-1">
           <button type="button" className={btnQuiet('rounded-md')} disabled={busy} onClick={onClose}>
             取消
@@ -435,11 +417,9 @@ function ResetKnowledgeDialog({
 
 export default function Settings() {
   return (
-    <PageKitProvider value={settingsKit}>
-      <PortalAppearanceContext value="rukksh-surface sl-settings-popover">
-        <SettingsContent />
-      </PortalAppearanceContext>
-    </PageKitProvider>
+    <PortalAppearanceContext value="rukksh-surface sl-settings-popover">
+      <SettingsContent />
+    </PortalAppearanceContext>
   )
 }
 
@@ -447,7 +427,6 @@ function SettingsContent() {
   const contentRef = useRef<HTMLDivElement>(null)
   const [activeTab, setActiveTab] = useState(SETTINGS_SECTIONS[0].id)
   const [visitedTabs, setVisitedTabs] = useState(() => new Set([SETTINGS_SECTIONS[0].id]))
-  const kit = usePageKit()
   const [data, setData] = useRememberedState<SettingsView | null>('settings:data', null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [busy, setBusy] = useRememberedState('settings:busy', false)
@@ -496,8 +475,6 @@ function SettingsContent() {
 
   useEffect(() => {
     let alive = true
-    setLoading(true)
-    setLoadErr(null)
     getSettings()
       .then((v) => {
         if (!alive) return
@@ -519,7 +496,7 @@ function SettingsContent() {
     return () => {
       alive = false
     }
-  }, [retry, initializeEmb, initializeRnk])
+  }, [retry, initializeEmb, initializeRnk, setData])
 
   /** 统一提交：成功后以后端返回的最新视图覆盖本地，并提示结果 */
   const run = async (fn: () => Promise<SettingsView>, ok: string): Promise<boolean> => {
@@ -739,11 +716,11 @@ function SettingsContent() {
         setVisitedTabs(previous => previous.has(id) ? previous : new Set([...previous, id]))
       }} />}
       <div ref={contentRef} className="sl-settings__content scrollbar-slim">
-        <LoadState loading={loading} error={loadErr} hasData={!!data} label="设置" onRetry={() => { if (!busy) setRetry(v => v + 1) }} />
+        <LoadState loading={loading} error={loadErr} hasData={!!data} label="设置" onRetry={() => { if (!busy) { setLoading(true); setLoadErr(null); setRetry(v => v + 1) } }} />
         {data && (
           <>
             <SettingsTabPanel id="settings-models" active={activeTab}>
-              <kit.Panel title="大模型" meta={
+              <Panel title="大模型" meta={
                 <button
                   type="button"
                   className={btnPrimary()}
@@ -775,18 +752,18 @@ function SettingsContent() {
                         <span className="text-base font-semibold text-fg">
                           {m.name || m.model || '.env'}
                         </span>
-                        {data.defaultModelId === m.id && <kit.Badge tone="accent">默认</kit.Badge>}
-                        {m.builtin && <kit.Badge>内置</kit.Badge>}
+                        {data.defaultModelId === m.id && <Badge tone="accent">默认</Badge>}
+                        {m.builtin && <Badge>内置</Badge>}
                       </div>
                       <div className="w-full min-w-0">
                         <div className="sl-settings__model-meta">
                           {m.name && m.model && m.name !== m.model && <span className="font-mono">{m.model}</span>}
-                          {m.apiFormat === ANTHROPIC_FORMAT && <kit.Badge>Anthropic Messages</kit.Badge>}
-                          {m.apiFormat === GOOGLE_FORMAT && <kit.Badge>Google AI API</kit.Badge>}
+                          {m.apiFormat === ANTHROPIC_FORMAT && <Badge>Anthropic Messages</Badge>}
+                          {m.apiFormat === GOOGLE_FORMAT && <Badge>Google AI API</Badge>}
                           {ctxLabel(m.contextWindow) && (
-                            <kit.Badge>上下文 {ctxLabel(m.contextWindow)}</kit.Badge>
+                            <Badge>上下文 {ctxLabel(m.contextWindow)}</Badge>
                           )}
-                          {m.maxOutputTokens != null && m.maxOutputTokens > 0 && <kit.Badge>{m.apiFormat === ANTHROPIC_FORMAT || m.apiFormat === GOOGLE_FORMAT ? '输出' : '编码输出'} {ctxLabel(m.maxOutputTokens)}</kit.Badge>}
+                          {m.maxOutputTokens != null && m.maxOutputTokens > 0 && <Badge>{m.apiFormat === ANTHROPIC_FORMAT || m.apiFormat === GOOGLE_FORMAT ? '输出' : '编码输出'} {ctxLabel(m.maxOutputTokens)}</Badge>}
                         </div>
                         <p className="font-mono text-xs text-faint">
                           {m.baseUrl || '未配置服务地址'}
@@ -837,10 +814,10 @@ function SettingsContent() {
                     </div>
                   ))}
                 </div>
-              </kit.Panel>
+              </Panel>
             </SettingsTabPanel>
             <SettingsTabPanel id="settings-embedding" active={activeTab}>
-              <kit.Panel title="Embedding">
+              <Panel title="Embedding">
                 <p className="text-sm leading-relaxed text-muted">
                   将文本转换为向量，用于检索相关内容。
                 </p>
@@ -861,7 +838,7 @@ function SettingsContent() {
 
                 <div className="mt-4 space-y-3">
                   {emb.mode === 'llm' ? (
-                    <kit.Field label="复用模型端点" wrap={false}>
+                    <Field label="复用模型端点" wrap={false}>
                       <Select
                         label="复用模型端点"
                         value={emb.llmModelId}
@@ -870,10 +847,10 @@ function SettingsContent() {
                         placeholder={endpointPlaceholder}
                         disabled={modelOptions.length === 0}
                       />
-                    </kit.Field>
+                    </Field>
                   ) : (
                     <>
-                      <kit.Field label="Base URL">
+                      <Field label="Base URL">
                         <input
                           value={emb.baseUrl}
                           onChange={(e) => setEmb((v) => ({ ...v, baseUrl: e.target.value }))}
@@ -881,8 +858,8 @@ function SettingsContent() {
                           placeholder="https://api.openai.com/v1"
                           spellCheck={false}
                         />
-                      </kit.Field>
-                      <kit.Field label="API Key">
+                      </Field>
+                      <Field label="API Key">
                         <input
                           type="password"
                           value={emb.apiKey}
@@ -892,10 +869,10 @@ function SettingsContent() {
                           spellCheck={false}
                           autoComplete="off"
                         />
-                      </kit.Field>
+                      </Field>
                     </>
                   )}
-                  <kit.Field label="Embedding 模型名" hint="例如 text-embedding-3-small / bge-m3">
+                  <Field label="Embedding 模型名" hint="例如 text-embedding-3-small / bge-m3">
                     <input
                       value={emb.model}
                       onChange={(e) => setEmb((v) => ({ ...v, model: e.target.value }))}
@@ -903,7 +880,7 @@ function SettingsContent() {
                       placeholder="text-embedding-3-small"
                       spellCheck={false}
                     />
-                  </kit.Field>
+                  </Field>
                 </div>
 
                 {embDraft.dirty && <div className="mt-4"><DraftNotice dirty disabled={busy} onDiscard={embDraft.discard} /></div>}
@@ -925,10 +902,10 @@ function SettingsContent() {
                     {busy ? '保存中 …' : '保存'}
                   </button>
                 </div>
-              </kit.Panel>
+              </Panel>
             </SettingsTabPanel>
             <SettingsTabPanel id="settings-rerank" active={activeTab}>
-              <kit.Panel title="Rerank">
+              <Panel title="Rerank">
                 <p className="text-sm leading-relaxed text-muted">
                   根据文档与查询的相关性重新排列检索结果。
                 </p>
@@ -966,7 +943,7 @@ function SettingsContent() {
 
                     <div className="mt-4 space-y-3">
                       {rnk.mode === 'llm' ? (
-                        <kit.Field label="复用模型端点" wrap={false}>
+                        <Field label="复用模型端点" wrap={false}>
                           <Select
                             label="复用模型端点"
                             value={rnk.llmModelId}
@@ -975,10 +952,10 @@ function SettingsContent() {
                             placeholder={endpointPlaceholder}
                             disabled={modelOptions.length === 0}
                           />
-                        </kit.Field>
+                        </Field>
                       ) : (
                         <>
-                          <kit.Field label="Base URL">
+                          <Field label="Base URL">
                             <input
                               value={rnk.baseUrl}
                               onChange={(e) =>
@@ -988,8 +965,8 @@ function SettingsContent() {
                               placeholder="https://api.openai.com/v1"
                               spellCheck={false}
                             />
-                          </kit.Field>
-                          <kit.Field label="API Key">
+                          </Field>
+                          <Field label="API Key">
                             <input
                               type="password"
                               value={rnk.apiKey}
@@ -999,10 +976,10 @@ function SettingsContent() {
                               spellCheck={false}
                               autoComplete="off"
                             />
-                          </kit.Field>
+                          </Field>
                         </>
                       )}
-                      <kit.Field label="Rerank 模型名" hint="例如 bge-reranker-v2-m3 / rerank">
+                      <Field label="Rerank 模型名" hint="例如 bge-reranker-v2-m3 / rerank">
                         <input
                           value={rnk.model}
                           onChange={(e) => setRnk((v) => ({ ...v, model: e.target.value }))}
@@ -1010,7 +987,7 @@ function SettingsContent() {
                           placeholder="bge-reranker-v2-m3"
                           spellCheck={false}
                         />
-                      </kit.Field>
+                      </Field>
                     </div>
                   </>
                 )}
@@ -1034,7 +1011,7 @@ function SettingsContent() {
                     {busy ? '保存中 …' : '保存'}
                   </button>
                 </div>
-              </kit.Panel>
+              </Panel>
             </SettingsTabPanel>
             <SettingsTabPanel id="settings-deepseek-web" active={activeTab}>
               {visitedTabs.has('settings-deepseek-web') && <DeepSeekWebPanel />}
@@ -1055,7 +1032,7 @@ function SettingsContent() {
             </SettingsTabPanel>
             <DeploymentPanels active={activeTab} models={data.models} />
             <SettingsTabPanel id="settings-danger" active={activeTab}>
-              <kit.Panel title="危险操作">
+              <Panel title="危险操作">
                 <p className="text-sm leading-relaxed text-muted">以下操作不可撤销，请谨慎执行。</p>
                 <div className="sl-settings__danger-row">
                   <div className="min-w-0">
@@ -1074,7 +1051,7 @@ function SettingsContent() {
                     重置知识库
                   </button>
                 </div>
-              </kit.Panel>
+              </Panel>
             </SettingsTabPanel>
           </>
         )}

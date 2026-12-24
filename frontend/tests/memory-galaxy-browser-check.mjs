@@ -32,6 +32,12 @@ const work = ['确认接口格式', '预览配色', '保存执行结果', '检�
 const snapshots = ['15','14','13','12'].map((turnId, i) => ({ turnId, agentId: peers[i % 3].id, itemIds: [1, 3],
   itemCount: 2, workCount: 3, watermark: 15, budgetTokens: 313, builtAt: now - i * 50000, complete: true }))
 let failGraph = false, empty = false, large = false
+const profileRows = [
+  { id: 101, title: '沟通习惯', body: '希望先看到结论，再看关键依据。', confirmed: true, recent: false, pinned: true, version: 1, updatedAt: now, evidenceCount: 0 },
+  { id: 102, title: '阅读偏好', body: '喜欢阅读建筑与城市设计类的书籍。', confirmed: false, recent: true, version: 0, confidence: .9, updatedAt: now, validUntil: now + 86400000, evidenceCount: 2 },
+]
+const pending = [{ id: 8, scope: 'profile', body: '日常使用中文交流', sourceKind: 'real', evidenceLevel: 'explicit', updatedAt: now }]
+let conflict = true, legacyBackend = true
 const errors = [], visited = []
 await fs.mkdir(out, { recursive: true })
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
@@ -40,8 +46,10 @@ page.setDefaultTimeout(6500)
 page.on('pageerror', e => { errors.push(e.message); console.log('Page error', e.message) })
 await page.addInitScript(() => {
   window.__RUKKSH_LOCAL_TOKEN__ = 'fixture'
-  localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'system', override: { seed: {} }, mono: { sidebar: false, hideChrome: false } }))
+  localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'retired', schemeMode: 'system',
+    mono: { sidebar: true }, vars: { '--legacy-test': 'unexpected' } }))
 })
+const delayedSnapshot = Promise.withResolvers()
 await page.context().route('**/*', async route => {
   const req = route.request(), url = new URL(req.url()), p = url.pathname
   if (url.origin !== 'http://memory.test') return route.abort()
@@ -58,6 +66,30 @@ await page.context().route('**/*', async route => {
   if (p === '/api/agents/peers') return json(peers)
   if (p === '/api/sessions') return json([{ id: 'session-a', title: '记忆项目', agentId: 'builtin', generating: false }])
   if (p === '/api/memory/items') return json(empty ? [] : items)
+  if (legacyBackend && p === '/api/memory/profile') return route.fulfill({ status: 404, body: '' })
+  if (p === '/api/memory/profile' && req.method() === 'GET') return json({
+    enabled: true, entries: profileRows, selectedIds: profileRows.map(row => row.id),
+    preview: profileRows.map(row => row.body).join('\n'), tokens: 87,
+  })
+  if (p === '/api/memory/profile' && req.method() === 'POST') {
+    profileRows.push({ ...req.postDataJSON(), id: 103, version: 0, updatedAt: now, confirmed: true, recent: false, evidenceCount: 0 })
+    return json({ id: 103 })
+  }
+  if (p === '/api/memory/profile/103' && req.method() === 'DELETE' && url.searchParams.get('version') === '1') {
+    profileRows.pop()
+    return json({ changed: 1 })
+  }
+  if (p === '/api/memory/profile/103' && req.method() === 'PUT' && req.postDataJSON().version === 0) {
+    if (conflict) {
+      conflict = false
+      return route.fulfill({ status: 409, json: { message: '画像已变更' } })
+    }
+    Object.assign(profileRows[2], req.postDataJSON(), { version: 1 })
+    return json({ id: 103 })
+  }
+  if (p === '/api/memory/candidates') return json(pending)
+  if (p === '/api/memory/candidates/8/reject') { pending.pop(); return json({ changed: 1 }) }
+  if (p === '/api/memory/revisions') return json([{ id: 1, createdAt: now, op: 'update', beforeJson: '{"body":"先看摘要"}', actorKind: 'USER' }])
   if (p === '/api/memory/graph/topology') return failGraph ? route.fulfill({ status: 503, body: '图谱维护' }) : json(empty ? { nodes: [], edges: [] } : { nodes, edges })
   if (p === '/api/graph/entities') return json(nodes)
   if (p === '/api/graph/neighbors') return json({ nodes, edges })
@@ -67,6 +99,7 @@ await page.context().route('**/*', async route => {
   }
   if (p === '/api/memory/observation/working' || p === '/api/memory/working-set') return json(empty ? [] : work)
   if (p === '/api/memory/observation/snapshots') return json(snapshots)
+  if (p === '/api/memory/observation/snapshots/13') await delayedSnapshot.promise
   if (p.startsWith('/api/memory/observation/snapshots/')) return json({
     summary: snapshots.find(s => s.turnId === p.split('/').pop()), itemIds: [1, 3], content: { items: items.slice(0, 2), work },
     requests: [{ round: 1, requestRecorded: true, memorySectionPresent: true, memoryText: '已送达的记忆片段', responseRecorded: true }],
@@ -92,6 +125,69 @@ const ready = () => page.waitForFunction(() => {
 })
 const home = async () => { if (page.url() === 'http://memory.test/#/memory') await page.reload(); else await page.goto('http://memory.test/#/memory'); await ready() }
 try {
+  await page.goto('http://memory.test/#/memory/profile')
+  await page.locator('[data-internal-window] [data-page="memory-profile"]').getByText(/当前后端未提供用户画像接口/).waitFor()
+  const checkShell = async () => {
+    assert.equal(await page.locator('.df__rail, .astro-shell, .ef-shell, [aria-label="主题"], [title="切换主题"]').count(), 0)
+    assert.equal(await page.locator('html').getAttribute('data-theme'), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.theme.v4')), null)
+    assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.appearance')), 'system')
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--legacy-test')), '')
+    assert.equal(await page.getByText('侧边栏模式', { exact: true }).count(), 0)
+  }
+  await checkShell()
+  legacyBackend = false
+  await button('重试').click()
+  await page.getByText('核心画像', { exact: false }).first().waitFor()
+  await page.goto('http://memory.test/#/memory/profile-missing')
+  await page.getByText('页面不存在', { exact: true }).waitFor()
+  await checkShell()
+  await page.goto('http://memory.test/#/search')
+  await page.locator('.sl-page [data-page="search"]').waitFor()
+  await checkShell()
+  await page.goto('http://memory.test/#/memory')
+  await home()
+  await page.getByRole('link', { name: '用户画像' }).click()
+  await page.getByText('核心画像', { exact: false }).first().waitFor()
+  assert.equal(page.url(), 'http://memory.test/#/memory')
+  await shot('profile')
+  await button('来源与变更').first().click()
+  await page.getByText(/先看摘要/).waitFor()
+  await button('新会话预览').click()
+  assert.match(await page.locator('.up-page pre').innerText(), /城市设计/)
+  await page.locator('.up-page nav button').filter({ hasText: '待确认' }).click()
+  await button('拒绝').click()
+  await button('拒绝候选').click()
+  await page.getByText('暂无待确认的画像').waitFor()
+  await button('添加画像').click()
+  const body = page.getByLabel('画像内容')
+  await body.fill('常用 Java')
+  await button('确认保存').click()
+  await page.getByText('常用 Java', { exact: true }).waitFor()
+  const entry = page.locator('.up-page article').filter({ hasText: '常用 Java' })
+  await entry.getByRole('button', { name: '编辑画像' }).click()
+  await body.fill('常用 TypeScript')
+  await button('确认保存').click()
+  await page.getByText('画像已变更').waitFor()
+  assert.equal(await body.inputValue(), '常用 TypeScript')
+  await button('确认保存').click()
+  const edited = page.locator('.up-page article').filter({ hasText: '常用 TypeScript' })
+  await edited.getByRole('button', { name: '移除画像' }).click()
+  await button('取消').click()
+  await edited.getByRole('button', { name: '移除画像' }).click()
+  await button('移除并禁止重学').click()
+  await edited.waitFor({ state: 'detached' })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.locator('html[data-scheme=dark]').waitFor()
+  await shot('profile-dark')
+  await page.setViewportSize({ width: 320, height: 760 })
+  await shot('profile-narrow')
+  await button('核实').click()
+  assert.match(await body.inputValue(), /城市设计/)
+  await shot('profile-edit')
+  await button('取消').click()
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width: 1460, height: 940 })
   await home()
   const canvas = page.locator('.mg-map canvas')
   assert.equal(await canvas.getAttribute('data-nodes'), '30')
@@ -174,6 +270,22 @@ try {
   await page.getByText('已送达的记忆片段').waitFor()
   assert.equal(await page.locator('.dash-win__pane').evaluate(el => el.scrollTop), 0)
   await shot('replay')
+
+  // The server may finish an earlier request after the user has selected another turn.
+  const delayedPath = '**/api/memory/observation/snapshots/13'
+  const turns = page.locator('.mem-snapshot-list button')
+  const delayed = page.waitForResponse(delayedPath)
+  await turns.filter({ hasText: '· 13' }).click()
+  await page.getByText('正在读取该执行的留痕…', { exact: true }).waitFor()
+  assert.equal(await page.getByText('执行 14', { exact: true }).count(), 0)
+  await turns.filter({ hasText: '· 12' }).click()
+  await page.getByText('执行 12', { exact: true }).waitFor()
+  delayedSnapshot.resolve()
+  await (await delayed).finished()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.equal(await page.locator('.mem-replay-detail h3').innerText(), '执行 12')
+  await button('重读回放').click()
+  await page.getByText('执行 14', { exact: true }).waitFor()
   await button('运行概览').click()
   await page.locator('.mem-layer.layer-L2').click()
   await page.locator('.mem-item').first().waitFor()

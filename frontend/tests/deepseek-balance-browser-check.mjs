@@ -35,7 +35,7 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
 await context.addInitScript(() => {
   window.__RUKKSH_LOCAL_TOKEN__ = 'fixture-desktop-token'
-  if (!localStorage.getItem('rukksh.theme.v4')) localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'light', override: { seed: {} }, mono: { sidebar: false, hideChrome: false } }))
+  if (!localStorage.getItem('rukksh.appearance')) localStorage.setItem('rukksh.appearance', 'light')
 })
 const page = await context.newPage()
 page.setDefaultTimeout(8000)
@@ -149,8 +149,8 @@ try {
   await page.locator('#settings-models').getByRole('region', { name: 'DeepSeek 官方账户余额' }).last().getByText('109.9912', { exact: true }).waitFor()
   checks.push('official endpoint preset; masked key entry; save mounts a fresh account balance query')
 
-  for (const theme of ['old', 'endfield', 'bluearchive', 'astrolabe']) {
-    await page.evaluate(themeId => { const state = JSON.parse(localStorage.getItem('rukksh.theme.v4')); state.themeId = themeId; localStorage.setItem('rukksh.theme.v4', JSON.stringify(state)) }, theme)
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode) }, theme)
     await page.reload(); await row().getByText('109.9912', { exact: true }).waitFor()
     await noOverflow(theme + ' desktop')
     const undersized = await page.locator('.deepseek-balance').evaluateAll(roots => roots.flatMap(root => [...root.querySelectorAll('*')].filter(el => [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim()) && parseFloat(getComputedStyle(el).fontSize) < 12).map(el => el.tagName)))
@@ -167,7 +167,7 @@ try {
   })
   await noOverflow('200% text and expanded spacing')
   await row().scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(output, 'double-text.png') })
-  checks.push('four themes desktop/mobile; no balance text below 12px; 200% text and expanded spacing reflow')
+  checks.push('light and dark modes desktop/mobile; no balance text below 12px; 200% text and expanded spacing reflow')
 
   await page.evaluate(() => { location.hash = '#/search' })
   await page.locator('.deepseek-balance').waitFor({ state: 'detached' })
@@ -186,7 +186,7 @@ try {
   await summary.getByText('CNY 109.9912', { exact: true }).waitFor()
   await summary.getByText('USD 1.0234', { exact: true }).waitFor()
   assert.deepEqual(queried().slice(beforeMenu).map(r => r.path), ['/api/settings/models/new/balance'])
-  assert.deepEqual(await accountPanel.locator(':scope > *').evaluateAll(nodes => nodes.map(node => node.tagName)), ['DIV', 'SECTION', 'HR', 'A'])
+  assert.deepEqual(await accountPanel.locator(':scope > *').evaluateAll(nodes => nodes.map(node => node.tagName)), ['DIV', 'SECTION', 'HR', 'A', 'BUTTON'])
   await accountPanel.getByText('测试用户', { exact: true }).waitFor()
   assert.equal(await accountPanel.locator('img').getAttribute('src'), '/icon-64x64.png')
   await accountPanel.getByRole('link', { name: '设置' }).focus()
@@ -213,8 +213,7 @@ try {
 
   models.splice(0, models.length, ...models.filter(model => model.id === 'gateway' || model.id === 'missing'))
   await page.evaluate(() => {
-    const state = JSON.parse(localStorage.getItem('rukksh.theme.v4'))
-    localStorage.setItem('rukksh.theme.v4', JSON.stringify({ ...state, schemeMode: 'dark' }))
+    localStorage.setItem('rukksh.appearance', 'dark')
   })
   await page.reload()
   const beforeSearch = queried().length

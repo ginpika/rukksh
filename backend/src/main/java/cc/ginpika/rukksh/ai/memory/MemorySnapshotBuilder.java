@@ -120,21 +120,38 @@ public class MemorySnapshotBuilder {
                     ? recall.visible(scope, limit).stream().filter(MemoryItemStore.ItemRow::alwaysRecall).toList()
                     : recall.recall(scope, query, null, limit).stream().map(MemoryItemRecall.Hit::item).toList();
         } catch (RuntimeException e) {
-            log.warn("记忆召回失败（本轮不注入）：{}", e.getMessage());
-            return List.of();
+            log.warn("相关记忆召回失败，仍尝试加载用户画像：{}", e.getMessage());
+            candidates = List.of();
         }
         // 稳定排序只区分强制优先级。普通条目保留召回顺序，精排分与未精排的融合分不能直接比较。
-        var ordered = new ArrayList<>(candidates);
+        boolean profile = UserProfileSnapshot.enabled(scope) && itemStore != null && props.isEnabled();
+        var ordered = new ArrayList<MemoryItemStore.ItemRow>();
+        if (profile) {
+            try {
+                itemStore.activeProfiles(scope).stream().filter(it -> UserProfileSnapshot.eligible(scope, it))
+                        .sorted(UserProfileSnapshot.ORDER).forEach(ordered::add);
+            } catch (RuntimeException e) {
+                log.warn("用户画像读取失败，跳过本轮画像：{}", e.getMessage());
+            }
+        }
+        for (var item : candidates) {
+            if (!profile || !UserProfileSnapshot.profile(item)) ordered.add(item);
+        }
         ordered.sort(Comparator.comparingInt(MemorySnapshotBuilder::priority));
         var selected = new ArrayList<MemoryItemStore.ItemRow>();
-        for (var item : ordered) if (budget.accept(item)) selected.add(item);
-        MemoryMetrics.budgetEvicted(candidates.size() - selected.size());
+        for (var item : ordered) {
+            if (profile && UserProfileSnapshot.profile(item) ? budget.acceptProfile(item) : budget.accept(item)) {
+                selected.add(item);
+            }
+        }
+        MemoryMetrics.budgetEvicted(ordered.size() - selected.size());
         return selected;
     }
 
     private static int priority(MemoryItemStore.ItemRow item) {
         if (item.isConfirmedDirective()) return 0;
         if (item.pinned() || MemoryVocabulary.RETENTION_PINNED.equals(item.retention())) return 1;
+        if (UserProfileSnapshot.profile(item)) return 2;
         if (!item.alwaysRecall()) return 4;
         return MemoryVocabulary.OWNER_USER.equals(item.owner()) ? 2 : 3;
     }

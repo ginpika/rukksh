@@ -16,7 +16,7 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
 const page = await context.newPage(); page.setDefaultTimeout(10000)
 page.on('pageerror', error => errors.push(error.message))
-await context.addInitScript(() => localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'light', override: { seed: {} }, mono: { sidebar: false, hideChrome: false } })))
+await context.addInitScript(() => localStorage.setItem('rukksh.appearance', 'light'))
 await page.routeWebSocket('**/ws/workspaces/terminals/*', socket => {
   const token = new URL(socket.url()).pathname.split('/').at(-1), ticket = tickets.get(token)
   tickets.delete(token)
@@ -53,8 +53,8 @@ await context.route('**/*', async route => {
   const match = url.pathname.match(/^\/api\/workspaces\/w1\/terminals(?:\/([^/]+)(\/connect)?)?$/)
   if (match) {
     const [, id, connect] = match
-    if (!id && method === 'GET') return json([...terminals.values()].map(({ bytes, ...view }) => view))
-    if (!id && method === 'POST') { const terminal = { id: `t${++sequence}`, title: `T${sequence}`, running: true, error: null, bytes: Buffer.from('fixture shell ready\r\n$ ') }; terminals.set(terminal.id, terminal); const { bytes, ...view } = terminal; return json(view) }
+    if (!id && method === 'GET') return json([...terminals.values()].map(({ bytes: _bytes, ...view }) => view))
+    if (!id && method === 'POST') { const terminal = { id: `t${++sequence}`, title: `T${sequence}`, running: true, error: null, bytes: Buffer.from('fixture shell ready\r\n$ ') }; terminals.set(terminal.id, terminal); const { bytes: _bytes, ...view } = terminal; return json(view) }
     if (connect) { const token = `ticket-${tickets.size}-${Date.now()}`; tickets.set(token, { id, after: req.postDataJSON().after }); return json({ url: `/ws/workspaces/terminals/${token}` }) }
     if (method === 'DELETE') { terminals.delete(id); return json({ ok: true }) }
   }

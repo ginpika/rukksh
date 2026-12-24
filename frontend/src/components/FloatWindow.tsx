@@ -7,11 +7,9 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type CSSProperties,
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { useThemeState } from '../theme/store'
 import { PortalAppearanceContext } from './portalAppearance'
 
 let windowStack: string[] = []
@@ -28,16 +26,7 @@ function activateWindow(id: string) {
  * 打开即按实测尺寸在视口正中间落位（内容多高都居中，四边都留在可视区内）；
  * Esc 或关闭钮退出。不带遮罩，可同时操作页面其余部分。
  *
- * 渲染上 portal 到 body：
- * 宿主子树里只要嵌着一个 backdrop-filter / clip-path 的祖先（.ui-card__in 的玻璃面、
- * .ui-card 的切角、外壳顶栏的 .ui-surface 等），子树内的 position:fixed 就会被那个祖先
- * 劫持成 containing block 并被它裁剪——窗口于是错位、一大半落到可视区外。portal 之后
- * fixed 恒以视口为参照。共享浮窗栈管理激活顺序，仅顶层响应 Escape。
- *
- * 窗口样式可被主题换装（哨兵式）：当令牌快照里存在 --ui-win-title-bg
- * （终末地「工作台」窗口样式档写入，值登记于 layers.ts）时挂
- * .ui-win-workbench —— 窗口内部 --c-* 切到浅色印刷环境，标题栏换
- * 深炭底浅字。其他主题无此令牌族，维持默认外观。
+ * 通过 portal 避免祖先样式裁剪窗口。只有栈顶窗口响应 Escape。
  */
 
 type Props = {
@@ -54,10 +43,7 @@ type Props = {
 }
 
 export default function FloatWindow({ title, onClose, children, width = 520, contentClassName = '', expandable = false }: Props) {
-  const { vars } = useThemeState()
-  const appearance = useContext(PortalAppearanceContext)
-  const workbench = !appearance && !!vars['--ui-win-title-bg']
-  const windowClassName = appearance || (workbench ? 'ui-win-workbench' : '')
+  const windowClassName = useContext(PortalAppearanceContext) || ''
   const id = useId()
   const stack = useSyncExternalStore(subscribeStack, readStack)
   const closeRef = useRef(onClose)
@@ -185,23 +171,12 @@ export default function FloatWindow({ title, onClose, children, width = 520, con
             }}
             className={`ui-float-window fixed flex max-h-[82dvh] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-md border border-line bg-bg shadow-xl ${windowClassName}`}
           >
-            {/* 标题栏：拖动手柄。工作台档换深炭底，并在栏内把 --c-fg 切到
-                标题栏前景——标题文字 / 关闭钮的 text-* 类与 hover 逻辑无需改动 */}
             <div
               onPointerDown={onTitlePointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={endDrag}
               onPointerCancel={endDrag}
               className="flex min-h-11 shrink-0 cursor-grab touch-none select-none items-center justify-between gap-2 border-b border-line bg-fg/[0.03] pl-3.5 pr-1 active:cursor-grabbing"
-              style={
-                workbench
-                  ? ({
-                      background: 'var(--ui-win-title-bg)',
-                      '--c-fg': 'var(--ui-win-title-fg)',
-                      '--c-muted': 'var(--ui-win-title-fg)',
-                    } as CSSProperties)
-                  : undefined
-              }
             >
               <div id={`${id}-title`} className="min-w-0 truncate text-sm font-medium text-fg">{title}</div>
               <div className="flex shrink-0 items-center">

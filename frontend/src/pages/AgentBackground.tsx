@@ -11,6 +11,8 @@
  */
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { fmtTime, fmtDay, fmtMs, fmtDur, textPreview, SUB_TABS, type SubView } from './agent/backgroundModel'
+import { useAsyncRead } from '../components/useAsyncRead'
 import { AppIcon } from '../components/AppIcon'
 import ChatMarkdown from '../components/ChatMarkdown'
 import { Switch as SharedSwitch } from '../components/Switch'
@@ -42,7 +44,6 @@ import {
   type PlanUsage,
   type PlanView,
   type RagRecallView,
-  type ResourceView,
   type SubRagChannel,
   type TaskView,
   type Usage,
@@ -51,7 +52,7 @@ import FloatWindow from '../components/FloatWindow'
 import { Select } from '../components/Select'
 import { INPUT } from '../components/formStyles'
 import Toast from '../components/Toast'
-import { usePageKit } from '../kit'
+import { Badge, Empty, Field, Row, Stat } from '../components/PageElements'
 
 /** 心跳控制条的节拍输入。 */
 const DASH_INPUT =
@@ -102,33 +103,6 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-function fmtTime(ms: number | null | undefined): string {
-  if (!ms) return '—'
-  const d = new Date(ms)
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-}
-
-export function fmtDay(ms: number | null | undefined): string {
-  if (!ms) return '—'
-  const d = new Date(ms)
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${fmtTime(ms)}`
-}
-
-/** 时长：毫秒 / 秒 / 分秒 */
-function fmtMs(ms: number): string {
-  if (!ms) return '—'
-  if (ms < 1000) return `${ms}ms`
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
-  return `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`
-}
-
-/** 用时：进行中 / 毫秒 / 秒 / 分秒 */
-export function fmtDur(start: number, end: number | null): string {
-  return end ? fmtMs(Math.max(0, end - start)) : '进行中'
-}
-
 /** 距今多久（列表里「最近一次」用，比绝对时刻好读） */
 function fmtAgo(ms: number | null): string {
   if (!ms) return '尚未被派过'
@@ -161,11 +135,6 @@ function jsonPretty(s: string | null): string {
   } catch {
     return s
   }
-}
-
-export function textPreview(s: string | null, n: number): string {
-  const t = (s ?? '').replace(/\s+/g, ' ').trim()
-  return t.length > n ? `${t.slice(0, n)}…` : t
 }
 
 /** 成功率（窗口内 done / runs）；没跑过时不给百分比 */
@@ -233,7 +202,6 @@ function kindLabel(kind: ExecKind): string {
 }
 
 export function ResultDetail({ detail, onClose }: { detail: ExecView; onClose: () => void }) {
-  const kit = usePageKit()
   const [tab, setTab] = useState<'out' | 'ctx' | 'trace' | 'edit'>('out')
   const writes = detail.edits
   return (
@@ -267,7 +235,7 @@ export function ResultDetail({ detail, onClose }: { detail: ExecView; onClose: (
           {detail.output ? (
             <ChatMarkdown content={detail.output} />
           ) : (
-            <kit.Empty>本次未产出结论文本</kit.Empty>
+            <Empty>本次未产出结论文本</Empty>
           )}
         </div>
       )}
@@ -286,7 +254,7 @@ export function ResultDetail({ detail, onClose }: { detail: ExecView; onClose: (
 
       {tab === 'trace' && (
         <div className="flex flex-col gap-2">
-          {detail.trace.length === 0 && <kit.Empty>无过程记录</kit.Empty>}
+          {detail.trace.length === 0 && <Empty>无过程记录</Empty>}
           {detail.trace.map((s, i) => (
             <div key={i} className="rounded-md border border-line">
               <div className="flex items-center gap-2 border-b border-line bg-fg/[0.03] px-2.5 py-1.5">
@@ -316,7 +284,7 @@ export function ResultDetail({ detail, onClose }: { detail: ExecView; onClose: (
 
       {tab === 'edit' && (
         <div className="flex flex-col gap-2">
-          {writes.length === 0 && <kit.Empty>本次未写库</kit.Empty>}
+          {writes.length === 0 && <Empty>本次未写库</Empty>}
           {writes.map((w) => (
             <div key={w.id} className="rounded-md border border-line">
               <div className="flex items-center justify-between gap-2 border-b border-line bg-fg/[0.03] px-2.5 py-1.5">
@@ -359,18 +327,17 @@ function TaskLine({
   onOpenExec: (id: number) => void
   onRerun?: () => void
 }) {
-  const kit = usePageKit()
   const execId = task.execId
   /* 耗时：跑完就以 updatedAt 为终点；还在跑显示「进行中」 */
   const ended = task.status === 'running' ? null : task.updatedAt
   return (
-    <kit.Row
+    <Row
       onClick={execId == null ? undefined : () => onOpenExec(execId)}
       className="flex-wrap gap-x-3 gap-y-1"
     >
       <StatusDot status={task.status} />
       <span className="mono shrink-0 text-2xs text-dim">#{task.id}</span>
-      <kit.Badge>{TASK_KIND_LABELS[task.kind] ?? task.kind}</kit.Badge>
+      <Badge>{TASK_KIND_LABELS[task.kind] ?? task.kind}</Badge>
       {task.codingRunId ? <a href={`#/coding?run=${encodeURIComponent(task.codingRunId)}`} className="max-w-[240px] truncate text-sm font-medium text-fg underline underline-offset-4">{task.title ?? '编码任务'} ↗</a> : <span className="max-w-[240px] truncate text-sm font-medium text-fg">{task.title ?? '（未命名）'}</span>}
       {task.parentId != null && (
         <span className="mono shrink-0 text-2xs text-dim">↳ 由 #{task.parentId} 派出</span>
@@ -390,7 +357,7 @@ function TaskLine({
           重跑
         </button>
       )}
-    </kit.Row>
+    </Row>
   )
 }
 
@@ -406,9 +373,8 @@ function ExecLine({
   onClick: () => void
   onRerun?: () => void
 }) {
-  const kit = usePageKit()
   return (
-    <kit.Row onClick={onClick} className="flex-wrap gap-x-3 gap-y-1">
+    <Row onClick={onClick} className="flex-wrap gap-x-3 gap-y-1">
       <StatusDot status={exec.status} />
       {showTitle && (
         <span className="max-w-[220px] truncate text-sm font-medium text-fg">
@@ -417,7 +383,7 @@ function ExecLine({
       )}
       <span className="mono shrink-0 text-2xs text-dim">{fmtDay(exec.startedAt)}</span>
       <span className="mono shrink-0 text-2xs text-dim">{fmtDur(exec.startedAt, exec.finishedAt)}</span>
-      {exec.edits.length > 0 && <kit.Badge>写库 {exec.edits.length}</kit.Badge>}
+      {exec.edits.length > 0 && <Badge>写库 {exec.edits.length}</Badge>}
       <span className="min-w-[160px] flex-1 truncate text-xs text-muted">
         {textPreview(exec.error ?? exec.output, 80) || '（无结论）'}
       </span>
@@ -434,7 +400,7 @@ function ExecLine({
           重跑
         </button>
       )}
-    </kit.Row>
+    </Row>
   )
 }
 
@@ -462,7 +428,6 @@ function PlanRow({
   onToggle: (p: PlanView) => void
   onToast: Notify
 }) {
-  const kit = usePageKit()
   const [open, setOpen] = useState(false)
   const [history, setHistory] = useState<ExecView[] | null>(null)
   const u = usage
@@ -487,9 +452,9 @@ function PlanRow({
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate text-md font-semibold text-fg">{plan.name}</span>
             {plan.channels.map((c) => (
-              <kit.Badge key={c}>{(SUB_CHANNEL_LABELS as Record<string, string>)[c] ?? c}</kit.Badge>
+              <Badge key={c}>{(SUB_CHANNEL_LABELS as Record<string, string>)[c] ?? c}</Badge>
             ))}
-            <kit.Badge>{intervalLabel(plan.intervalMs)}</kit.Badge>
+            <Badge>{intervalLabel(plan.intervalMs)}</Badge>
           </div>
           <p
             className={`mt-1 line-clamp-2 text-xs leading-relaxed ${
@@ -576,25 +541,24 @@ function PlanRow({
 
 /** 资源用量四件套：次数、成功率、平均耗时、工具往返 */
 function UsageCards({ usage, unitHint }: { usage: Usage | undefined; unitHint: string }) {
-  const kit = usePageKit()
   const runs = usage?.runs ?? 0
   const done = usage?.done ?? 0
   const failed = usage?.failed ?? 0
   return (
-    <div className={`ad-stats ${kit.statRow}`}>
-      <kit.Stat label={unitHint} value={String(runs)} hint={`成功 ${done} · 失败 ${failed}`} />
-      <kit.Stat
+    <div className="ad-stats flex flex-wrap items-end gap-x-10 gap-y-4">
+      <Stat label={unitHint} value={String(runs)} hint={`成功 ${done} · 失败 ${failed}`} />
+      <Stat
         label="成功率"
         value={successRate(done, runs)}
         hint={done > 0 ? `${done}/${runs}` : '窗口内还没有跑过'}
         tone={failed > 0 ? 'default' : 'accent'}
       />
-      <kit.Stat
+      <Stat
         label="平均耗时"
         value={fmtMs(usage?.avgDurationMs ?? 0)}
         hint={`最长 ${fmtMs(usage?.maxDurationMs ?? 0)}`}
       />
-      <kit.Stat
+      <Stat
         label="工具往返"
         value={String(usage?.toolRounds ?? 0)}
         hint={`≈ ${fmtNum(usage?.estTokens ?? 0)} tokens`}
@@ -616,7 +580,6 @@ function HeartbeatTab({
   models: ModelView[]
   onToast: Notify
 }) {
-  const kit = usePageKit()
   const [hb, setHb] = useState<AgentHeartbeat | null>(null)
   const [content, setContent] = useState('')
   const [modelId, setModelId] = useState('')
@@ -786,7 +749,7 @@ function HeartbeatTab({
         </div>
       </section>
 
-      <kit.Field
+      <Field
         label="提示词"
         hint="这位智能体心跳主会话的那份正文：每拍由它先出场，看着常驻职责名册决定派谁。工具不在这里配。"
         wrap={false}
@@ -796,12 +759,12 @@ function HeartbeatTab({
           value={content}
           onChange={(e) => setContent(e.target.value)}
         />
-      </kit.Field>
+      </Field>
 
       <div className="max-w-[260px]">
-        <kit.Field label="模型" wrap={false}>
+        <Field label="模型" wrap={false}>
           <Select label="模型" value={modelId} onChange={setModelId} searchable options={[{ value: '', label: '跟随默认模型' }, ...models.map(m => ({ value: m.id, label: m.name }))]} />
-        </kit.Field>
+        </Field>
       </div>
 
       <div className="flex justify-end border-t border-line pt-3">
@@ -815,6 +778,24 @@ function HeartbeatTab({
 
 /* ---------------- 子页：常驻职责 ---------------- */
 
+function useAgentRead<T>(read: () => Promise<T>, notify: Notify) {
+  return useAsyncRead(read, {
+    keepPrevious: true,
+    reportError(reason) {
+      const message = errMsg(reason)
+      notify('error', message)
+      return message
+    },
+  })
+}
+
+function useAgentUsage(peerId: string, notify: Notify) {
+  const [hours, setHours] = useState(24)
+  const read = useCallback(() => agentResources(peerId, hours), [peerId, hours])
+  const { data: resources, retry: reloadUsage } = useAgentRead(read, notify)
+  return { hours, setHours, resources, reloadUsage }
+}
+
 function PlansTab({
   peerId,
   onOpenExec,
@@ -824,37 +805,11 @@ function PlansTab({
   onOpenExec: (id: number) => void
   onToast: Notify
 }) {
-  const [plans, setPlans] = useState<PlanView[]>([])
-  const [resources, setResources] = useState<ResourceView | null>(null)
-  const [hours, setHours] = useState(24)
   const [busy, setBusy] = useState(false)
-
-  const loadPlans = useCallback(async () => {
-    try {
-      setPlans(await agentPlans(peerId))
-    } catch (e) {
-      onToast('error', errMsg(e))
-    }
-  }, [peerId, onToast])
-
-  const loadResources = useCallback(
-    async (h: number) => {
-      try {
-        setResources(await agentResources(peerId, h))
-      } catch (e) {
-        onToast('error', errMsg(e))
-      }
-    },
-    [peerId, onToast],
-  )
-
-  useEffect(() => {
-    void loadPlans()
-  }, [loadPlans])
-
-  useEffect(() => {
-    void loadResources(hours)
-  }, [hours, loadResources])
+  const { hours, setHours, resources, reloadUsage } = useAgentUsage(peerId, onToast)
+  const read = useCallback(() => agentPlans(peerId), [peerId])
+  const { data, retry: reloadPlans } = useAgentRead(read, onToast)
+  const plans = data ?? []
 
   const runPlan = async (p: PlanView) => {
     setBusy(true)
@@ -865,8 +820,8 @@ function PlansTab({
       onToast('error', errMsg(e))
     } finally {
       setBusy(false)
-      void loadPlans()
-      void loadResources(hours)
+      reloadPlans()
+      reloadUsage()
     }
   }
 
@@ -879,8 +834,8 @@ function PlansTab({
       onToast('error', errMsg(e))
     } finally {
       setBusy(false)
-      void loadPlans()
-      void loadResources(hours)
+      reloadPlans()
+      reloadUsage()
     }
   }
 
@@ -937,37 +892,11 @@ function ActionLogTab({
   onOpenExec: (id: number) => void
   onToast: Notify
 }) {
-  const [tasks, setTasks] = useState<TaskView[]>([])
-  const [resources, setResources] = useState<ResourceView | null>(null)
-  const [hours, setHours] = useState(24)
   const [busy, setBusy] = useState(false)
-
-  const loadTasks = useCallback(async () => {
-    try {
-      setTasks(await agentTasks(peerId))
-    } catch (e) {
-      onToast('error', errMsg(e))
-    }
-  }, [peerId, onToast])
-
-  const loadResources = useCallback(
-    async (h: number) => {
-      try {
-        setResources(await agentResources(peerId, h))
-      } catch (e) {
-        onToast('error', errMsg(e))
-      }
-    },
-    [peerId, onToast],
-  )
-
-  useEffect(() => {
-    void loadTasks()
-  }, [loadTasks])
-
-  useEffect(() => {
-    void loadResources(hours)
-  }, [hours, loadResources])
+  const { hours, setHours, resources, reloadUsage } = useAgentUsage(peerId, onToast)
+  const read = useCallback(() => agentTasks(peerId), [peerId])
+  const { data, retry: reloadTasks } = useAgentRead(read, onToast)
+  const tasks = data ?? []
 
   const rerun = async (t: TaskView) => {
     setBusy(true)
@@ -978,8 +907,8 @@ function ActionLogTab({
       onToast('error', errMsg(e))
     } finally {
       setBusy(false)
-      void loadTasks()
-      void loadResources(hours)
+      reloadTasks()
+      reloadUsage()
     }
   }
 
@@ -1061,26 +990,11 @@ function RagRecallDetail({ row, onClose }: { row: RagRecallView; onClose: () => 
 }
 
 function RagTab({ peerId, onToast }: { peerId: string; onToast: Notify }) {
-  const kit = usePageKit()
   const [channel, setChannel] = useState<SubRagChannel | null>(null)
-  const [rows, setRows] = useState<RagRecallView[] | null>(null)
   const [active, setActive] = useState<RagRecallView | null>(null)
   const [busy, setBusy] = useState(false)
-
-  const load = useCallback(
-    async (c: SubRagChannel | null) => {
-      try {
-        setRows(await agentRagRecalls(peerId, 150, c))
-      } catch (e) {
-        onToast('error', errMsg(e))
-      }
-    },
-    [peerId, onToast],
-  )
-
-  useEffect(() => {
-    void load(channel)
-  }, [channel, load])
+  const read = useCallback(() => agentRagRecalls(peerId, 150, channel), [peerId, channel])
+  const { data: rows, retry: reload, loading, error } = useAgentRead(read, onToast)
 
   const { confirm: confirmClearRecalls, dialog: clearRecallsDialog } = useConfirmDialog()
 
@@ -1096,7 +1010,7 @@ function RagTab({ peerId, onToast }: { peerId: string; onToast: Notify }) {
     try {
       const r = await agentClearRagRecalls(peerId)
       onToast('success', `已清空 ${r.removed} 条召回留痕`)
-      await load(channel)
+      reload()
     } catch (e) {
       onToast('error', errMsg(e))
     } finally {
@@ -1123,19 +1037,20 @@ function RagTab({ peerId, onToast }: { peerId: string; onToast: Notify }) {
           ))}
         </div>
         <div className="ad-head-actions">
-          <button type="button" className="ad-btn" onClick={() => void load(channel)}>
+          <button type="button" className="ad-btn" onClick={reload}>
             刷新
           </button>
-          <button type="button" className="ad-btn ad-btn--danger" disabled={busy || !rows?.length} onClick={() => void clear()}>
+          <button type="button" className="ad-btn ad-btn--danger" disabled={busy || loading || !rows?.length} onClick={() => void clear()}>
             清空
           </button>
         </div>
       </header>
       {clearRecallsDialog}
 
-      {rows === null ? (
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {loading ? (
         <p className="ad-empty" role="status">正在读取召回留痕…</p>
-      ) : rows.length === 0 ? (
+      ) : !rows?.length ? (
         <p className="ad-empty">{channel ? '该渠道暂无召回记录。' : '暂无召回记录。智能体检索资料或自动注入记忆后，查询与结果会显示在这里。'}</p>
       ) : (
         <ul className="flex flex-col gap-2">
@@ -1147,11 +1062,11 @@ function RagTab({ peerId, onToast }: { peerId: string; onToast: Notify }) {
                 className="ad-record flex w-full flex-col gap-1.5 px-4 py-3 text-left"
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <kit.Badge tone={RAG_CHANNEL_TONE[r.channel]}>
+                  <Badge tone={RAG_CHANNEL_TONE[r.channel]}>
                     {SUB_RAG_CHANNEL_LABELS[r.channel] ?? r.channel}
-                  </kit.Badge>
+                  </Badge>
                   <span className="mono text-xs font-bold text-fg">{r.tool}</span>
-                  <kit.Badge>{SUB_RAG_SOURCE_LABELS[r.source] ?? r.source}</kit.Badge>
+                  <Badge>{SUB_RAG_SOURCE_LABELS[r.source] ?? r.source}</Badge>
                   <span className="mono text-2xs text-dim">{fmtDay(r.createdAt)}</span>
                   <span className="mono ml-auto shrink-0 text-2xs text-dim">
                     {fmtNum(r.resultChars)} 字
@@ -1176,15 +1091,6 @@ function RagTab({ peerId, onToast }: { peerId: string; onToast: Notify }) {
 }
 
 /* ---------------- 页面 ---------------- */
-
-export type SubView = 'heartbeat' | 'plans' | 'actions' | 'rag'
-
-export const SUB_TABS: { key: SubView; label: string }[] = [
-  { key: 'heartbeat', label: '心跳' },
-  { key: 'plans', label: '常驻职责' },
-  { key: 'actions', label: '行动日志' },
-  { key: 'rag', label: 'RAG 召回' },
-]
 
 /**
  * 一位智能体的「后台」：内部子标签切换心跳 / 常驻职责 / 行动日志 / RAG 召回。
@@ -1238,9 +1144,9 @@ export function AgentBackground({
       {view === 'heartbeat' && (
         <HeartbeatTab peerId={peerId} peerName={peerName} models={models} onToast={notify} />
       )}
-      {view === 'plans' && <PlansTab peerId={peerId} onOpenExec={openExec} onToast={notify} />}
-      {view === 'actions' && <ActionLogTab peerId={peerId} onOpenExec={openExec} onToast={notify} />}
-      {view === 'rag' && <RagTab peerId={peerId} onToast={notify} />}
+      {view === 'plans' && <PlansTab key={peerId} peerId={peerId} onOpenExec={openExec} onToast={notify} />}
+      {view === 'actions' && <ActionLogTab key={peerId} peerId={peerId} onOpenExec={openExec} onToast={notify} />}
+      {view === 'rag' && <RagTab key={peerId} peerId={peerId} onToast={notify} />}
 
       {detail && <ResultDetail detail={detail} onClose={() => setDetail(null)} />}
 

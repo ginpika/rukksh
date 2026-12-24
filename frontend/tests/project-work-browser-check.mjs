@@ -18,9 +18,7 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 920 } })
     page.setDefaultTimeout(6500)
     page.on('pageerror', e => errors.push(e.message))
-    await page.addInitScript(dark => localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-      v: 4, themeId: 'old', schemeMode: dark ? 'dark' : 'light', override: { seed: {} }, mono: {},
-    })), width < 400)
+    await page.addInitScript(dark => localStorage.setItem('rukksh.appearance', dark ? 'dark' : 'light'), width < 400)
     let board, last
     const task = { id:'t1', title:'开发任务恢复功能', version:4, projectId:'p', projectName:project.name, projectStatus:'active',
       state:'ready', plannedOn:'2026-12-15', dueAt:null, note:'验收恢复结果', createdAt:1, updatedAt:1, spentMillis:0 }

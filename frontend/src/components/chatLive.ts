@@ -29,7 +29,7 @@ import { chatAttachmentInfo } from './chatAttachments'
  * 继续跑。生成状态若只活在组件里，重新进入该会话就既看不到进度、也点不到「停止」——本仓解决的就是这个：
  * 离开只是「不再渲染」，生成照跑；重新进入会话时把仓里的快照贴回消息列表，进度与停止都接得上。
  *
- * <p>状态载体是 {@link LiveChat}（按会话 id 归档），用 useSyncExternalStore 订阅，与 theme/store 同一套写法。
+ * <p>状态载体是 {@link LiveChat}（按会话 id 归档），用 useSyncExternalStore 订阅，与 appearance 同一套写法。
  */
 
 /** 一条会话消息（与页面渲染态一致）：reasoning 为思维链、trace 为结构化分段 */

@@ -276,7 +276,7 @@ p.mem-muted { margin: 6px 0 12px; }
 }
 
 
-/* 详情抽屉 portal 在 body 上，需自带 Rukksh 表面，并把旧主题容器色映射到中性色。 */
+/* 详情抽屉 portal 在 body 上，需自带 Rukksh 表面，并把容器色映射到中性色。 */
 .mem-detail-overlay.rukksh-surface { color: var(--sl-fg); background: rgb(15 23 34 / .36); --c-surface-container-lowest: var(--sl-panel); --c-surface-container-low: var(--sl-side); --c-surface-container: var(--sl-bubble); --c-surface-container-high: var(--sl-hover); --c-surface-container-highest: var(--sl-active); }
 :root[data-scheme='dark'] .mem-detail-overlay.rukksh-surface { background: rgb(0 0 0 / .62); }
 @container (max-width: 650px) {
@@ -295,17 +295,6 @@ p.mem-muted { margin: 6px 0 12px; }
   .mem-inspector .ui-btn, .mem-inspector input, .mem-inspector textarea { font-size: 1rem; }
 }
 
-.mem-observatory.rukksh-surface {
-  --ui-btn-quiet-fill: var(--sl-panel);
-  --ui-btn-quiet-fill-hover: var(--sl-hover);
-  --ui-btn-quiet-ring: var(--sl-line);
-  --ui-btn-quiet-fg: var(--sl-fg-2);
-  --ui-btn-primary-fill: var(--sl-accent);
-  --ui-btn-primary-ring: var(--sl-accent);
-  --ui-btn-primary-fill-hover: var(--sl-accent-hover);
-  --ui-btn-primary-ring-hover: var(--sl-accent-hover);
-  --ui-btn-primary-fg: var(--sl-on-accent);
-}
 .mem-observatory.rukksh-surface input::placeholder { color: var(--sl-muted); }
 .mem-observatory.rukksh-surface .ui-btn { border-radius: 7px; font-weight: 500; }
 .mem-runtime .mem-snapshot-list .is-selected, .mem-runtime .mem-home-stats .is-selected { border-color: var(--sl-accent); box-shadow: none; }

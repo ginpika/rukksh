@@ -5,16 +5,10 @@ import { LoadState } from '../../components/LoadState'
 import { AppIcon } from '../../components/AppIcon'
 import { Select } from '../../components/Select'
 import { Switch } from '../../components/Switch'
-import { btnPrimary, btnQuiet } from '../../components/ui'
-import { settingsKit as kit } from './SettingsKit'
-import { SettingsTabPanel, type SettingsTab } from './SettingsTabs'
-
-export const deploymentTabs = [
-  { id: 'settings-deployment', text: '部署', icon: 'cloud', groups: ['server', 'browser', 'terminal'] },
-  { id: 'settings-coding', text: '编程 Agent', icon: 'code', groups: ['coding'] },
-  { id: 'settings-context', text: '上下文', icon: 'workspace', groups: ['context'] },
-  { id: 'settings-memory', text: '记忆', icon: 'memory', groups: ['memory'] },
-] satisfies (Omit<SettingsTab, 'group'> & { groups: string[] })[]
+import { btnPrimary, btnQuiet } from '../../components/buttonStyles'
+import { Panel } from '../../components/SettingsFields'
+import { deploymentTabs } from './deploymentTabs'
+import { SettingsTabPanel } from './SettingsTabs'
 
 const groupLabels: Record<string, string> = { server: '服务与登录', browser: '浏览器', terminal: '终端' }
 
@@ -151,7 +145,7 @@ export default function DeploymentPanels({ active, models }: { active: string; m
     const pending = tabFields.some(field => field.pendingRestart)
     return (
       <SettingsTabPanel key={tab.id} id={tab.id} active={active}>
-        <kit.Panel title={tab.text}>
+        <Panel title={tab.text}>
           <LoadState label={tab.text} hasData={fields !== null} loading={!fields && !loadError} error={loadError}
             onRetry={() => { setLoadError(null); setRetry(value => value + 1) }} />
           {fields && (
@@ -185,7 +179,7 @@ export default function DeploymentPanels({ active, models }: { active: string; m
               </div>
             </form>
           )}
-        </kit.Panel>
+        </Panel>
       </SettingsTabPanel>
     )
   })

@@ -4,7 +4,7 @@
  * 可读的错误，并提供「重试」把出错的子树重新挂一次。
  */
 import { Component, type ReactNode } from 'react'
-import { btnOutline } from './ui'
+import { btnOutline } from './buttonStyles'
 
 export default class PageBoundary extends Component<
   { children: ReactNode },

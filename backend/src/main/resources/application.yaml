@@ -117,6 +117,7 @@ rukksh:
     max-model-retries: ${CONTEXT_MAX_MODEL_RETRIES:2}     # 模型瞬时错误默认重试次数
   memory:                                             # 记忆体系 v2（STEP M1-M5）：条目提炼 / 巩固 / 注入
     enabled: ${MEMORY_ENABLED:true}                   # 总开关：关时提炼 / 巩固 / 条目召回一律短路（默认开）
+    realtime-profile: ${MEMORY_REALTIME_PROFILE:true}
     extract-model: ${MEMORY_EXTRACT_MODEL:}           # 提炼与巩固用模型（llm_model.id）；空 = 沿用聊天默认
     top-k: ${MEMORY_TOP_K:6}                          # 默认注入的条目上限
     min-score: ${MEMORY_MIN_SCORE:0.35}               # 相关性门控阈值：低于它不注入

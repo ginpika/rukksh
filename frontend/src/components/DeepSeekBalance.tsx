@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Wallet } from 'lucide-react'
 import { ApiError, loginUrlOf, requestJson } from '../api/client'
 import type { DeepSeekBalance as BalanceView } from '../api/deepseekBalance'
-import { btnQuiet } from './ui'
+import { btnQuiet } from './buttonStyles'
 import './deepseekBalance.css'
 
 /** Only saved settings are queried. A new settings revision discards the previous account's view. */

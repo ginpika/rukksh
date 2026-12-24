@@ -29,6 +29,10 @@
   display: flex; align-items: center; gap: 7px;
 }
 .memory-heading { justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.memory-heading nav { flex-wrap: wrap; }
+@container (max-width: 365px) {
+  .memory-heading nav a svg { display: none; }
+}
 .memory-heading h2 { margin: 0; font-size: 23px; font-weight: 650; letter-spacing: -.03em; line-height: 1.35; }
 .memory-heading small, .mg-index small, .mg-index nav, .mg-map footer, .mg-tip span {
   display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--sl-muted); font-variant-numeric: tabular-nums;

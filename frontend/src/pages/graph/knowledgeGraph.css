@@ -9,7 +9,6 @@
 
 .kg-page {
   --kg-entity: #9463ce;
-  --kg-anchor: #bf7100;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -23,7 +22,6 @@
 
 :root[data-scheme='dark'] .kg-page {
   --kg-entity: #c1a0fa;
-  --kg-anchor: #ffbe60;
 }
 
 .kg-heading,

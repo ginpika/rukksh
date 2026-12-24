@@ -34,11 +34,16 @@ export default function CodingTerminalPanel({ project, events, hasRun, embedded,
   }, [forget, project.id])
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => {
-    let stopped = false; setError(''); setLoaded(false)
+    let stopped = false
     void listCodingTerminals(project.id).then(items => { if (!stopped) { const running = items.filter(item => item.running).map(compactTitle); setTerminals(running); items.filter(item => !item.running).forEach(item => { void deleteCodingTerminal(project.id, item.id).catch(() => undefined) }); setActive(previous => running.some(item => item.id === previous) || previous === 'agent' ? previous : running[0]?.id || '') } }).catch(e => { if (!stopped) setError(codingError(e)) }).finally(() => { if (!stopped) setLoaded(true) })
     return () => { stopped = true }
   }, [project.id, revision])
-  useEffect(() => { if (!hasRun) setActive(previous => previous === 'agent' ? terminals[0]?.id || '' : previous) }, [hasRun, terminals])
+  if (!hasRun && active === 'agent') setActive(terminals[0]?.id || '')
+  const refresh = () => {
+    setError('')
+    setLoaded(false)
+    setRevision(value => value + 1)
+  }
   useEffect(() => { sessionStorage.setItem(`rukksh.coding.terminal.${project.id}`, active) }, [project.id, active])
   const create = async () => {
     if (busy) return; setBusy(true); setError('')
@@ -74,7 +79,7 @@ export default function CodingTerminalPanel({ project, events, hasRun, embedded,
     </div>
   return <section ref={panel} className={`coding-terminals${embedded ? ' is-embedded' : ''}`} aria-label="项目终端" hidden={embedded && !visible}>
     {embedded ? tabsHost && createPortal(tabControls, tabsHost) : <header><button className="coding-terminal-toggle" aria-expanded={open} aria-controls={`${id}-body`} onClick={() => onOpenChange(!open)}><AppIcon name="terminal" /><span>终端</span><AppIcon name={open ? 'chevron-down' : 'chevron-right'} /></button>{tabControls}<span className="coding-terminal-location" title={`${project.workspaceName} / ${project.directory}`}>{project.workspaceName} · 项目目录</span></header>}
-    {error && <div className="coding-inline-error" role="alert">{error}<Button size="sm" variant="quiet" disabled={busy} onClick={() => setRevision(value => value + 1)}>刷新终端列表</Button></div>}
+    {error && <div className="coding-inline-error" role="alert">{error}<Button size="sm" variant="quiet" disabled={busy} onClick={refresh}>刷新终端列表</Button></div>}
     <div id={`${id}-body`} className="coding-terminal-content" hidden={!embedded && !open}>
       <div className="coding-terminal-body">
         {terminals.map(terminal => <div key={terminal.id} role="tabpanel" id={`${id}-${terminal.id}-panel`} aria-labelledby={`${id}-${terminal.id}-tab`} hidden={active !== terminal.id}><CodingTerminalSession onExit={exited} project={project.id} terminal={terminal} active={(embedded ? visible : open) && active === terminal.id} /></div>)}

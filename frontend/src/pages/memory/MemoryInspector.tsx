@@ -1,13 +1,13 @@
-import { usePageKit } from '../../kit'
-import { useEffect, useRef, useState } from 'react'
+import { useAsyncRead } from '../../components/useAsyncRead'
+import { Badge } from '../../components/PageElements'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppIcon } from '../../components/AppIcon'
-import { memoryPromotions, promoteMemoryItem, previewPurge, type PurgePreview, memoryRevisions, pinMemoryItem, purgeMemory, revokeMemoryShare, shareMemoryItem, updateMemoryItem, type MemoryItem, type MemoryRevision, type MemoryShare } from '../../api/client'
+import { memoryPromotions, promoteMemoryItem, previewPurge, type PurgePreview, memoryRevisions, pinMemoryItem, purgeMemory, revokeMemoryShare, shareMemoryItem, updateMemoryItem, type MemoryItem, type MemoryShare } from '../../api/client'
 import { MemoryButton, MemoryField, MemorySelect } from './MemoryControls'
 import type { MemoryAccess } from '../../api/memoryObservation'
 import { promotionTarget, domainNames, errorText, identityNames, occurrence, ownerNames, scopeKind, scopeNames, status, time } from './model'
 import MemorySources from './MemorySources'
 /* 查询开始重置读取状态；旧审计不能作为新条目的查询结果。 */
-/* oxlint-disable react/set-state-in-effect */
 
 type Props = {
   item: MemoryItem; shares: MemoryShare[]; sharesAvailable: boolean; access?: MemoryAccess; selectedCount?: number | null
@@ -16,10 +16,6 @@ type Props = {
   changed: () => void; close: () => void
 }
 export default function MemoryInspector({ item, shares, sharesAvailable, access, selectedCount, agentNames, projectNames, sessionNames, showDiagnostics = true, changed, close }: Props) {
-  const kit = usePageKit()
-  const [revisions, setRevisions] = useState<MemoryRevision[]>([])
-  const [auditError, setAuditError] = useState('')
-  const [auditLoading, setAuditLoading] = useState(true)
   const [auditTick, setAuditTick] = useState(0)
   const [action, setAction] = useState<'edit' | 'share' | 'forget' | 'promote' | null>(null)
   const [preview, setPreview] = useState<PurgePreview | null>(null)
@@ -64,12 +60,10 @@ export default function MemoryInspector({ item, shares, sharesAvailable, access,
     document.addEventListener('keydown', key)
     return () => { document.removeEventListener('keydown', key); document.body.style.overflow = overflow; previous?.focus() }
   }, [])
-  useEffect(() => {
-    let live = true
-    setAuditLoading(true); setAuditError('')
-    memoryRevisions({ itemId: item.id, limit: 100 }).then(v => { if (live) setRevisions(v) }).catch(e => { if (live) setAuditError(errorText(e)) }).finally(() => { if (live) setAuditLoading(false) })
-    return () => { live = false }
-  }, [item.id, item.version, auditTick])
+  const readAudit = useCallback(() => memoryRevisions({ itemId: item.id, limit: 100 }), [item.id])
+  const audit = useAsyncRead(readAudit, { revision: `${item.version}:${auditTick}`, reportError: errorText })
+  const { loading: auditLoading, error: auditError } = audit
+  const revisions = audit.data ?? []
   useEffect(() => { if (action) actionForm.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [action])
   const grants = shares.filter(s => s.itemId === item.id && s.status === 'published')
   const names = kind === 'agent' ? agentNames : kind === 'project' ? projectNames : sessionNames
@@ -140,7 +134,7 @@ export default function MemoryInspector({ item, shares, sharesAvailable, access,
     <header className="mem-inspector-header">
     <div className="mem-row"><span className="mem-eyebrow">条目 #{item.id} · v{item.version ?? 0}</span><MemoryButton variant="quiet" onClick={close}><AppIcon name="close" size={14} />关闭详情</MemoryButton></div>
     <h3 title={item.title ?? undefined}>{item.title || '未命名记忆'}</h3>
-    <div className="mem-tags"><kit.Badge>{item.layer ?? '未分类'}</kit.Badge><kit.Badge>{status(item)}</kit.Badge><kit.Badge tone={item.identity === 'FICTION' ? 'warn' : 'default'}>{identityNames[item.identity ?? ''] ?? item.identity ?? '身份未标记'}</kit.Badge>{item.pinned && <kit.Badge tone="accent">已固定</kit.Badge>}</div>
+    <div className="mem-tags"><Badge>{item.layer ?? '未分类'}</Badge><Badge>{status(item)}</Badge><Badge tone={item.identity === 'FICTION' ? 'warn' : 'default'}>{identityNames[item.identity ?? ''] ?? item.identity ?? '身份未标记'}</Badge>{item.pinned && <Badge tone="accent">已固定</Badge>}</div>
     <div className="mem-actions">
       <MemoryButton disabled={busy} onClick={() => void run(() => pinMemoryItem(item.id, !item.pinned), item.pinned ? '已取消固定。' : '已固定。')}>{item.pinned ? '取消固定' : '固定'}</MemoryButton>
       <MemoryButton disabled={busy} onClick={() => begin('edit')}>编辑</MemoryButton>

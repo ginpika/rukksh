@@ -1,5 +1,6 @@
+import { requestOpenSession } from './chatOpener'
 import { AppIcon } from './AppIcon'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { listMaPeers, listSessions } from '../api/client'
 import { CORE_AGENT_ID } from '../api/agentRuntime'
 import { getSiteSettings } from '../site/siteStore'
@@ -22,33 +23,6 @@ import { subscribeSessionEvents } from './sessionEvents'
  * <p>正在看的那条会话答完了不提醒（输出就在眼前）；被投递的新消息照旧提醒。同一会话挂着气泡时不重复弹。
  */
 
-/* ---------- 跨组件桥：气泡 ↔ 会话页（Home） ---------- */
-
-type Opener = (sessionId: string) => void
-/** 会话页注册的「打开某会话」入口（它没挂载时为 null） */
-let opener: Opener | null = null
-/** 会话页尚未挂载时先攒下要打开的会话，等它挂载后立刻兑现 */
-let pending: string | null = null
-
-/** 会话页挂载时注册入口、卸载时注销（注销时清空，避免指向已卸载组件的回调） */
-export function registerChatOpener(fn: Opener | null): void {
-  opener = fn
-  if (fn && pending !== null) {
-    const id = pending
-    pending = null
-    fn(id)
-  }
-}
-
-/** 气泡被点击：会话页在就交给它打开；不在（用户停在别的页）就先攒着，
- *  路由切回首页后会话页挂载时自会来取 */
-export function requestOpenSession(id: string): void {
-  if (opener) opener(id)
-  else pending = id
-}
-
-/* ---------- 通知气泡 ---------- */
-
 /** id 为会话 id，用于去重和点击跳转。 */
 type Notice =
   | { id: string; kind: 'answered'; agentId: string | null; name: string; avatar: string | null }
@@ -61,7 +35,7 @@ const NOTICE_TTL_MS = 12000
 
 /**
  * 单条气泡：淡入左滑入场，到点或点关闭按钮自行退场。
- * onClose 收进 ref（父级内联箭头函数不会重置计时），与 Toast 同一套写法。
+ * 使用最新的关闭回调，避免父组件重绘重置计时。
  */
 function NoticeCard({
   notice,
@@ -74,12 +48,11 @@ function NoticeCard({
 }) {
   const [shown, setShown] = useState(false)
   const answered = notice.kind === 'answered'
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
+  const close = useEffectEvent(onClose)
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setShown(true))
-    const timer = setTimeout(() => closeRef.current(notice.id), NOTICE_TTL_MS)
+    const timer = setTimeout(() => close(notice.id), NOTICE_TTL_MS)
     return () => {
       cancelAnimationFrame(raf)
       clearTimeout(timer)

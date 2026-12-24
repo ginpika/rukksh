@@ -139,7 +139,7 @@ try {
   assert.deepEqual(posts[1].body, { artifactHash: 'hash', status: 'COMPLETED' })
   assert.equal(new URL(page.url()).hash, '#/')
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.evaluate(() => localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'system', override: { seed: {} }, mono: { sidebar: false, hideChrome: false } })))
+  await page.evaluate(() => localStorage.setItem('rukksh.appearance', 'system'))
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
   await page.goto('about:blank')
   await page.goto('http://fixture.test/#/coding?project=repo')

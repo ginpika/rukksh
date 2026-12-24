@@ -45,10 +45,8 @@ function publish<T>(cell: Cell<T>, value: T, dirty: boolean) {
   cell.listeners.forEach(listener => listener())
 }
 
-function useWindowState<T>(key: string, initial: T | (() => T), trackDirty: boolean) {
-  const cell = cellFor(key, initial)
-  const generation = cell.generation
-  const controls = useMemo(() => ({
+function windowControls<T>(cell: Cell<T>, generation: number, trackDirty: boolean) {
+  return {
     subscribe(listener: () => void) { cell.listeners.add(listener); return () => { cell.listeners.delete(listener) } },
     read: () => cell.snapshot,
     set: ((action: SetStateAction<T>) => {
@@ -79,7 +77,13 @@ function useWindowState<T>(key: string, initial: T | (() => T), trackDirty: bool
       publish(next, cell.snapshot.value, cell.snapshot.dirty)
       publish(cell, cell.baseline, false)
     },
-  }), [cell, generation, trackDirty])
+  }
+}
+
+function useWindowState<T>(key: string, initial: T | (() => T), trackDirty: boolean) {
+  const cell = cellFor(key, initial)
+  const generation = cell.generation
+  const controls = useMemo(() => windowControls(cell, generation, trackDirty), [cell, generation, trackDirty])
   const snapshot = useSyncExternalStore(controls.subscribe, controls.read)
   return [snapshot.value, controls.set, { ...controls, dirty: snapshot.dirty }] as const
 }

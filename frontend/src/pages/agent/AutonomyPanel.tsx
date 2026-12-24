@@ -32,10 +32,9 @@ export default function AutonomyPanel({ agent }: { agent: string }) {
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
   const { confirm: confirmRetire, dialog: retireDialog } = useConfirmDialog()
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const view = await requestJson<State>(path, { signal })
+  const load = useCallback((signal?: AbortSignal) => requestJson<State>(path, { signal }).then(view => {
     if (!signal?.aborted) { setData(view); initialize(view.policy) }
-  }, [path, initialize])
+  }), [path, initialize])
   useEffect(() => {
     const ctl = new AbortController()
     void load(ctl.signal).catch(() => { if (!ctl.signal.aborted) setFeedback('读取失败，请确认记忆管理权限。') })

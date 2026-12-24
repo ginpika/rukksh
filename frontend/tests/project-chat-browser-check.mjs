@@ -18,7 +18,7 @@ try {
     page.on('pageerror', e => errors.push(e.message))
     await page.addInitScript(dark => {
       localStorage.setItem('rukksh.agent.lastSession', 's')
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: dark ? 'dark' : 'light', override: { seed: {} }, mono: {} }))
+      localStorage.setItem('rukksh.appearance', dark ? 'dark' : 'light')
     }, width < 400)
     const session = { id: 's', projectId: 'p', title: '项目进展', agentId: 'builtin', updatedAt: new Date().toISOString() }
     const marker = { id: 41, role: 'assistant', content: '项目需要你决定', kind: 'project_work' }

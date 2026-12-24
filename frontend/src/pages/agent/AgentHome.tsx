@@ -1,5 +1,5 @@
 /** The everyday Rukksh surface. Existing specialist tools live in Dashboard. */
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { ArrowDown, Check, ChevronDown, CircleStop, Copy, History, MessageSquare, PanelLeftOpen, Paperclip, PenLine, Plus, Search, Trash2, X } from 'lucide-react'
 import { ApiError, branchSession, clearSessions, rewindSession, getChatAttachment, requestJson, createSession, getSettings, listMaPeers, listProjects, listSessions, sessionMessages, sessionPreviews, updateSessionConfig, type MaPeer, type Project, type ReasoningEffort, type SessionItem, type SessionMessage, type SettingsView } from '../../api/client'
@@ -13,7 +13,7 @@ import UserQuestionCard from '../../components/UserQuestionCard'
 import { RukkshAppearanceButton } from '../../components/RukkshAppearance'
 import { useRememberedState } from '../../components/windowState'
 import { chatAttachmentAccept, chatAttachmentFormats, chatAttachmentInfo, chatAttachmentMaxFiles, chatAttachmentSelectionError } from '../../components/chatAttachments'
-import { registerChatOpener } from '../../components/ChatNotifier'
+import { registerChatOpener } from '../../components/chatOpener'
 import { subscribeSessionEvents } from '../../components/sessionEvents'
 import { AGENT_MESSAGE_SENT, backfillSettledReply, isBackgroundReply, mergeAgentMessageReceipts, mergeLiveChat, positionStopNotices } from '../../components/settledChat'
 import { questionTurn } from '../../components/userQuestion'
@@ -251,10 +251,9 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const currentRef = useRef<string | null>(null)
   const selectedAgentRef = useRef(selectedAgentId)
   const sessionsRef = useRef<SessionItem[]>([])
-  const sessionsVersion = useRef(0)
+  const requests = useRef({ sessions: 0, history: 0 })
   const settledRef = useRef<LiveChat | null>(null)
   const creatingRef = useRef(false)
-  const historyVersion = useRef(0)
   const followBottom = useRef(true)
   const scrollRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLElement>(null)
@@ -267,7 +266,9 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const clearHistoryButtonRef = useRef<HTMLButtonElement>(null)
   const composerPreferences = useRef(new Map<string, ComposerPreference>())
   const preferenceRef = useRef<ComposerPreference>({ modelId: '' })
-  preferenceRef.current = { modelId, effort: reasoningEffort }
+  useLayoutEffect(() => {
+    preferenceRef.current = { modelId, effort: reasoningEffort }
+  }, [modelId, reasoningEffort])
   const fileRef = useRef<HTMLInputElement>(null)
   const dictationOwner = useRef<string | null>(null)
   const dictation = useDictation({
@@ -280,18 +281,18 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   })
   useEffect(() => {
     if (document.activeElement === document.body) mainRef.current?.focus({ preventScroll: true })
+    const pending = requests.current
     return () => {
-      historyVersion.current++
-      sessionsVersion.current++
+      pending.history++
+      pending.sessions++
     }
   }, [])
   const toggleDictation = () => {
     if (!dictation.listening) dictationOwner.current = currentRef.current ?? `new:${selectedAgentRef.current ?? CORE_AGENT_ID}`
     dictation.toggle()
   }
-  useEffect(() => {
-    dictation.stop()
-  }, [sessionId, selectedAgentId, dictation.stop])
+  const stopDictation = dictation.stop
+  useEffect(() => { stopDictation() }, [sessionId, selectedAgentId, stopDictation])
 
   const rememberPreferences = useCallback(() => {
     composerPreferences.current.set(currentRef.current ?? `new:${selectedAgentRef.current ?? CORE_AGENT_ID}`, preferenceRef.current)
@@ -302,7 +303,6 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     setModelId(preference.modelId); setReasoningEffort(preference.effort)
   }, [])
   const reloadSettings = useCallback(() => {
-    setSettingsLoading(true)
     void getSettings().then(value => { setSettings(value); setSettingsError(false) })
       .catch(() => setSettingsError(true)).finally(() => setSettingsLoading(false))
   }, [])
@@ -315,7 +315,6 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const peersVersion = useRef(0)
   const reloadPeers = useCallback((quiet = false) => {
     const version = ++peersVersion.current
-    if (!quiet) setPeersLoading(true)
     void listMaPeers().then(list => {
       if (version === peersVersion.current) { setPeers(sortAgentPeers(list)); setPeersError(false) }
     }).catch(() => {
@@ -371,23 +370,25 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     }
   }
 
+  const { metaState, groups: sidebarGroups, loadMeta: reloadGroups, isGroupStreaming } = groupChats
+  const missingGroup = metaState === 'ready' && selectedGroupId && !sidebarGroups.some(g => g.id === selectedGroupId)
+  if (homeLocation === lastHomeLocation && activeMode === 'group' && !projectGroupTarget && !explicitGroup && missingGroup) {
+    setSelectedGroupId(null)
+    setActiveMode('agent')
+  }
   useEffect(() => {
-    if (activeMode !== 'group' || projectGroupTarget || explicitGroup) return
-    if (groupChats.metaState !== 'ready' || !selectedGroupId) return
-    if (!groupChats.groups.some(g => g.id === selectedGroupId)) {
-      window.localStorage.removeItem(LAST_GROUP_KEY)
-      setSelectedGroupId(null)
-      setActiveMode('agent')
-    }
-  }, [activeMode, projectGroupTarget, explicitGroup, groupChats.metaState, groupChats.groups, selectedGroupId])
+    if (metaState !== 'ready' || explicitGroup || projectGroupTarget) return
+    const remembered = window.localStorage.getItem(LAST_GROUP_KEY)
+    if (remembered && !sidebarGroups.some(g => g.id === remembered)) window.localStorage.removeItem(LAST_GROUP_KEY)
+  }, [metaState, sidebarGroups, explicitGroup, projectGroupTarget])
 
   const reloadSessions = useCallback(() => {
-    const version = ++sessionsVersion.current
+    const version = ++requests.current.sessions
     void listSessions().then(list => {
-      if (sessionsVersion.current !== version) return
+      if (requests.current.sessions !== version) return
       sessionsRef.current = list; setSessions(list); setSessionsError(false)
-    }).catch(() => { if (sessionsVersion.current === version) setSessionsError(true) })
-    void sessionPreviews().then(result => { if (sessionsVersion.current === version) setPreviews(result) })
+    }).catch(() => { if (requests.current.sessions === version) setSessionsError(true) })
+    void sessionPreviews().then(result => { if (requests.current.sessions === version) setPreviews(result) })
       .catch(() => { /* Older backends can still show a conversation title. */ })
   }, [])
   useEffect(reloadSessions, [reloadSessions])
@@ -482,7 +483,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     restorePreferences(id, known?.modelId ?? '')
     setHistoryOpen(false)
     currentRef.current = id
-    const version = ++historyVersion.current
+    const version = ++requests.current.history
     setSessionId(id); setMsgs([]); setLoading(true); setMessageError(false)
     followBottom.current = true; setAwayFromBottom(false)
     window.localStorage.setItem(LAST_SESSION_KEY, id)
@@ -492,13 +493,13 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     const identity = known ? Promise.resolve(known) : listSessions().then(list => {
       const found = list.find(session => session.id === id)
       if (!found) throw new Error('会话不存在')
-      if (currentRef.current === id && historyVersion.current === version) {
+      if (currentRef.current === id && requests.current.history === version) {
         sessionsRef.current = list; setSessions(list)
       }
       return found
     })
     void Promise.all([sessionMessages(id), identity]).then(([rows, session]) => {
-      if (currentRef.current !== id || historyVersion.current !== version) return
+      if (currentRef.current !== id || requests.current.history !== version) return
       selectIdentity(agentOf(session))
       restorePreferences(id, session.modelId ?? '')
       const history = rows.map(toViewMsg)
@@ -506,11 +507,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
       if (settled?.error) setToast(`上次回复未完成：${settled.error}`)
       setSessions(list => list.map(s => s.id === id ? { ...s, unread: false } : s))
     }).catch(() => {
-      if (currentRef.current !== id || historyVersion.current !== version) return
+      if (currentRef.current !== id || requests.current.history !== version) return
       if (settled) { setMsgs(mergeLiveChat([], settled)); setToast('暂时无法加载完整历史，已保留最近的回复') }
       else setMessageError(true)
     }).finally(() => {
-      if (currentRef.current === id && historyVersion.current === version) setLoading(false)
+      if (currentRef.current === id && requests.current.history === version) setLoading(false)
     })
     if (!snapshot) void attachLive(id)
   }, [closeReader, closeNarrowSidebar, selectIdentity, rememberPreferences, restorePreferences])
@@ -546,7 +547,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     window.localStorage.removeItem(LAST_GROUP_KEY)
     clearHomeHashQuery()
     if (active) selectIdentity(agentOf(active))
-    currentRef.current = null; historyVersion.current++
+    currentRef.current = null; requests.current.history++
     composerPreferences.current.set(`new:${selectedAgentRef.current ?? CORE_AGENT_ID}`, preferenceRef.current)
     randomizeSlogan()
     // Restore a draft with its original memory scope. An empty new chat starts with defaults.
@@ -578,7 +579,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     if (recent) { openSession(recent.id); return }
     rememberPreferences()
     setPanelOpen(false)
-    currentRef.current = null; historyVersion.current++
+    currentRef.current = null; requests.current.history++
     selectIdentity(id); setSessionId(null); setMsgs([]); setLoading(false); setMessageError(false)
     restorePreferences(`new:${id ?? CORE_AGENT_ID}`)
     randomizeSlogan()
@@ -641,12 +642,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey) }
   }, [historyOpen, clearConfirm])
 
-  const { groups: sidebarGroups, loadMeta: reloadGroups, isGroupStreaming } = groupChats
   const deferredDelivery = useRef<string | null>(null)
   const refreshHistory = useCallback((id: string, receipt: boolean) => {
-    const version = historyVersion.current
+    const version = requests.current.history
     void sessionMessages(id).then(rows => {
-      if (currentRef.current !== id || historyVersion.current !== version) return
+      if (currentRef.current !== id || requests.current.history !== version) return
       if (receipt) setMsgs(previous => mergeAgentMessageReceipts(previous, rows))
       else if (!getLive(id)?.running) {
         setMsgs(rows.map(toViewMsg))
@@ -687,7 +687,12 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     }).catch(() => { /* Retain the completed stream when history is temporarily unavailable. */ })
     reloadSessions()
   }, [live, loading, reloadSessions])
-  useEffect(() => { if (live?.error) setToast(`发送失败：${live.error}`) }, [live?.error])
+  const failure = live?.error || null
+  const [lastFailure, setLastFailure] = useState<string | null>(null)
+  if (lastFailure !== failure) {
+    setLastFailure(failure)
+    if (failure) setToast(`发送失败：${failure}`)
+  }
   useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(null), 4500)
@@ -725,9 +730,9 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const inheritedModelId = inheritedAgent ? inheritedAgent.modelId || settings?.defaultModelId : undefined
   const effectiveModel = settings?.models?.find(model => model.id === (modelId || inheritedModelId))
   const supportedEffort = reasoningEffort && effectiveModel?.reasoningEfforts?.includes(reasoningEffort) ? reasoningEffort : undefined
-  useEffect(() => {
-    if (settings && (modelId || inheritedModelId) && reasoningEffort && !effectiveModel?.reasoningEfforts?.includes(reasoningEffort)) setReasoningEffort(undefined)
-  }, [settings, effectiveModel, reasoningEffort, modelId, inheritedModelId])
+  if (settings && (modelId || inheritedModelId) && reasoningEffort && !supportedEffort) {
+    setReasoningEffort(undefined)
+  }
 
   const sendText = useCallback(async (raw: string, pendingFiles = NO_FILES) => {
     const value = raw.trim()
@@ -760,7 +765,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
         sessionsRef.current = sessionsRef.current.map(session => session.id === id ? { ...session, modelId: modelId || null } : session)
         setSessions(sessionsRef.current)
       }
-      historyVersion.current++
+      requests.current.history++
       composerPreferences.current.set(id, { modelId, effort: supportedEffort })
       const destination = sessionDraftKey(id)
       setDrafts(current => {
@@ -1016,7 +1021,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
         setPanelOpen(false)
         setEvidence(null)
         currentRef.current = null
-        historyVersion.current++
+        requests.current.history++
         const nextKey = newDraftKey(selectedAgentRef.current)
         restorePreferences(nextKey)
         randomizeSlogan()
@@ -1164,7 +1169,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
             if (kind === 'agent') setCreateAgentOpen(true)
             else setGroupModal({ mode: 'create', defaultProject: '' })
           }}
-          onReload={() => reloadPeers()}
+          onReload={() => { setPeersLoading(true); reloadPeers() }}
           onReloadGroups={() => { void groupChats.loadMeta() }}
           onClose={closeSidebar}
         />
@@ -1177,7 +1182,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
               navigate={href => setCoding(current => current === coding
                 ? { ...current, params: new URLSearchParams(href.split('?')[1]) } : current)} />
         ) : activeMode === 'group' ? (
-          <GroupChatPane
+          <GroupChatPane key={groupChats.activeGroupId ?? selectedGroupId}
             occluded={occluded}
             controller={groupChats}
             activeGroupId={groupChats.activeGroupId ?? selectedGroupId}
@@ -1412,7 +1417,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
                 <ComposerModelPicker models={settings?.models?.map(model => ({ id: model.id, name: model.name, model: model.model, efforts: model.reasoningEfforts })) ?? []}
                   value={modelId} inheritedModelId={inheritedModelId} inheritedLabel={settings?.models?.find(model => model.id === inheritedModelId)?.name?.trim() || '跟随 Agent'}
                   effort={supportedEffort} onModelChange={value => { setModelId(value); setReasoningEffort(undefined) }} onEffortChange={setReasoningEffort}
-                  disabled={busy || creating || loading} loading={settingsLoading} error={settingsError} onRetry={reloadSettings} />
+                  disabled={busy || creating || loading} loading={settingsLoading} error={settingsError} onRetry={() => { setSettingsLoading(true); reloadSettings() }} />
                 {dictation.supported && <button type="button" className={`sl-chat__dictate${dictation.listening ? ' is-listening' : ''}`} title={dictation.listening ? '结束听写' : '语音输入'} aria-label={dictation.listening ? '结束听写' : '语音输入'} aria-pressed={dictation.listening} disabled={creating || loading || messageError} onClick={toggleDictation}><AppIcon name="microphone" /></button>}
                 {busy && !uploadingAttachments && <button
                   type="button"
@@ -1484,7 +1489,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
       {!occluded && createAgentOpen && (
         <HomeCreateDialog
           onCreated={peer => {
-            if (peersLoading || peersError) reloadPeers()
+            if (peersLoading || peersError) { setPeersLoading(true); reloadPeers() }
             else peersVersion.current++
             setPeers(prev => sortAgentPeers([...prev.filter(p => p.id !== peer.id), peer]))
             setCreateAgentOpen(false)

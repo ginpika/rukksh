@@ -6,7 +6,6 @@ import { AppIcon } from '../../components/AppIcon'
 import { removeLiveBrowser, useLiveBrowsers } from '../../components/browserLive'
 import InternalWindow from '../../components/InternalWindow'
 import { PortalAppearanceContext } from '../../components/portalAppearance'
-import { PageSlot } from '../../theme/overrides'
 import Dashboard from '../Dashboard'
 import Knowledge from '../Knowledge'
 import Graph from '../Graph'
@@ -19,6 +18,7 @@ import MultiAgent from '../MultiAgent'
 import SystemPanel from '../SystemPanel'
 import MemoryPanel from '../MemoryPanel'
 import MemoryPage from '../MemoryPage'
+import UserProfilePage from '../memory/UserProfilePage'
 import AgentDetail from '../agent/AgentDetail'
 import Workspace from '../Workspace'
 import Coding from '../Coding'
@@ -80,33 +80,35 @@ function renderDashboardPage(
     case '/todos/projects':
       return <div data-page="projects"><Projects /></div>
     case '/todos/tasks':
-      return <div data-page="todos"><PageSlot route="todos" props={{}} fallback={<Todos />} /></div>
+      return <div data-page="todos"><Todos /></div>
     case '/workspace':
-      return <div data-page="workspace"><PageSlot route="workspace" props={{}} fallback={<Workspace />} /></div>
+      return <div data-page="workspace"><Workspace /></div>
     case '/memory':
-      return <div data-page="memory"><PageSlot route="memory" props={{}} fallback={<MemoryPage />} /></div>
+      return <div data-page="memory"><MemoryPage /></div>
+    case '/memory/profile':
+      return <UserProfilePage />
     case '/memory/ops':
       return <div data-page="memory-ops" className="dash-win__ops"><MemoryPanel /></div>
     case '/knowledge':
       return <div data-page="knowledge"><Knowledge /></div>
     case '/articles':
-      return <div data-page="articles"><PageSlot route="articles" props={{}} fallback={<Articles />} /></div>
+      return <div data-page="articles"><Articles /></div>
     case '/import':
-      return <div data-page="import"><PageSlot route="import" props={{}} fallback={<Import />} /></div>
+      return <div data-page="import"><Import /></div>
     case '/analyze':
-      return <div data-page="analyze"><PageSlot route="analyze" props={{}} fallback={<Analyze />} /></div>
+      return <div data-page="analyze"><Analyze /></div>
     case '/graph':
-      return <div data-page="graph"><PageSlot route="graph" props={{}} fallback={<Graph />} /></div>
+      return <div data-page="graph"><Graph /></div>
     case '/snapshots':
       return <div data-page="snapshots"><Snapshots /></div>
     case '/multi-agent':
-      return <div data-page="multi-agent"><PageSlot route="multi-agent" props={{}} fallback={<MultiAgent />} /></div>
+      return <div data-page="multi-agent"><MultiAgent /></div>
     case '/system':
-      return <div data-page="system"><PageSlot route="subconscious" props={{}} fallback={<SystemPanel />} /></div>
+      return <div data-page="system"><SystemPanel /></div>
     case '/stats':
-      return <div data-page="stats"><PageSlot route="stats" props={{}} fallback={<Stats />} /></div>
+      return <div data-page="stats"><Stats /></div>
     case '/settings':
-      return <div data-page="settings"><PageSlot route="settings" props={{}} fallback={<Settings />} /></div>
+      return <div data-page="settings"><Settings /></div>
     case '/debug':
       return <div data-page="debug"><ContextDebug /></div>
   }
@@ -116,7 +118,7 @@ function renderDashboardPage(
     const articleUrl = decodeURIComponent(articleMatch[1])
     return (
       <div data-page="article">
-        <PageSlot route="article" props={{ url: articleUrl }} fallback={<ArticleDetailPage url={articleUrl} />} />
+        <ArticleDetailPage url={articleUrl} />
       </div>
     )
   }
@@ -133,7 +135,7 @@ function renderDashboardPage(
   const agentMatch = /^\/multi-agent\/(.+)$/.exec(route)
   if (agentMatch) {
     const peerId = decodeURIComponent(agentMatch[1])
-    return <PageSlot route="agent" props={{ id: peerId }} fallback={<AgentDetail key={peerId} peerId={peerId} />} />
+    return <AgentDetail key={peerId} peerId={peerId} />
   }
 
   const browserId = browserIdFromRoute(route)

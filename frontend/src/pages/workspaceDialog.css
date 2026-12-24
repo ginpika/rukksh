@@ -317,7 +317,7 @@
   }
 }
 
-@media (pointer: coarse) {
+@media (max-width: 25rem), (pointer: coarse) {
   .workspace-dialog .ui-input {
     min-height: 2.75rem;
     font-size: 1rem;

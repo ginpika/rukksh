@@ -1,15 +1,12 @@
 .workspace-page,
 .workspace-popover {
-  --ws-bg: var(--sl-bg);
   --ws-surface: var(--sl-panel);
   --ws-subtle: var(--sl-side);
   --ws-hover: var(--sl-hover);
   --ws-border: var(--sl-line);
-  --ws-border-strong: var(--sl-line-strong);
   --ws-text: var(--sl-fg);
   --ws-muted: var(--sl-muted);
   --ws-link: var(--sl-link);
-  --ws-focus: var(--sl-focus-line);
   --ws-selection: var(--sl-accent-soft);
   --ws-accent: var(--sl-accent);
   --ws-accent-hover: var(--sl-accent-hover);
@@ -426,7 +423,7 @@
 
 .workspace-popover.ui-float-window,
 .workspace-popover:has(> [role='listbox']),
-:root[data-theme] .workspace-popover.toast-card {
+:root[data-scheme] .workspace-popover.toast-card {
   border-color: var(--ws-border);
   border-radius: 8px;
   background: var(--ws-surface);
@@ -440,8 +437,8 @@
 
 .workspace-popover.ui-float-window > :first-child { background: var(--ws-subtle); }
 .workspace-popover [role='option'][data-highlighted='true']:not([aria-selected='true']) { background: var(--ws-hover); color: var(--ws-text); }
-:root[data-theme] .workspace-popover.toast-card--success { border-left-color: var(--ws-ok); }
-:root[data-theme] .workspace-popover.toast-card--error { border-left-color: var(--ws-danger); }
+:root[data-scheme] .workspace-popover.toast-card--success { border-left-color: var(--ws-ok); }
+:root[data-scheme] .workspace-popover.toast-card--error { border-left-color: var(--ws-danger); }
 
 .workspace-confirm {
   display: grid;
@@ -553,7 +550,7 @@
 }
 
 @media (forced-colors: active) {
-  :root[data-scheme] :is(.workspace-page, .workspace-popover) { --ws-focus: Highlight; --ws-link: LinkText; }
+  :root[data-scheme] :is(.workspace-page, .workspace-popover) { --ws-link: LinkText; }
   .workspace-environment[aria-current='true'] { outline: 1px solid Highlight; outline-offset: -1px; }
   .workspace-status-dot { forced-color-adjust: none; }
 }

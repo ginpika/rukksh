@@ -1,32 +1,13 @@
 import { AppIcon } from './AppIcon'
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PortalAppearanceContext } from './portalAppearance'
-
-let toastDock: HTMLDivElement | null = null
-let dockUsers = 0
-function acquireDock() {
-  if (!toastDock) {
-    toastDock = document.createElement('div')
-    toastDock.className = 'toast-stack'
-    document.body.append(toastDock)
-  }
-  dockUsers++
-  return toastDock
-}
 
 /**
  * Tailwind 风格轻提示（message box）：视口顶部居中悬浮卡片，
  * 所有实例进入共享通知栈；成功提示自动关闭，错误保留到明确关闭。
  * 用于替代提交成功横幅与页内错误提示，避免挤占、破坏原有布局。
- * z 序高于 FloatWindow（z-[60]）与 ChatNotifier（z-[65]），弹窗内提交后同样可见。
- *
- * <p>渲染上 portal 到 body（与 FloatWindow / ChatNotifier 同一套思路）：调用处所在子树里
- * 常嵌着 backdrop-filter / clip-path 的祖先（.ui-card__in 的玻璃面、.ui-card 的切角等），
- * 子树内的 position:fixed 会被那个祖先劫持成 containing block——通知条于是跟着 DOM 卡在
- * 内容区里、既不在视口正中也可能被裁。portal 之后 fixed 恒以浏览器视口为参照，
- * 且脱离 main 的 z-20 叠层，直接压在 z-30 顶栏之上，无需再按外壳挪基准。
- * 终末地的卡片底色与左缘颜色在 shell.css 补丁区。
+ * 通知栈挂在 body 下，避免被页面容器裁剪，保证弹窗内提交后的信息可见。
  */
 export type ToastKind = 'success' | 'error'
 
@@ -46,27 +27,20 @@ export default function Toast({
   const appearance = useContext(PortalAppearanceContext)
   /** 入场/退场动画开关（false = 透明 + 上移） */
   const [shown, setShown] = useState(false)
-  const [host, setHost] = useState<HTMLElement | null>(null)
+  const host = typeof document === 'undefined' ? null : document.getElementById('toast-stack')
+  const [previousMessage, setPreviousMessage] = useState(message)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
-  /** onClose 存 ref：父级传内联箭头函数也不会重置计时 */
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
-
-  useLayoutEffect(() => {
-    setHost(acquireDock())
-    return () => {
-      dockUsers--
-      if (!dockUsers) { toastDock?.remove(); toastDock = null }
-    }
-  }, [])
+  const closeToast = useEffectEvent(onClose)
+  if (!Object.is(previousMessage, message)) {
+    setPreviousMessage(message)
+    setHovered(false)
+    setFocused(false)
+    setShown(false)
+  }
 
   useEffect(() => {
     if (message === null) return
-    setHovered(false)
-    setFocused(false)
-    // 先复位再下一帧切入，保证同一位置连续触发也有完整入场动画
-    setShown(false)
     const raf = requestAnimationFrame(() => setShown(true))
     return () => cancelAnimationFrame(raf)
   }, [message])
@@ -75,7 +49,7 @@ export default function Toast({
     const stay = duration ?? (kind === 'error' ? 0 : 4500)
     if (message === null || stay <= 0 || hovered || focused) return
     const hide = setTimeout(() => setShown(false), stay)
-    const close = setTimeout(() => closeRef.current(), stay + 300)
+    const close = setTimeout(() => closeToast(), stay + 300)
     return () => {
       clearTimeout(hide)
       clearTimeout(close)
@@ -101,7 +75,7 @@ export default function Toast({
           <AppIcon name="success" className="h-4 w-4 shrink-0 text-ok" />
         )}
         <div className="scrollbar-slim max-h-[45dvh] min-w-0 flex-1 select-text overflow-y-auto whitespace-pre-wrap break-words text-sm leading-relaxed text-fg">{message}</div>
-        <button type="button" aria-label="关闭通知" onClick={() => closeRef.current()} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition hover:bg-fg/10 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"><AppIcon name="close" size={15} /></button>
+        <button type="button" aria-label="关闭通知" onClick={() => onClose()} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition hover:bg-fg/10 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"><AppIcon name="close" size={15} /></button>
       </div>,
     host,
   )

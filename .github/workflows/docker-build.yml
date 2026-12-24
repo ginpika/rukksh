@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 45
     env:
       COMPOSE_PROJECT_NAME: rukksh-ci-${{ github.run_id }}-${{ matrix.arch }}
+      BUILDX_NO_DEFAULT_ATTESTATIONS: '1'
     permissions:
       contents: read
       packages: write
@@ -47,6 +48,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Tune Docker daemon for registry stability
+        run: |
+          set -euo pipefail
+          cfg=/etc/docker/daemon.json
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          if [[ -s "$cfg" ]]; then
+            jq '. + {"max-concurrent-uploads": 2, "max-concurrent-downloads": 3}' "$cfg" > "$tmp"
+          else
+            printf '{\n  "max-concurrent-uploads": 2,\n  "max-concurrent-downloads": 3\n}\n' > "$tmp"
+          fi
+          sudo install -m 0644 "$tmp" "$cfg"
+          if command -v systemctl >/dev/null 2>&1; then
+            sudo systemctl reload docker || echo "::warning::Unable to live-reload dockerd; continuing with existing settings" >&2
+          fi
+
       - name: Validate the prebuilt all-in-one deployment
         env:
           RUKKSH_IMAGE_TAG: sha-${{ github.sha }}
@@ -61,12 +78,42 @@ jobs:
         env:
           NO_CACHE: ${{ inputs.no-cache }}
         run: |
-          flags=(--pull)
-          if [[ "$NO_CACHE" == true ]]; then flags+=(--no-cache); fi
-          docker buildx build "${flags[@]}" --load --provenance=false \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --tag "$(docker compose config --images)" .
+          set -euo pipefail
+          image_tag=$(docker compose config --images)
+          base_flags=(--pull --progress=plain --load --provenance=false --sbom=false)
+          if [[ "$NO_CACHE" == true ]]; then base_flags+=(--no-cache); fi
+
+          transient_re='unknown blob|blob unknown|blob upload unknown|MANIFEST_BLOB_UNKNOWN|layer does not exist|parent snapshot.*does not exist|i/o timeout|TLS handshake timeout|unexpected EOF|connection reset|connection refused|temporary failure|could not resolve|hash sum mismatch|failed to fetch|too many requests|unexpected HTTP status: 50[0234]|HTTP[/ ]+[0-9.]* *(429|502|503|504)|status[ :=]+(429|502|503|504)|bad gateway|service unavailable|gateway timeout|ETIMEDOUT|ECONNRESET|EAI_AGAIN|transfer failed|http2:.*stream|server misbehaving'
+          corrupt_cache_re='parent snapshot.*does not exist|layer does not exist'
+
+          build_log=$(mktemp)
+          trap 'rm -f "$build_log"' EXIT
+
+          extra_flags=()
+          max_attempts=3
+          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+            : > "$build_log"
+            set +e
+            docker buildx build "${base_flags[@]}" "${extra_flags[@]}" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --tag "$image_tag" . 2>&1 | tee "$build_log"
+            status=${PIPESTATUS[0]}
+            set -e
+
+            if [[ "$status" -eq 0 ]]; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq "$max_attempts" ]] || ! grep -Eiq "$transient_re" "$build_log"; then
+              exit "$status"
+            fi
+            if grep -Eiq "$corrupt_cache_re" "$build_log"; then
+              extra_flags=(--no-cache)
+            fi
+            delay=$((attempt * 15))
+            echo "::warning::Transient Docker build error on attempt $attempt/$max_attempts; retrying in ${delay}s..." >&2
+            sleep "$delay"
+          done
 
       - name: Verify web assets, API and SQLite
         run: |
@@ -75,21 +122,21 @@ jobs:
           curl --fail --silent --show-error --max-time 5 \
             --retry 45 --retry-delay 2 --retry-all-errors "$url/api/health" | \
             jq -e '.status == "ok" and (.version | type == "string" and . != "dev")'
-          html=$(curl --fail --silent --show-error "$url/")
+          html=$(curl --fail --silent --show-error --max-time 15 "$url/")
           grep -F '<div id="root"></div>' <<< "$html"
           asset=$(sed -nE 's|.*<script type="module"[^>]*src="(/assets/[^" ]+\.js)".*|\1|p' <<< "$html")
           test -n "$asset"
-          curl --fail --silent --show-error --output /dev/null --write-out '%{content_type}\n' "$url$asset" | \
+          curl --fail --silent --show-error --max-time 15 --output /dev/null --write-out '%{content_type}\n' "$url$asset" | \
             grep -E '^(application|text)/(javascript|ecmascript)'
           docker compose exec -T rukksh test -s /data/rukksh.db
 
       - name: Verify settings persist without an environment file
         run: |
           settings=http://127.0.0.1:18081/api/settings/deployment
-          curl --fail --silent --show-error "$settings" | \
+          curl --fail --silent --show-error --max-time 15 "$settings" | \
             jq -e 'any(.[]; .key == "CONTEXT_DEFERRED_TOOLS" and .active == "true" and .editable)
               or error("Expected editable CONTEXT_DEFERRED_TOOLS=true on first boot")'
-          curl --fail --silent --show-error -X PUT -H 'Content-Type: application/json' \
+          curl --fail --silent --show-error --max-time 15 -X PUT -H 'Content-Type: application/json' \
             --data '{"CONTEXT_DEFERRED_TOOLS":"false","RUKKSH_CODING_RUNS":"3","MEMORY_TOP_K":"8"}' \
             "$settings" | jq -e 'any(.[]; .key == "CONTEXT_DEFERRED_TOOLS" and .saved == "false" and .pendingRestart)
               or error("Expected a saved change pending restart")'
@@ -123,10 +170,53 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
+          set -euo pipefail
           # Keep the candidate tag stable across reruns of failed matrix jobs.
           candidate="ghcr.io/${GITHUB_REPOSITORY,,}:build-$GITHUB_RUN_ID-$ARCH"
           docker tag "$(docker compose config --images)" "$candidate"
-          docker push "$candidate"
+
+          pushed=false
+          delays=(5 10 20 40)
+          for attempt in 1 2 3 4 5; do
+            if docker push "$candidate"; then
+              pushed=true
+              break
+            fi
+            if [[ "$attempt" -lt 5 ]]; then
+              delay=${delays[$((attempt - 1))]}
+              echo "::warning::docker push failed for $candidate (attempt $attempt/5); retrying in ${delay}s..."
+              sleep "$delay"
+            fi
+          done
+
+          # Fallback to an independent OCI pusher (skopeo) if dockerd keeps hitting
+          # transient GHCR unknown-blob / mount-cache errors.
+          if [[ "$pushed" != true ]]; then
+            if command -v skopeo >/dev/null 2>&1; then
+              authfile="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+              echo "::warning::docker push exhausted retries for $candidate; falling back to skopeo copy"
+              skopeo copy --format v2s2 --retry-times 3 --dest-authfile "$authfile" \
+                "docker-daemon:$candidate" "docker://$candidate"
+              pushed=true
+            else
+              echo "::error::docker push failed after 5 attempts and skopeo is unavailable"
+              exit 1
+            fi
+          fi
+
+          # Confirm the pushed manifest is readable on GHCR before handing off to publish.
+          for attempt in 1 2 3 4; do
+            if docker buildx imagetools inspect "$candidate" >/dev/null; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 4 ]]; then
+              delay=${delays[$((attempt - 1))]}
+              echo "::warning::Waiting for $candidate to become readable on GHCR (attempt $attempt/4); retrying in ${delay}s..."
+              sleep "$delay"
+            fi
+          done
+          echo "::error::Pushed image $candidate could not be verified on GHCR"
+          exit 1
 
   publish:
     name: Publish multi-platform image
@@ -149,29 +239,59 @@ jobs:
 
       - name: Assemble and verify both architectures
         run: |
+          set -euo pipefail
+          retry() {
+            local max=$1; shift
+            local delay=5
+            for ((i = 1; i <= max; i++)); do
+              if "$@"; then return 0; fi
+              if ((i == max)); then return 1; fi
+              echo "::warning::Command failed (attempt $i/$max); retrying in ${delay}s: $*" >&2
+              sleep "$delay"
+              delay=$((delay * 2))
+            done
+          }
+
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker buildx imagetools create --tag "$image:sha-$GITHUB_SHA" \
+          retry 5 docker buildx imagetools create --tag "$image:sha-$GITHUB_SHA" \
             "$image:build-$GITHUB_RUN_ID-amd64" "$image:build-$GITHUB_RUN_ID-arm64"
-          docker buildx imagetools inspect --raw "$image:sha-$GITHUB_SHA" | \
-            jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64", "linux/arm64"]'
+
+          verify_index() {
+            docker buildx imagetools inspect --raw "$image:sha-$GITHUB_SHA" | \
+              jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64", "linux/arm64"]'
+          }
+          retry 5 verify_index
 
       - name: Publish release tags and write deployment summary
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          retry() {
+            local max=$1; shift
+            local delay=5
+            for ((i = 1; i <= max; i++)); do
+              if "$@"; then return 0; fi
+              if ((i == max)); then return 1; fi
+              echo "::warning::Command failed (attempt $i/$max); retrying in ${delay}s: $*" >&2
+              sleep "$delay"
+              delay=$((delay * 2))
+            done
+          }
+
           alias_tag=''
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == v* ]]; then
             alias_tag=${GITHUB_REF_NAME//[^a-zA-Z0-9_.-]/-}
             alias_tag=${alias_tag:0:128}
           elif [[ "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ]]; then
-            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}" --jq '.object.sha')
+            head=$(retry 4 gh api "repos/$GITHUB_REPOSITORY/git/ref/${GITHUB_REF#refs/}" --jq '.object.sha')
             if [[ "$head" == "$GITHUB_SHA" ]]; then alias_tag=latest; fi
           fi
 
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           if [[ -n "$alias_tag" ]]; then
-            docker buildx imagetools create --tag "$image:$alias_tag" "$image:sha-$GITHUB_SHA"
+            retry 5 docker buildx imagetools create --tag "$image:$alias_tag" "$image:sha-$GITHUB_SHA"
           fi
           echo "- \`$image:sha-$GITHUB_SHA\` (linux/amd64, linux/arm64)" >> "$GITHUB_STEP_SUMMARY"
           echo "For Compose, set \`RUKKSH_IMAGE_TAG=sha-$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"

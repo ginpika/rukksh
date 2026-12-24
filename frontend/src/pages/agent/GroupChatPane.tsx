@@ -155,12 +155,6 @@ export default function GroupChatPane({
   const locked = activeGroup ? isGroupLocked(activeGroup) : false
   const canSend = !!activeGroup && !locked && !loading && !loadFailed
 
-  useEffect(() => {
-    setMention(null)
-    followBottom.current = true
-    setAwayFromBottom(false)
-  }, [activeGroupId])
-
   const tailId = messages.at(-1)?.id
   useEffect(() => {
     if (followBottom.current && scrollRef.current) {

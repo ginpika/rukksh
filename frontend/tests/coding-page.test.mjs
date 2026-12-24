@@ -8,17 +8,16 @@ function moduleUrl(relative, rewrite = source => source) {
   const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText
   return `data:text/javascript;base64,${Buffer.from(rewrite(code)).toString('base64')}`
 }
-const navUrl = moduleUrl('../src/shell/nav.ts')
-const { NAV } = await import(navUrl)
-const { routeFromHash, isKnownRoute } = await import(moduleUrl('../src/shell/routes.ts', source => source.replace("'./nav'", `'${navUrl}'`)))
+import { tabs, routeFromHash, isKnownRoute } from './appRoutes.mjs'
+const NAV = tabs.DASHBOARD_TOOLS
 const { currentAttemptText, mergeCodingEvents, codingStatus } = await import(moduleUrl('../src/pages/coding/state.ts'))
 const { codingTimeline, toolPresentation, pendingCommand } = await import(moduleUrl('../src/pages/coding/timeline.ts'))
 const { nextSelectValue } = await import(moduleUrl('../src/components/selectModel.ts'))
 const { readCodingProject, rememberCodingProject, resolveCodingProject } = await import(moduleUrl('../src/pages/coding/projectSession.ts'))
 const { sortAgentPeers, agentProfileHref } = await import(moduleUrl('../src/api/agentRuntime.ts'))
-const colorUrl = moduleUrl('../src/theme/color.ts')
+const colorUrl = moduleUrl('../src/color.ts')
 const { contrast } = await import(colorUrl)
-const { terminalTheme } = await import(moduleUrl('../src/components/terminal/terminalTheme.ts', source => source.replace("'../../theme/color'", `'${colorUrl}'`)))
+const { terminalTheme } = await import(moduleUrl('../src/components/terminal/terminalTheme.ts', source => source.replace("'../../color'", `'${colorUrl}'`)))
 
 test('terminal colors follow light, dark and custom theme tokens with readable ANSI text', () => {
   for (const [bg, fg, accent] of [['#ffffff', '#0f0f0f', '#0f0f0f'], ['#101010', '#ededed', '#ededed'], ['#ece3c4', '#303a35', '#a78632']]) {

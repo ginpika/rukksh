@@ -1,5 +1,4 @@
 .coding-page, .coding-popover {
-  --ui-clip-sm: none;
   --ui-r-control: 6px;
   --c-hint: var(--sl-muted);
 }
@@ -341,7 +340,6 @@ body:has(.coding-studio.is-fullscreen) { overflow: hidden; }
 .coding-studio :is(button, a) > .coding-icon { pointer-events: none; }
 .coding-studio .ui-btn, .coding-role-settings .ui-btn { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.25rem; font-size: var(--coding-ui); font-family: inherit; line-height: 1.5; }
 .coding-studio .ui-btn {
-  --ui-clip: none;
   padding-inline: .75rem;
   border: 1px solid var(--sl-line);
   border-radius: 6px;

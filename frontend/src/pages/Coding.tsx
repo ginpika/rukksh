@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getSettings, listMaPeers, type ModelView } from '../api/client'
 import { sortAgentPeers, CORE_AGENT_ID } from '../api/agentRuntime'
 import { listProjectWorkspaceBindings } from '../api/groups'
@@ -44,29 +44,41 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [draft, setDraft] = useState<{ projectId: string; input: string } | null>(null)
-  const load = useCallback(async () => {
-    setError('')
-    const result = await Promise.allSettled([codingProjects(), codingWorkspaces(),
+  const pending = useRef<AbortController | null>(null)
+  const load = useCallback(() => {
+    pending.current?.abort()
+    const request = new AbortController()
+    pending.current = request
+    return Promise.allSettled([codingProjects(), codingWorkspaces(),
       homeAgent ? memberCodingRuns(homeAgent) : codingRuns(), getSettings(), codingCapabilities(),
-      homeAgent ? Promise.resolve([]) : codingSessions(), listMaPeers(), boundProject ? listProjectWorkspaceBindings() : Promise.resolve([])] as const)
-    const [, , , , , , roster, bindings] = result
-    if (roster.status === 'fulfilled' && Array.isArray(roster.value)) setMembers(sortAgentPeers(roster.value))
-    if (bindings.status === 'fulfilled') {
-      setBound(bindings.value.find(item => item.projectId === boundProject && item.enabled)?.repositoryId || '')
-    }
-    const [p, w, r, settings, capabilities, conversations] = result
-    setProjectsLoaded(p.status === 'fulfilled')
-    if (p.status === 'fulfilled') setProjects(p.value)
-    if (w.status === 'fulfilled') setWorkspaces(w.value)
-    if (r.status === 'fulfilled') setRuns(r.value)
-    if (conversations.status === 'fulfilled') setSessions([...conversations.value].sort((a, b) => b.updatedAt - a.updatedAt))
-    if (settings.status === 'fulfilled') setModels(settings.value.models)
-    if (capabilities.status === 'fulfilled') setCaps(capabilities.value)
-    const names = ['项目', '工作空间', '任务', '模型设置', '模块状态', '会话', '成员', '项目绑定']
-    setError(result.flatMap((item, i) => item.status === 'rejected' ? [`${names[i]}加载失败：${codingError(item.reason)}`] : []).join('；'))
-    setLoading(false)
+      homeAgent ? Promise.resolve([]) : codingSessions(), listMaPeers(request.signal), boundProject ? listProjectWorkspaceBindings(request.signal) : Promise.resolve([])] as const).then(result => {
+      if (request.signal.aborted) return
+      const [, , , , , , roster, bindings] = result
+      if (roster.status === 'fulfilled' && Array.isArray(roster.value)) setMembers(sortAgentPeers(roster.value))
+      if (bindings.status === 'fulfilled') {
+        setBound(bindings.value.find(item => item.projectId === boundProject && item.enabled)?.repositoryId || '')
+      }
+      const [p, w, r, settings, capabilities, conversations] = result
+      setProjectsLoaded(p.status === 'fulfilled')
+      if (p.status === 'fulfilled') setProjects(p.value)
+      if (w.status === 'fulfilled') setWorkspaces(w.value)
+      if (r.status === 'fulfilled') setRuns(r.value)
+      if (conversations.status === 'fulfilled') setSessions([...conversations.value].sort((a, b) => b.updatedAt - a.updatedAt))
+      if (settings.status === 'fulfilled') setModels(settings.value.models)
+      if (capabilities.status === 'fulfilled') setCaps(capabilities.value)
+      const names = ['项目', '工作空间', '任务', '模型设置', '模块状态', '会话', '成员', '项目绑定']
+      setError(result.flatMap((item, i) => item.status === 'rejected' ? [`${names[i]}加载失败：${codingError(item.reason)}`] : []).join('；'))
+      setLoading(false)
+    })
   }, [homeAgent, boundProject])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => pending.current?.abort()
+  }, [load])
+  const reload = () => {
+    setError('')
+    return load()
+  }
   // 工作空间设置可能已在另一个标签页修改。切换时只刷新目录相关信息，保留正在进行的编程会话。
   useEffect(() => {
     if (picker !== 'loading') return
@@ -90,7 +102,12 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
   const projectId = useMemo(() => boundProject ? bound : resolveCodingProject(params, runs, homeAgent ? '' : readCodingProject()),
     [params, runs, bound, boundProject, homeAgent])
   const project = projects.find(item => item.id === projectId && (explicitProject || item.enabled))
-  useLayoutEffect(() => { setPicker('closed') }, [project?.id, selectingProject, workspaceId, directory])
+  const pickerScope = JSON.stringify([project?.id, selectingProject, workspaceId, directory])
+  const [previousScope, setPreviousScope] = useState(pickerScope)
+  if (previousScope !== pickerScope) {
+    setPreviousScope(pickerScope)
+    setPicker('closed')
+  }
   useEffect(() => {
     if (!homeAgent && !loading && project?.enabled && !project.recentHidden && caps) rememberCodingProject(project.id)
   }, [loading, project, caps, homeAgent])
@@ -155,7 +172,7 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
     error={pickerError || error || projectError}
     onOpen={open}
     onRemoveRecent={removeRecent}
-    onReload={pickerError ? async () => setPicker('loading') : load}
+    onReload={pickerError ? async () => setPicker('loading') : reload}
   />
   return (
     <PortalAppearanceContext.Provider value="coding-popover rukksh-surface">
@@ -191,7 +208,7 @@ export function CodingSurface({ params, navigate, isCurrent, home }: SurfaceProp
           onRunChanged={changed}
           initialDraft={draft?.projectId === project.id ? draft : undefined}
           loadError={error}
-          onReload={load}
+          onReload={reload}
           onChooseProject={() => { if (picker === 'closed') setPicker('loading') }}
           onCloseProjectPicker={closeProjectPicker}
           projectPicker={picker !== 'closed' ? renderProjectPicker : undefined}

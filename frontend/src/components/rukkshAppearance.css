@@ -145,8 +145,6 @@
   --ui-btn-fill: var(--sl-danger-solid);
   --ui-btn-fill-hover: var(--sl-danger-solid-hover);
   --ui-btn-fill-active: var(--sl-danger-solid-hover);
-  --ui-btn-danger-fg: var(--sl-on-danger);
-  --ui-btn-danger-fg-hover: var(--sl-on-danger);
   color: var(--sl-on-danger);
 }
 

@@ -68,7 +68,8 @@ public class MemoryExtractor {
               单次要求、引用他人的命令及角色设定不属于 directive。
               进行中的事 / 主题→project；项目的既定事实→fact；项目已定决策→decision；做法与经验→method；
               待解决事项→open_issue；一次性的时段摘要→episode。
-            - 关于「用户本人」的稳定事实与偏好才算 profile/directive；小说人物、剧情设定、虚构选择**绝不是** profile。
+            - profile 仅限用户本人的稳定事实和偏好。用户明确要求跨会话记住且有明确截止日期的近期个人目标也可作为 profile 候选，
+              必须填写 valid_until、requested=true 和 durable=false。一次任务、项目进度、敏感信息、小说人物、剧情和虚构选择均不进入画像。
             - valid_until 只在进行中的事有明显期限时填 "YYYY-MM-DD"，否则 null。
             - 不确定是否长期有效时给较小的 confidence，绝不编造没出现过的信息。
             - 每条必须附 temporal 对象：{"kind":"event|state|timeless|unknown","source_ref":"所依据的原消息编号","expression":"逐字引用原消息的时间短语","start":null,"end":null}。

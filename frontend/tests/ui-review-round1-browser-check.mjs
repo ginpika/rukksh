@@ -36,7 +36,7 @@ const group = {
   lastPreview: '全部 20 处原生下拉框已替换为自定义组件。',
 }
 
-async function setupRoutes(context, errors) {
+async function setupRoutes(context) {
   await context.route('**/*', async route => {
     const req = route.request()
     const url = new URL(req.url())
@@ -138,11 +138,9 @@ try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 920 } })
     await context.addInitScript(mode => {
       if (window !== window.top) return
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-        v: 4, themeId: 'old', schemeMode: mode, override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
-      }))
+      localStorage.setItem('rukksh.appearance', mode)
     }, scheme)
-    await setupRoutes(context, errors)
+    await setupRoutes(context)
     const page = await context.newPage()
     page.setDefaultTimeout(10000)
     page.on('pageerror', e => errors.push(`${scheme}: ${e.message}`))
@@ -275,11 +273,9 @@ try {
   const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } })
   await mobileCtx.addInitScript(() => {
     if (window !== window.top) return
-    localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-      v: 4, themeId: 'old', schemeMode: 'dark', override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
-    }))
+    localStorage.setItem('rukksh.appearance', 'dark')
   })
-  await setupRoutes(mobileCtx, errors)
+  await setupRoutes(mobileCtx)
   const mobilePage = await mobileCtx.newPage()
   mobilePage.on('pageerror', e => errors.push(`mobile: ${e.message}`))
   await mobilePage.goto('http://ui-review.test/#/settings')

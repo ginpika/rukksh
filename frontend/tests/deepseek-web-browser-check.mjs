@@ -18,9 +18,7 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
 await context.addInitScript(() => {
   window.__RUKKSH_LOCAL_TOKEN__ = 'fixture-desktop-token'
-  if (!localStorage.getItem('rukksh.theme.v4')) localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-    v: 4, themeId: 'old', schemeMode: 'light', override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
-  }))
+  if (!localStorage.getItem('rukksh.appearance')) localStorage.setItem('rukksh.appearance', 'light')
 })
 const page = await context.newPage()
 page.setDefaultTimeout(8000)
@@ -68,6 +66,8 @@ await context.route('**/*', async route => {
   await route.fulfill({ json: [] })
 })
 const panel = page.locator('#settings-deepseek-web')
+const agentSearch = panel.getByRole('checkbox', { name: /^允许智能体搜索网页/ })
+const agentFetch = panel.getByRole('checkbox', { name: '允许抓取网页正文' })
 async function openWebSettings() {
   const nav = page.getByRole('navigation', { name: '设置分类' })
   await nav.waitFor()
@@ -95,9 +95,20 @@ try {
   assert.equal(lastSave().data.fastEnabled, true); assert.equal(lastSave().data.ragEnabled, false)
   assert.equal(await keyInput.inputValue(), ''); assert.equal(config.hasApiKey, true)
   assert.equal(JSON.stringify(config).includes('fixture-secret'), false)
-  checks.push('save independent FAST/RAG switches; write-only API key; clear password draft after save')
+  assert.equal(await agentFetch.isDisabled(), true)
+  assert.equal(await agentFetch.isChecked(), false)
+  assert.equal(await panel.getByText('对话开始前不会自动搜索网页', { exact: false }).count(), 1)
+  checks.push('homepage search independent of agent tools; write-only API key; clear password draft after save')
 
-  await panel.getByRole('checkbox', { name: '在 RAG 中启用' }).check()
+  await agentSearch.check()
+  assert.equal(await agentFetch.isEnabled(), true)
+  assert.equal(await agentFetch.isChecked(), true)
+  await agentFetch.uncheck()
+  await agentSearch.uncheck()
+  await agentSearch.check()
+  assert.equal(await agentFetch.isChecked(), false)
+  assert.match(await panel.innerText(), /search_web/)
+  assert.match(await panel.innerText(), /fetch_web/)
   await panel.getByRole('button', { name: '测试 Search', exact: true }).click()
   await panel.getByText('请求成功（12 ms）', { exact: true }).waitFor()
   assert.equal(config.ragEnabled, false)
@@ -110,12 +121,15 @@ try {
   await panel.getByRole('button', { name: '保存联网检索配置' }).click()
   await panel.getByText('DeepSeek Search / Fetch 配置已保存', { exact: true }).waitFor()
   assert.equal(lastSave().data.apiKey, null); assert.equal(config.ragEnabled, true)
+  assert.equal(config.fetchEnabled, false)
   checks.push('Search/Fetch test draft without saving; actionable error display; null preserves saved key')
 
   await panel.getByRole('button', { name: '清除已保存密钥', exact: true }).click()
-  assert.equal(await panel.getByRole('checkbox', { name: '在 RAG 中启用' }).isChecked(), false)
+  assert.equal(await agentSearch.isChecked(), false)
+  assert.equal(await agentFetch.isDisabled(), true)
   await panel.getByRole('button', { name: '放弃修改' }).click()
-  assert.equal(await panel.getByRole('checkbox', { name: '在 RAG 中启用' }).isChecked(), true)
+  assert.equal(await agentSearch.isChecked(), true)
+  assert.equal(await agentFetch.isChecked(), false)
   await keyInput.fill('pending-draft')
   await page.evaluate(() => { location.hash = '#/search?q=web' })
   await page.getByRole('region', { name: '网页搜索结果' }).waitFor()
@@ -150,11 +164,8 @@ try {
   await page.getByText('搜索词超过 128 字符，已使用前 128 字符检索', { exact: true }).waitFor()
   checks.push('mixed source result count; mode-only changes rerun search; web failure preserves local cards; warnings visible')
 
-  for (const theme of ['old', 'endfield', 'bluearchive', 'astrolabe']) {
-    await page.evaluate(themeId => {
-      const state = JSON.parse(localStorage.getItem('rukksh.theme.v4')); state.themeId = themeId
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify(state)); location.hash = '#/settings'
-    }, theme)
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode); location.hash = '#/settings' }, theme)
     await page.reload()
     await openWebSettings()
     await panel.getByRole('button', { name: '保存联网检索配置' }).waitFor()
@@ -162,14 +173,15 @@ try {
     await noOverflow(theme + ' desktop')
     const sizes = await panel.locator('input:not([type="checkbox"]),button').evaluateAll(elements => elements.map(e => parseFloat(getComputedStyle(e).fontSize)))
     assert.ok(sizes.every(n => n >= 14), `${theme} form font sizes ${sizes}`)
-    await panel.screenshot({ path: path.join(output, theme + '-desktop.png') })
+    await agentSearch.evaluate(input => input.scrollIntoView({ block: 'center' }))
+    await page.screenshot({ path: path.join(output, theme + '-desktop.png') })
     await page.setViewportSize({ width: 390, height: 844 })
     await noOverflow(theme + ' mobile')
     await panel.getByRole('button', { name: '保存联网检索配置' }).scrollIntoViewIfNeeded()
     await page.screenshot({ path: path.join(output, theme + '-mobile.png') })
     await page.setViewportSize({ width: 1440, height: 1000 })
   }
-  checks.push('four themes: desktop/mobile layout, form typography, reachable save/test actions')
+  checks.push('light and dark modes: desktop/mobile layout, form typography, reachable save/test actions')
   assert.deepEqual(errors, [])
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ checks, errors, requests: requests.length }, null, 2))
   console.log(JSON.stringify({ checks, errors, output }, null, 2))

@@ -1,6 +1,6 @@
 import { ApiError, type GraphEdge, type GraphNode, type Prop } from '../../api/client'
 import { edgeKey } from '../../components/graphRendering'
-import { hslToHex } from '../../theme/color'
+import { hslToHex } from '../../color'
 
 /**
  * Curated light & dark entity-type palettes harmonized with Memory Nebula

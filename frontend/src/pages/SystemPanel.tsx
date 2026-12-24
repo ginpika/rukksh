@@ -20,7 +20,8 @@ import {
 } from '../api/client'
 import { AppIcon } from '../components/AppIcon'
 import Toast from '../components/Toast'
-import { fmtDay, fmtDur, ResultDetail, StatusDot, textPreview } from './AgentBackground'
+import { ResultDetail, StatusDot } from './AgentBackground'
+import { fmtDay, fmtDur, textPreview } from './agent/backgroundModel'
 import PromptsPanel from './PromptsPanel'
 import './systemPanel.css'
 

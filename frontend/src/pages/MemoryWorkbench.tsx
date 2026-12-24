@@ -535,8 +535,9 @@ export default function MemoryWorkbench({ initialTab = 'items', initialSession =
   const [sharePeers, setSharePeers] = useState<MaPeer[]>([])
   const [shareProjects, setShareProjects] = useState<Project[]>([])
 
+  const sharing = shareTarget !== null
   useEffect(() => {
-    if (!shareTarget) return
+    if (!sharing) return
     let alive = true
     void Promise.all([
       listMaPeers().catch(() => [] as MaPeer[]),
@@ -547,7 +548,7 @@ export default function MemoryWorkbench({ initialTab = 'items', initialSession =
       setShareProjects(projects)
     })
     return () => { alive = false }
-  }, [Boolean(shareTarget)])
+  }, [sharing])
 
   const onDelete = async (it: MemoryItem) => {
     const ok = await confirm({

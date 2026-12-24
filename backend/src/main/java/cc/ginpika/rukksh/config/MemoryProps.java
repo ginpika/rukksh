@@ -16,6 +16,10 @@ public class MemoryProps {
     /** 总开关：关时记忆 v2 全链路（提炼 / 巩固 / 条目召回）短路。默认开 */
     private boolean enabled = true;
 
+    private boolean realtimeProfile = true;
+    public boolean isRealtimeProfile() { return realtimeProfile; }
+    public void setRealtimeProfile(boolean value) { realtimeProfile = value; }
+
     /** Source-local zone; configure rukksh.memory.time-zone when the server and user zones differ. */
     private String timeZone = java.time.ZoneId.systemDefault().getId();
     public String getTimeZone() { return timeZone; }

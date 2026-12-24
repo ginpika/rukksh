@@ -44,9 +44,7 @@ const page = await context.newPage()
 page.setDefaultTimeout(7000)
 page.on('pageerror', error => errors.push(error.message))
 await context.addInitScript(() => {
-  if (!localStorage.getItem('rukksh.theme.v4')) localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-    v: 4, themeId: 'old', schemeMode: 'light', override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
-  }))
+  if (!localStorage.getItem('rukksh.appearance')) localStorage.setItem('rukksh.appearance', 'light')
 })
 await context.route('**/*', async route => {
   const url = new URL(route.request().url())
@@ -151,11 +149,8 @@ try {
   await page.getByRole('button', { name: '重试读取', exact: true }).click(); await loaded()
   checks.push('failed refresh retains clearly labelled snapshot and retries')
   await page.getByRole('button', { name: '30 天', exact: true }).click(); await loaded()
-  for (const theme of ['old', 'endfield', 'bluearchive', 'astrolabe']) {
-    await page.evaluate(themeId => {
-      const state = JSON.parse(localStorage.getItem('rukksh.theme.v4'))
-      state.themeId = themeId; localStorage.setItem('rukksh.theme.v4', JSON.stringify(state))
-    }, theme)
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode) }, theme)
     await page.reload(); await loaded()
     await page.locator('.usage-toolbar').scrollIntoViewIfNeeded()
     await noPageOverflow(theme + ' desktop')
@@ -173,7 +168,7 @@ try {
     await page.screenshot({ path: path.join(output, theme + '-mobile-prices.png') })
     await page.setViewportSize({ width: 1440, height: 1000 })
   }
-  checks.push('four themes on desktop and mobile without page overflow')
+  checks.push('light and dark modes on desktop and mobile without page overflow')
   await page.setViewportSize({ width: 720, height: 1000 })
   await noPageOverflow('200% equivalent viewport')
   checks.push('reflow at equivalent 200% viewport width')

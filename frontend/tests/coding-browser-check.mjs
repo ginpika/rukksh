@@ -33,7 +33,7 @@ const usageFixture = {
       promptTokens: 134200, completionTokens: 3200, calls: 12, unpricedCalls: 0, costs: [{ currency: 'CNY', amount: 0.1826 }] }] },
 }
 let phase = 'REVIEWABLE', secondPhase = 'CANCELLING', recovering = false, started = false, diffFails = false, settingsFails = false, capsFail = false, diffHash = 'reviewed-hash', accepted, createBody, modelBody
-let traceEvents = [], workflowWorking = false
+let traceEvents = []
 let composition = false, rootMode = 'EDIT', rootAttempt = 1, sessionLatest = 'r1', followupRun = null, roleBody, resumeBody, childFixtures = []
 const sessionFixture = () => ({ id: 's1', repositoryId: 'p1', title: '为项目实现任务列表', lastRunId: sessionLatest, createdAt: 0, updatedAt: followupRun ? 4 : 1 })
 const roleFixtures = ['explore', 'planner', 'reviewer'].map((id, i) => ({ id, name: ['Explore · 探索', 'Planner · 规划', 'Reviewer · 审阅'][i], description: ['定位相关代码', '规划实施方案', '独立审阅变更'][i], modelId: null, instructions: '只读完成本角色目标，返回文件与行号证据。', version: 1, tools: ['list_files', 'read_file', 'search_text', 'git_status', 'git_diff'] }))
@@ -44,7 +44,7 @@ const page = await context.newPage()
 page.setDefaultTimeout(7000)
 const errors = []
 page.on('pageerror', error => errors.push(error.message))
-await context.addInitScript(() => { if (!localStorage.getItem('rukksh.theme.v4')) localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'dark', override: { seed: {} }, mono: { sidebar: false, hideChrome: false } })) })
+await context.addInitScript(() => { if (!localStorage.getItem('rukksh.appearance')) localStorage.setItem('rukksh.appearance', 'dark') })
 await context.route('**/*', async route => {
   const url = new URL(route.request().url())
   if (url.origin !== 'http://coding.test') { await route.abort(); return }
@@ -60,7 +60,6 @@ await context.route('**/*', async route => {
   if (url.pathname === '/api/auth/me') value = { id: 'fixture-user', username: 'fixture', nickname: '验收用户', role: 'user' }
   else if (url.pathname === '/api/terminal') value = { targets: [workspace], commands: [] }
   else if (url.pathname === '/api/agents/peers') value = [{ id: 'builtin', name: '助手', builtin: true, executionKind: 'CHAT', terminals: [], modelId: null, sort: 0, note: null, avatar: null }, codingPeer]
-  else if (url.pathname === '/api/agents/workflow') value = { sessionId: null, title: null, topicId: null, topicStatus: null, floorPeer: null, discussing: false, advancing: false, agents: [{ id: codingPeer.id, name: codingPeer.name, communication: null, execution: workflowWorking ? 'RUNNING' : 'READY', working: workflowWorking, pending: 0, doing: workflowWorking ? 1 : 0, done: 0, role: '编码', roleColor: '#38bdf8' }], todos: [] }
   else if (url.pathname === '/api/agents/peers/builtin-coding' && method === 'PUT') {
     codingPeer = { ...codingPeer, ...route.request().postDataJSON() }
     Object.assign(codingAgent, { name: codingPeer.name, modelId: codingPeer.modelId })
@@ -289,9 +288,9 @@ try {
     capsFail = false; await page.getByRole('button', { name: '重新加载', exact: true }).click()
     await page.waitForFunction(() => !document.querySelector('.coding-notice[role="alert"]'))
   })
-  for (const theme of ['old', 'endfield', 'bluearchive', 'astrolabe']) {
+  for (const theme of ['light', 'dark']) {
     await check(`${theme} shell contains the coding page at desktop and narrow widths`, async () => {
-      await page.evaluate(theme => { localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: theme, schemeMode: 'dark', override: { seed: {} }, mono: { sidebar: true, hideChrome: false } })); location.hash = '/coding?project=p1' }, theme)
+      await page.evaluate(theme => { localStorage.setItem('rukksh.appearance', theme); location.hash = '/coding?project=p1' }, theme)
       await page.setViewportSize({ width: 1280, height: 900 }); await page.reload()
       await page.locator('.coding-agent-empty h3').waitFor(); await no404()
       await page.screenshot({ path: path.join(output, `project-${theme}.png`) })
@@ -302,7 +301,7 @@ try {
         assert.ok(bounds.studioRight <= bounds.width + 1, `${theme}/${width} studio overflow`)
         assert.ok(bounds.composerRight <= bounds.width + 1, `${theme}/${width} composer overflow`)
         assert.ok(bounds.studioBottom <= bounds.parentBottom + 1, `${theme}/${width} vertical overflow`)
-        if (theme === 'old' && width === 390) {
+        if (theme === 'light' && width === 390) {
           assert.ok(await page.locator('.coding-studio').evaluate(el => el.getBoundingClientRect().width > 300), 'mobile sidebar consumes the coding work area')
           assert.equal(await page.getByRole('button', { name: '关闭 Dashboard 窗口', exact: true }).isVisible(), true)
         }
@@ -396,16 +395,6 @@ try {
     assert.equal(await page.locator('.coding-agent-scroll > .coding-agent-stream').textContent(), '重试后的正文')
     assert.equal(await page.getByText('失败请求的思考片段', { exact: true }).count(), 0)
     traceEvents = []; phase = 'COMPLETED'
-  })
-  await check('coding activity updates the workflow agent from working to idle', async () => {
-    workflowWorking = true
-    await page.setViewportSize({ width: 1440, height: 900 }); await page.goto('http://coding.test/#/workflow')
-    await page.getByText('工作中', { exact: true }).waitFor()
-    assert.equal(await page.getByText('空闲中', { exact: true }).count(), 0)
-    await page.screenshot({ path: path.join(output, 'coding-workflow-running.png') })
-    workflowWorking = false
-    await page.getByText('空闲中', { exact: true }).waitFor()
-    assert.equal(await page.getByText('工作中', { exact: true }).count(), 0)
   })
   await check('composition shows separate child traces and transcript detail levels', async () => {
     composition = true; phase = 'RUNNING'; rootMode = 'EDIT'; sessionLatest = 'r1'; followupRun = null
@@ -569,8 +558,7 @@ try {
     assert.ok(await panel.locator('.coding-composer .coding-agent-profile').isVisible())
     await checkLayout(1516, 1)
     await page.evaluate(() => {
-      const theme = JSON.parse(localStorage.getItem('rukksh.theme.v4'))
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify({ ...theme, schemeMode: 'light' }))
+      localStorage.setItem('rukksh.appearance', 'light')
     })
     await page.reload()
     await page.getByRole('button', { name: '最大化窗口' }).click()
@@ -643,8 +631,7 @@ try {
     usageFixture.usage.totals.unpricedCalls = 12
     usageFixture.usage.models = []
     await page.evaluate(() => {
-      const theme = JSON.parse(localStorage.getItem('rukksh.theme.v4'))
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify({ ...theme, schemeMode: 'light' }))
+      localStorage.setItem('rukksh.appearance', 'light')
     })
     await page.reload()
     await trigger.getByText('未计价').waitFor()

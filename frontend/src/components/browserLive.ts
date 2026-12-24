@@ -286,8 +286,3 @@ export function selectActiveAgentBrowser(list: LiveBrowserSession[]): LiveBrowse
     .sort((a, b) => b.updatedAt - a.updatedAt)
   return agentDriven[0] ?? null
 }
-
-export function resetBrowserLiveForTest(): void {
-  sessions.clear()
-  orderedCache = []
-}

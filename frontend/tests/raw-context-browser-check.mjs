@@ -18,8 +18,8 @@ const turns = [{ from: 2, to: 4, source: 'USER_INPUT', replyMessageId: 7 }]
 const fixture = `import React from 'react'; import {createRoot} from 'react-dom/client';
 import {RawContextView, JsonViewer} from '/src/components/JsonViewer.tsx';
 import FloatWindow from '/src/components/FloatWindow.tsx';
-import {initTheme} from '/src/theme/store'; import '/src/index.css'; import '/src/foundation.css';
-initTheme(); window.copied = null; Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => {window.copied = text}}});
+import {initAppearance} from '/src/appearance'; import '/src/index.css'; import '/src/foundation.css';
+initAppearance(); window.copied = null; Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => {window.copied = text}}});
 createRoot(document.getElementById('root')).render(<><FloatWindow title="原始上下文" width={960} contentClassName="raw-context-window-body" onClose={()=>{}}><RawContextView sessionId="test" ctx={${JSON.stringify({ body, turns })}}/></FloatWindow><section id="scalars"><JsonViewer value={{empty: {}, array: [], number: 1, boolean: true, nil: null}} openDepth={10}/></section></>);`
 const bundle = await build({
   root: frontend,
@@ -105,18 +105,12 @@ try {
   await scroll.evaluate(el => { el.scrollTop = el.scrollHeight })
   assert.deepEqual(await toolbar.boundingBox(), beforeScroll, 'toolbar remains visible while reading long content')
   assert.ok(await scroll.evaluate(el => el.scrollHeight > el.clientHeight), 'long context scrolls inside window')
-  for (const themeId of ['old', 'endfield', 'astrolabe', 'bluearchive']) {
-    for (const schemeMode of ['light', 'dark']) {
-    await page.evaluate(({ themeId, schemeMode }) => {
-      const config = JSON.parse(localStorage.getItem('rukksh.theme.v4'))
-      config.themeId = themeId; config.schemeMode = schemeMode
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify(config))
-    }, { themeId, schemeMode })
+  for (const schemeMode of ['light', 'dark']) {
+    await page.evaluate(mode => localStorage.setItem('rukksh.appearance', mode), schemeMode)
     await page.reload()
     await page.getByRole('button', { name: '展开全部', exact: true }).click()
     assert.equal(await root.locator('.jv-string-body').first().evaluate(el => getComputedStyle(el).fontSize), '16px')
-    await page.screenshot({ path: path.join(output, `window-${themeId}-${schemeMode}.png`) })
-    }
+    await page.screenshot({ path: path.join(output, `window-${schemeMode}.png`) })
   }
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
   await page.setViewportSize({ width: 390, height: 900 })
@@ -124,7 +118,7 @@ try {
   assert.ok(await page.getByRole('button', { name: '复制 JSON', exact: true }).isVisible())
   await page.screenshot({ path: path.join(output, 'window-mobile-200pct.png') })
   assert.deepEqual(errors, [])
-  console.log('Raw context: XML spacing, nested/keyboard folding, exact JSON copy, call traces, fixed toolbar, four themes, narrow layout and 200% text passed.')
+  console.log('Raw context: XML spacing, nested/keyboard folding, exact JSON copy, call traces, fixed toolbar, light and dark modes, narrow layout and 200% text passed.')
 } finally {
   await browser?.close()
 }

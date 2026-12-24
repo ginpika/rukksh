@@ -46,9 +46,7 @@ page.on('pageerror', e => {
 
 await page.addInitScript(() => {
   window.__RUKKSH_LOCAL_TOKEN__ = 'fixture'
-  localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-    v: 4, themeId: 'old', schemeMode: 'system', override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
-  }))
+  localStorage.setItem('rukksh.appearance', 'system')
 })
 
 await page.context().route('**/*', async route => {

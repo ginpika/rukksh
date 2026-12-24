@@ -4,7 +4,7 @@
  * 两层结构：
  *  1) <JsonViewer>：通用 JSON 树。对象 / 数组可折叠，超长字符串折叠成一行预览，
  *     字符串内成对的 Prompt 标签可独立折叠（含嵌套，原文不作 HTML 执行）。
- *     值按类型着色（走主题语义色，四主题自适应）。初始展开深度由 openDepth 决定，
+ *     值按类型着色（随明暗外观调整）。初始展开深度由 openDepth 决定，
  *     之后每个节点各自维护折叠状态、可单独点开——不再是一坨无法收起的纯文本。
  *  2) <RawContextView>：贴合会话 Turn 架构的封装。把 /chat/completions 请求体拆成
  *     「信封（model）+ messages + tools」；其中 messages 按 Turn 分组（一条 user 起
@@ -858,7 +858,7 @@ export function DebugAssemblyView({ ctx, sessionId }: { ctx: RawContext; session
   const browserRef = useRef<HTMLDivElement>(null)
   const { body, messages, items, tools, parameters, turnCount, roundCount } = useContextBody(ctx)
   const groups = useMemo(() => indexGroups(items), [items])
-  const recentHistory = useMemo(() => new Map<number, ReturnType<typeof sessionTurnCalls>>(), [ctx, sessionId])
+  const history = useRef<{ ctx: RawContext; sessionId: string; requests: Map<number, ReturnType<typeof sessionTurnCalls>> } | null>(null)
   const [view, setView] = useState<AssemblyView>('messages')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [expansion, setExpansion] = useState(INITIAL_EXPANSION)
@@ -867,6 +867,10 @@ export function DebugAssemblyView({ ctx, sessionId }: { ctx: RawContext; session
   const canExpand = view === 'messages' ? Boolean(group?.item.msgs.length) : view === 'parameters' || Boolean(tools?.length)
 
   const readHistory: typeof sessionTurnCalls = (id, replyId) => {
+    if (history.current?.ctx !== ctx || history.current.sessionId !== id) {
+      history.current = { ctx, sessionId: id, requests: new Map() }
+    }
+    const recentHistory = history.current.requests
     const cached = recentHistory.get(replyId)
     if (cached) {
       recentHistory.delete(replyId)

@@ -8,10 +8,11 @@ import {
   uploadSiteIcon,
 } from '../../api/siteSettings'
 import { AppIcon } from '../../components/AppIcon'
-import { btnPrimary, btnQuiet } from '../../components/ui'
+import { btnPrimary, btnQuiet } from '../../components/buttonStyles'
 import { promptPwaInstall, usePwaState, type PwaState } from '../../pwa/pwaStore'
 import { applySiteSettings, refreshSiteSettings, useSiteSettings } from '../../site/siteStore'
-import { settingsKit as kit } from './SettingsKit'
+import { Badge } from '../../components/PageElements'
+import { Field, Panel } from '../../components/SettingsFields'
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
@@ -217,7 +218,7 @@ export default function SiteSettingsPanel({
   const pwaInfo = pwaStatusText(pwa)
 
   return (
-    <kit.Panel title="实例站点">
+    <Panel title="实例站点">
       <p className="text-sm leading-relaxed text-muted">
         自定义当前实例的命名与站点图标，立即同步到浏览器标签页、收藏夹及 PWA 安装清单。
       </p>
@@ -229,8 +230,8 @@ export default function SiteSettingsPanel({
         <div className="sl-site__preview-meta">
           <div className="sl-site__preview-title">
             <span>{previewName}</span>
-            {site.customName && <kit.Badge tone="accent">自定义名称</kit.Badge>}
-            {site.customIcon && <kit.Badge>自定义图标</kit.Badge>}
+            {site.customName && <Badge tone="accent">自定义名称</Badge>}
+            {site.customIcon && <Badge>自定义图标</Badge>}
           </div>
           <p className="sl-site__preview-sub">
             浏览器标签与 PWA 独立应用将使用此名称与图标
@@ -239,7 +240,7 @@ export default function SiteSettingsPanel({
       </div>
 
       <form className="sl-site__card" onSubmit={event => void handleSaveName(event)}>
-        <kit.Field
+        <Field
           label="实例名称"
           hint={nameTooLong
             ? `实例名称不能超过 ${MAX_SITE_NAME_LENGTH} 个字符（当前 ${nameLength}）。`
@@ -257,7 +258,7 @@ export default function SiteSettingsPanel({
             disabled={busy}
             aria-invalid={nameTooLong || undefined}
           />
-        </kit.Field>
+        </Field>
         <div className="sl-site__actions">
           {(site.customName || (trimmedDraft && trimmedDraft !== site.defaultName)) && (
             <button
@@ -332,7 +333,7 @@ export default function SiteSettingsPanel({
           <div className="min-w-0">
             <div className="sl-site__pwa-title">
               <p className="sl-settings-field__label">PWA 应用安装</p>
-              <kit.Badge tone={pwaInfo.tone === 'accent' ? 'accent' : 'default'}>{pwaInfo.label}</kit.Badge>
+              <Badge tone={pwaInfo.tone === 'accent' ? 'accent' : 'default'}>{pwaInfo.label}</Badge>
             </div>
             <p className="sl-settings-field__hint">{pwaInfo.detail}</p>
           </div>
@@ -361,6 +362,6 @@ export default function SiteSettingsPanel({
       {error && (
         <p className="sl-deploy__error" role="alert">{error}</p>
       )}
-    </kit.Panel>
+    </Panel>
   )
 }

@@ -61,6 +61,21 @@ class ConversationMemoryTest {
         ingest.tap(exec.sessionId(), exec, input, "助手内容", MemoryEvidence.userInput(id, input, now));
     }
 
+    @Test void personalTurnUsesExistingQueueImmediatelyUnlessDisabled() throws Exception {
+        when(client.chat(any(),anyList(),eq("memory-extract"))).thenReturn(completion("[]"));
+        ingest.start();
+        turn(a,1,PREF);
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline && !"done".equals(jdbc.queryForObject(
+                "SELECT state FROM graph_ingest_job", String.class))) Thread.sleep(20);
+        assertEquals("done",jdbc.queryForObject("SELECT state FROM graph_ingest_job", String.class));
+        verify(client,times(1)).chat(any(),anyList(),eq("memory-extract"));
+        props.setRealtimeProfile(false);
+        turn(b,2,PREF);
+        assertEquals(props.getIdleMs(),jdbc.queryForObject(
+                "SELECT next_at-created_at FROM graph_ingest_job WHERE state='pending'", Long.class));
+    }
+
     @Test void contextualConfirmationMayNotNominateTheAssistantProposal() throws Exception {
         jdbc.update("INSERT INTO chat_message(id,session_id,role,content,created_at) VALUES(1,'a','assistant','选用甲方案吗',1),(2,'b','assistant','乙方案',2)");
         jdbc.update("INSERT INTO chat_turn(session_id,trigger_source,reply_message_id,created_at,updated_at) VALUES('a','USER_INPUT',1,1,1)");
@@ -170,10 +185,12 @@ class ConversationMemoryTest {
         extract(a,1,"我在图书馆常年修复古书","fact",FACT);
         assertTrue(items.visible(b,null,20).isEmpty());
         extract(b,2,"另一个会话里的古籍","fact","另一条私有记录");
+        assertTrue(profiles.overview(props,new ContextProps()).preview().isEmpty());
         verify(client,never()).chat(any(),anyList(),eq("memory-retention-review"));
         extract(a,3,"修补古籍是我的老本行","method","用户长期从事古籍修补");
         var shared = items.visible(b,null,20).stream().filter(i -> "L1".equals(i.layer())).findFirst().orElseThrow();
         assertEquals("用户长期从事古籍修补", shared.body());
+        assertTrue(profiles.overview(props,new ContextProps()).preview().contains(shared.body()));
         assertEquals(now + 30L * 86400000, shared.validUntil());
         var sources = MemoryEvidence.references(shared.sourceRefs());
         assertTrue(sources.containsAll(List.of("chat_message:1","chat_message:3")));
@@ -182,6 +199,7 @@ class ConversationMemoryTest {
         assertTrue(graph.evidence(b, shared.id(), 0, 10).evidence().stream().allMatch(e -> e.payload().isEmpty()));
         assertFalse(shared.sourceRefs().contains("助手内容"));
         retractions.retractChat("a", List.of(3L), List.of(), List.of(), now+1000);
+        assertTrue(profiles.overview(props,new ContextProps()).preview().isEmpty());
         assertTrue(items.visible(b,null,20).stream().noneMatch(i -> "L1".equals(i.layer())));
         assertTrue(working.open(a,10).stream().noneMatch(w -> w.refId() == 3L));
         turn(a,3,"修补古籍是我的老本行");

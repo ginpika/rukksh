@@ -27,7 +27,6 @@ const base = '/api/coding'
 const path = (id: string) => `${base}/runs/${encodeURIComponent(id)}`
 const post = <T,>(url: string, body?: unknown) => requestJson<T>(url, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
 export const codingCapabilities = () => requestJson<CodingCapabilities>(`${base}/capabilities`)
-export const codingRepositories = () => requestJson<CodingRepository[]>(`${base}/repositories`)
 export const codingWorkspaces = () => requestJson<CodingWorkspace[]>(`${base}/workspaces`)
 export const codingProjects = () => requestJson<CodingProject[]>(`${base}/projects`)
 export const removeRecentCodingProject = (id: string) => requestJson<{ ok: boolean }>(`${base}/projects/${encodeURIComponent(id)}/recent`, { method: 'DELETE' })
@@ -69,7 +68,6 @@ export const codingContext = (id: string, signal: AbortSignal) =>
 export const compactCodingContext = (id: string, revision: number) =>
   post<CodingContext>(`${path(id)}/context/compact`, { revision })
 export const codingPermissions = (id: string) => requestJson<{ autoReview: boolean; projectManaged?: boolean }>(`${path(id)}/permissions`)
-export const registerCodingRepository = (body: { name: string; path: string; validationCommand: string }) => post<CodingRepository>(`${base}/repositories`, body)
 export const codingRequestKey = () => globalThis.crypto?.randomUUID?.() || `coding_${Date.now()}_${Math.random().toString(36).slice(2)}`
 export const startCodingRun = (body: { repositoryId: string; prompt: string; modelId: string | null; runner: CodingRunner; agentId?: string; chatSessionId?: string; sessionId?: string; autoReview?: boolean }, requestKey: string = codingRequestKey()) => requestJson<CodingRun>(`${base}/runs`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestKey }, body: JSON.stringify({ ...body, mode: 'INTERACTIVE' }) })
 export const decideCodingCommand = (id: string, requestId: string, allow: boolean) => post(`${path(id)}/command-decision`, { requestId, allow })

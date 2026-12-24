@@ -43,8 +43,9 @@ import {
 import FloatWindow from '../components/FloatWindow'
 import Toast from '../components/Toast'
 import { useConfirmDialog } from '../components/useConfirmDialog'
-import { btnPrimary, btnQuiet, miniBtn, Control } from '../components/ui'
-import { usePageKit } from '../kit'
+import { Control } from '../components/ui'
+import { btnPrimary, btnQuiet, miniBtn } from '../components/buttonStyles'
+import { Badge, Field, Note } from '../components/PageElements'
 import { resetWindowStates, useDraftState, useRememberedState } from '../components/windowState'
 import { DraftNotice } from '../components/DraftNotice'
 
@@ -211,7 +212,6 @@ function NameDialog({
   onClose: () => void
   onSubmit: (req: { name: string; content: string }) => Promise<void>
 }) {
-  const kit = usePageKit()
   const rename = mode === 'rename'
   const [name, setName] = useState(editing?.name ?? `${slot.name} 副本`)
   const [busy, setBusy] = useState(false)
@@ -234,7 +234,7 @@ function NameDialog({
       width={520}
     >
       <div className="flex flex-col gap-3.5">
-        <kit.Field label="版本名">
+        <Field label="版本名">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -244,7 +244,7 @@ function NameDialog({
             placeholder="如 严谨助手 / 精简版"
             autoFocus
           />
-        </kit.Field>
+        </Field>
         {!rename && (
           <p className="text-xs leading-relaxed text-hint">
             新版本将以当前生效正文起稿（不覆盖内置），保存后用「查看提示词」改它。
@@ -392,7 +392,6 @@ function SlotBar({
   onRename: (v: PromptVersion) => void
   onDelete: (v: PromptVersion) => void
 }) {
-  const kit = usePageKit()
   const [menuOpen, setMenuOpen] = useState(false)
   const cur = effective(slot)
   const active = slot.versions.find((v) => v.id === slot.activeVersionId) ?? null
@@ -435,7 +434,7 @@ function SlotBar({
       {/* 2. 标题与信息：名称 + 类型 + 生效版本 */}
       <div className="prompt-slot__meta flex min-w-0 flex-1 items-center gap-2">
         <span className="truncate text-sm font-semibold text-fg">{slot.name}</span>
-        {!embedded && <kit.Badge>提示词</kit.Badge>}
+        {!embedded && <Badge>提示词</Badge>}
         <span className="truncate text-xs text-muted">{cur.from}</span>
       </div>
 
@@ -475,7 +474,6 @@ function SlotBar({
 /* ---------------- 长条：代码控制的运行时素材 ---------------- */
 
 function RuntimeBar({ name, description, embedded }: { name: string; description: string; embedded?: boolean }) {
-  const kit = usePageKit()
   const [menuOpen, setMenuOpen] = useState(false)
 
   return (
@@ -485,7 +483,7 @@ function RuntimeBar({ name, description, embedded }: { name: string; description
 
       <div className="prompt-slot__meta flex min-w-0 flex-1 items-center gap-2">
         <span className="truncate text-sm font-medium text-muted">{name}</span>
-        {!embedded && <kit.Badge>运行时</kit.Badge>}
+        {!embedded && <Badge>运行时</Badge>}
         <span className="truncate text-xs text-muted">{embedded ? '运行时自动填充' : '代码控制，运行时填充'}</span>
       </div>
 
@@ -549,7 +547,6 @@ type PromptApi = {
  * 全局（系统 · 开发者选项）：维护文档→图谱流水线在用的那一套提示词。
  */
 export default function PromptsPanel({ peerId, embedded = false }: { peerId?: string; embedded?: boolean } = {}) {
-  const kit = usePageKit()
   const { confirm: confirmDelete, dialog: deleteConfirmDialog } = useConfirmDialog()
   const [data, setData] = useRememberedState<PromptsView | null>(`prompts:${peerId ?? 'system'}:data`, null)
   const [error, setError] = useState<string | null>(null)
@@ -619,18 +616,16 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
     [],
   )
 
-  const load = useCallback(async () => {
-    try {
-      setData(await api.load())
-      setError(null)
-    } catch (e) {
-      setError(errMsg(e))
-    }
-  }, [api])
-
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    void load()
-  }, [load])
+    let active = true
+    void api.load().then(value => {
+      if (!active) return
+      setData(value)
+      setError(null)
+    }, reason => { if (active) setError(errMsg(reason)) })
+    return () => { active = false }
+  }, [api, setData, attempt])
 
   /** 统一提交：成功后以后端返回的最新视图覆盖本地 */
   const run = async (fn: () => Promise<PromptsView>, ok?: string) => {
@@ -650,8 +645,8 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
   if (error) {
     return (
       <div className="flex flex-col gap-2">
-        <kit.Note tone="warn">{error}</kit.Note>
-        <button type="button" className={`${miniBtn} self-start`} onClick={() => void load()}>
+        <Note tone="warn">{error}</Note>
+        <button type="button" className={`${miniBtn} self-start`} onClick={() => setAttempt(value => value + 1)}>
           重试
         </button>
       </div>
@@ -809,7 +804,7 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
 
         {embedded ? (
           category.contexts.some(ctx => ctx.runtime.length > 0) && <p className="ad-hint">虚线卡片会在运行时自动填充，顺序由代码固定。</p>
-        ) : <kit.Note>虚线灰块是代码控制的运行时素材，位置由 API 协议固定，不可拖拽。</kit.Note>}
+        ) : <Note>虚线灰块是代码控制的运行时素材，位置由 API 协议固定，不可拖拽。</Note>}
       </div>
 
       {viewerSlot && (

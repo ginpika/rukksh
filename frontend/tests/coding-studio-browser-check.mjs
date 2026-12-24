@@ -20,7 +20,7 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, colorScheme: 'light' })
 const page = await context.newPage(); page.setDefaultTimeout(10000)
 page.on('pageerror', error => errors.push(error.message))
-await context.addInitScript(() => localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'system', override: { seed: {} }, mono: { sidebar: false, hideChrome: false } })))
+await context.addInitScript(() => localStorage.setItem('rukksh.appearance', 'system'))
 await page.routeWebSocket('**/ws/coding/terminals/*', socket => {
   const token = new URL(socket.url()).pathname.split('/').at(-1), ticket = tickets.get(token)
   if (!ticket) { void socket.close({ code: 1008 }); return }

@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useAsyncRead } from '../../components/useAsyncRead'
+import { useCallback, useEffect, useState } from 'react'
 import { AppIcon, type AppIconName } from '../../components/AppIcon'
 import { pinMemoryItem, type MemoryItem } from '../../api/client'
-import { memoryCatalog, type CatalogView, type MemoryCatalog, type CatalogEntry } from '../../api/memoryCatalog'
+import { memoryCatalog, type CatalogView, type CatalogEntry } from '../../api/memoryCatalog'
 import { MemoryButton, MemoryField, MemorySelect } from './MemoryControls'
 import { domainNames, errorText, occurrence, scopeKind, scopeNames, status, time } from './model'
-/* oxlint-disable react/set-state-in-effect */
 
 const views: { id: CatalogView; name: string; hint: string; icon: AppIconName }[] = [
   { id: 'remembered', name: '正在记住', hint: '当前可参与记忆召回', icon: 'memory' },
@@ -18,22 +18,21 @@ export default function MemoryHome({agentNames,projectNames,tick,inspect,changed
   const [search,setSearch]=useState(''), [query,setQuery]=useState('')
   const [agentId,setAgentId]=useState(''), [projectId,setProjectId]=useState(''), [page,setPage]=useState(1)
   const [revision,setRevision]=useState(0), [busy,setBusy]=useState<number | null>(null)
-  const [result,setResult]=useState<{key:string; data:MemoryCatalog} | null>(null)
-  const [loading,setLoading]=useState(true), [error,setError]=useState(''), [actionError,setActionError]=useState('')
+  const [actionError,setActionError]=useState('')
   const key=JSON.stringify([view,query,agentId,projectId,page])
-  const data=result?.key===key ? result.data : null
+  const read = useCallback(async (signal: AbortSignal) => {
+    const data = await memoryCatalog({ view, q: query, agentId, projectId, page }, signal)
+    return { key, data }
+  }, [key, view, query, agentId, projectId, page])
+  const { data: result, loading, error } = useAsyncRead(read, {
+    revision: `${tick}:${revision}`, keepPrevious: true, reportError: errorText,
+  })
+  const data = !error && result?.key === key ? result.data : null
   useEffect(() => { const timer=window.setTimeout(()=>{setQuery(search.trim());setPage(1)},250);return ()=>window.clearTimeout(timer) },[search])
   useEffect(() => {
     const timer=window.setInterval(()=>{if(document.visibilityState==='visible')setRevision(n=>n+1)},60000)
     return ()=>window.clearInterval(timer)
   },[])
-  useEffect(() => {
-    let live=true;const controller=new AbortController()
-    setLoading(true);setError('')
-    memoryCatalog({view,q:query,agentId,projectId,page},controller.signal).then(value=>{if(live)setResult({key,data:value})})
-      .catch(e=>{if(live){setError(errorText(e));setResult(null)}}).finally(()=>{if(live)setLoading(false)})
-    return ()=>{live=false;controller.abort()}
-  },[key,view,query,agentId,projectId,page,tick,revision])
   const pending=loading || search.trim()!==query
   function choose(value: CatalogView) {setView(value);setPage(1)}
   async function pin(item:MemoryItem) {
@@ -45,7 +44,7 @@ export default function MemoryHome({agentNames,projectNames,tick,inspect,changed
   const entries=data?.entries ?? []
   const name=views.find(v=>v.id===view)!
   const reset=()=>{setSearch('');setQuery('');setAgentId('');setProjectId('');setPage(1)}
-  const concern=(entry:CatalogEntry)=>entry.stopsAt ? `${entry.stopsAt<=Date.now()?'已于':'将于'} ${time(entry.stopsAt)} 停止自动使用` : '下次整理将归档'
+  const concern=(entry:CatalogEntry)=>entry.stopsAt ? `${entry.stopsAt <= (data?.checkedAt ?? 0)?'已于':'将于'} ${time(entry.stopsAt)} 停止自动使用` : '下次整理将归档'
   return <div className="mem-home">
     <header className="mem-home-intro"><div><p className="mem-home-kicker"><AppIcon name="memory" />持续积累的记忆</p><h2>看看 Agent 记住了什么</h2><p>查看记忆原文、记住的时间与来源，决定哪些值得保留。</p></div><MemoryButton onClick={manage}><AppIcon name="plus" />添加记忆</MemoryButton></header>
     <section className="mem-home-stats" aria-label="记忆状态筛选">{views.map(v=><button type="button" key={v.id} onClick={()=>choose(v.id)} aria-pressed={view===v.id} className={view===v.id?'is-selected':''}>

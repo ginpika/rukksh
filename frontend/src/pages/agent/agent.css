@@ -82,10 +82,8 @@
 .sl-chat__dashboard small { display: block; margin-top: 2px; color: var(--sl-muted); font-size: 11px; font-weight: 400; }
 .sl-chat__dashboard > :last-child { color: var(--sl-muted); }
 .sl-chat__accountrow { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 48px; margin-top: 10px; }
-.sl-chat__account { flex: 1; min-width: 0; }
 .sl-chat__accountrow .sl-appearance { flex: none; }
 .sl-chat__accountrow .sl-appearance > span { display: none; }
-.sl-chat__account .menu-pop { max-height: min(430px, 75dvh); overflow: auto; }
 
 .sl-chat__main { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--sl-bg); }
 /* 初始焦点落在对话主区域，避免浏览器给整个布局画焦点描边。 */

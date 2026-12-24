@@ -1,0 +1,54 @@
+.up-page {
+  width: 100%;
+  padding: 18px clamp(14px, 2.6cqw, 32px) 32px;
+  color: var(--sl-fg);
+  overflow-wrap: anywhere;
+}
+.up-page .memory-heading .up-add { background: var(--sl-accent); color: var(--sl-on-accent, var(--sl-bg)); }
+.up-page .memory-heading .up-add:hover { opacity: .9; }
+.up-page .mem-view-nav { gap: clamp(12px, 3cqw, 32px); margin-bottom: 16px; }
+.up-page .mem-view-nav span { font-size: 11px; margin-left: 6px; background: var(--sl-side); border-radius: 6px; padding: 1px 5px; }
+.up-page .mem-view-nav [aria-pressed=true] span, .up-tags .is-confirmed {
+  background: color-mix(in srgb, var(--sl-accent) 11%, transparent); color: var(--sl-accent);
+}
+.up-group { margin-top: 21px; }
+.up-page h3 { gap: 8px; }
+.up-page h3 a, .up-page .up-notice { font-size: 12px; color: var(--sl-accent); font-weight: 500; }
+.up-page small, .up-info, .up-note, .up-details { color: var(--sl-muted); font-size: 12px; font-weight: 400; }
+.up-group article { padding: 15px 0; border-top: 1px solid var(--sl-line); }
+.up-line, .up-actions, .up-tags, .up-info, .up-editbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.up-line, .up-editbar { justify-content: space-between; gap: 12px; }
+.up-line { align-items: flex-start; }
+.up-text { flex: 1 1 280px; min-width: 0; }
+.up-text p { margin: 6px 0; font-size: 14px; line-height: 1.65; white-space: pre-wrap; }
+.up-tags strong { margin-right: 3px; font-size: 13px; font-weight: 600; }
+.up-tags span { padding: 1px 7px; border-radius: 5px; font-size: 11px; background: var(--sl-side); color: var(--sl-muted); }
+.up-tags .is-inferred { color: #875510; background: #d99d2520; }
+:root[data-scheme='dark'] .up-tags .is-inferred { color: #f7c577; }
+.up-actions { gap: 4px; }
+.up-actions button:not(.ui-btn) { padding: 7px; border-radius: 7px; color: var(--sl-muted); display: inline-flex; }
+.up-actions button:not(.ui-btn):hover { background: var(--sl-hover); color: var(--sl-fg); }
+.up-actions button[aria-pressed=true]:not(.ui-btn), .up-info:hover { color: var(--sl-accent); }
+.up-actions button[aria-label="移除画像"]:hover:not(.ui-btn) { color: var(--sl-danger); }
+.up-info { display: inline-flex; vertical-align: middle; margin-right: 14px; gap: 3px; }
+.up-details, .up-editor, .up-page pre { padding: 14px; border-radius: 10px; margin-top: 12px; background: var(--sl-side); }
+.up-page pre { white-space: pre-wrap; font: inherit; line-height: 1.9; }
+.up-details h4 { color: var(--sl-fg-2); font-weight: 600; margin: 12px 0 4px; }
+.up-details time { font-variant-numeric: tabular-nums; }
+.up-page blockquote { margin: 7px 0; padding-left: 10px; border-left: 2px solid var(--sl-line-strong); color: var(--sl-fg-2); }
+.up-empty { display: grid; justify-items: center; gap: 8px; padding: 56px 10%; color: var(--sl-muted); text-align: center; }
+.up-empty strong { color: var(--sl-fg); font-weight: 600; font-size: 15px; }
+.up-editor { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); }
+.up-editor h3 { margin: 0; }
+.up-editor > input, .up-editor > textarea {
+  min-width: 0; width: 100%; padding: 9px 11px; border-radius: 8px;
+  background: var(--sl-panel); color: var(--sl-fg); border: 1px solid var(--sl-line); resize: vertical;
+}
+.up-editor > :is(input, textarea):focus { border-color: var(--sl-focus-line); }
+.up-editbar > div:first-child { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; font-size: 12px; }
+@container (max-width: 500px) {
+  .up-page { padding: 14px 12px; }
+  .up-page .mem-view-nav { gap: 15px; font-size: 12px; }
+  .up-page .up-line { gap: 5px; }
+  .up-actions { margin-left: auto; }
+}

@@ -7,6 +7,12 @@ import cc.ginpika.rukksh.ai.memory.store.MemoryCandidateStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryCandidateStore.CandidateRow;
 import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore;
 import cc.ginpika.rukksh.ai.memory.store.MemoryRevocationStore;
+import cc.ginpika.rukksh.ai.memory.store.MemoryItemStore.ItemRow;
+import cc.ginpika.rukksh.ai.memory.dto.MemoryViews;
+import cc.ginpika.rukksh.config.MemoryProps;
+import cc.ginpika.rukksh.config.ContextProps;
+import cc.ginpika.rukksh.shared.error.DomainException;
+import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.Optional;
 import org.slf4j.Logger;
@@ -35,6 +41,92 @@ public class UserProfileService {
     private final MemoryRevocationStore revocations;
     private final MemoryItemStore items;
     private final MemoryItemEmbeddingWriter embeddings;
+
+    public record Entry(long id, String title, String body, boolean confirmed, boolean recent, boolean pinned,
+                        long version, Long validUntil, long updatedAt, double confidence, int evidenceCount) {}
+    public record Overview(boolean enabled, List<Entry> entries, List<Long> selectedIds, String preview, int tokens) {}
+
+    /** 与新会话使用同一份选取规则。预览不跑向量检索、不改变热度、不记录快照。 */
+    public Overview overview(MemoryProps props, ContextProps context) {
+        var scope = MemoryExec.chat(null, null, null, null, false);
+        boolean enabled = props.isEnabled() && context.isInjectMemory();
+        var budget = new MemoryBudget(props);
+        var rows = items.activeProfiles(scope).stream().sorted(UserProfileSnapshot.ORDER).toList();
+        var selected = rows.stream().filter(row -> enabled && UserProfileSnapshot.eligible(scope, row))
+                .filter(budget::acceptProfile).toList();
+        var entries = rows.stream().map(row -> new Entry(row.id(), row.title(), row.body(),
+                UserProfileSnapshot.confirmed(row), UserProfileSnapshot.recent(row), row.pinned(),
+                row.version() == null ? 0 : row.version(), row.validUntil(), row.updatedAt(), row.confidence(),
+                (int) MemoryEvidence.references(row.sourceRefs()).stream().filter(ref -> ref.startsWith("chat_message:")).count())).toList();
+        return new Overview(enabled, entries, selected.stream().map(ItemRow::id).toList(),
+                UserProfileSnapshot.render(selected, Math.max(120, props.getBodyMaxChars())), budget.used());
+    }
+
+    private static void requireHuman() {
+        var actor = MemoryScopeCtx.get();
+        if (actor == null || !actor.human() || actor.identityOrInferred() != MemoryIdentity.REAL)
+            throw DomainException.forbidden("请由用户在记忆管理中确认画像");
+    }
+
+    private ItemRow current(long id, Long version) {
+        var row = items.findById(id).filter(UserProfileSnapshot::profile).filter(it -> it.userId() == null)
+                .orElseThrow(() -> DomainException.notFound("未找到画像条目"));
+        if (!MemoryViews.isActive(row) || version == null || version != (row.version() == null ? 0L : row.version()))
+            throw DomainException.conflict("画像已更新或失效，请刷新后重试");
+        return row;
+    }
+
+    // 到期清理按批次执行，先释放尚未清理的同一画像指纹，允许用户主动重新添加。
+    private Optional<ItemRow> matchingProfile(String fingerprint, String userId) {
+        return items.findByFingerprint(fingerprint).filter(row -> {
+            if (UserProfileSnapshot.profile(row) && java.util.Objects.equals(userId, row.userId())
+                    && "active".equals(row.status()) && row.validUntil() != null
+                    && row.validUntil() <= System.currentTimeMillis()) {
+                items.setStatus(row.id(), MemoryVocabulary.STATUS_EXPIRED);
+                return false;
+            }
+            return true;
+        });
+    }
+
+    @Transactional
+    public long save(Long id, Long version, String title, String body, Long until) {
+        requireHuman();
+        title = title == null || title.isBlank() ? null : title.strip();
+        body = body == null ? "" : body.strip();
+        if (body.isEmpty() || body.length() > 1200 || title != null && title.length() > 80)
+            throw DomainException.badRequest("请填写 1–1200 字的画像内容，标题最多 80 字");
+        if (until != null && until <= System.currentTimeMillis()) throw DomainException.badRequest("请选择未来的到期时间");
+        String fp = MemoryVocabulary.fingerprint("USER", null, null, "USER_PROFILE", "profile", body);
+        if (matchingProfile(fp, null).filter(it -> !java.util.Objects.equals(id, it.id())).isPresent())
+            throw DomainException.conflict("这条画像已存在，请编辑原条目");
+        long saved;
+        if (id == null) {
+            saved = items.insert(new MemoryItemStore.Ownership(null, "USER", "USER_PROFILE", "L1", null, null, null, null),
+                    new MemoryItemStore.Governance(null, "real", "explicit", until == null ? "long" : "normal", MemoryIdentity.REAL),
+                    "profile", title, body, 1.0, "manual", until, null);
+        } else {
+            var old = current(id, version);
+            items.confirmProfile(old, title, body, until, version);
+            if (!fp.equals(old.fingerprint())) block(old, "用户已更正画像");
+            saved = id;
+        }
+        candidates.findPendingByFingerprint(fp).ifPresent(c -> candidates.setStatus(c.id(), "approved"));
+        embeddings.complementAsync(saved);
+        return saved;
+    }
+
+    private void block(ItemRow row, String reason) {
+        revocations.add(row.id(), row.fingerprint(), reason, false);
+        candidates.findPendingByFingerprint(row.fingerprint()).ifPresent(c -> candidates.setStatus(c.id(), "rejected"));
+    }
+
+    @Transactional
+    public int exclude(long id, Long version) {
+        requireHuman();
+        current(id, version);
+        return revoke(id, "用户从画像移除并禁止自动重学");
+    }
 
     public UserProfileService(MemoryCandidateStore candidates, MemoryRevocationStore revocations,
                               MemoryItemStore items, MemoryItemEmbeddingWriter embeddings) {
@@ -187,6 +279,22 @@ public class UserProfileService {
                 || revocations.blocked(c.fingerprint())) {
             throw new IllegalStateException("证据不足（inferred），不可升级为正式画像");
         }
+        if ("profile".equals(c.scope())) {
+            var existing = matchingProfile(c.fingerprint(), c.userId()).orElse(null);
+            if (existing != null) {
+                if (!MemoryViews.isActive(existing) || !java.util.Objects.equals(existing.userId(), c.userId()))
+                    throw DomainException.conflict("已有画像状态已变化，请刷新后重试");
+                if (!UserProfileSnapshot.confirmed(existing)) {
+                    requireHuman();
+                    items.confirmProfile(existing, c.title() == null ? existing.title() : c.title(), c.body(),
+                            c.validUntil(), existing.version() == null ? 0L : existing.version());
+                    items.attachEvidence(existing.id(), c.evidenceRefs());
+                    embeddings.complementAsync(existing.id());
+                }
+                candidates.setStatus(candidateId, "approved");
+                return existing.id();
+            }
+        }
         if (directive) {
             var existing = items.findByFingerprint(c.fingerprint()).orElse(null);
             if (existing != null) {
@@ -216,7 +324,15 @@ public class UserProfileService {
     public int reject(long candidateId, String reason) {
         CandidateRow c = candidates.findById(candidateId)
                 .orElseThrow(() -> new IllegalArgumentException("候选不存在：" + candidateId));
+        if (!"pending".equals(c.status())) throw DomainException.conflict("候选状态已变化，请刷新后重试");
         candidates.setStatus(candidateId, "rejected");
+        if ("profile".equals(c.scope())) {
+            items.findByFingerprint(c.fingerprint())
+                    .filter(UserProfileSnapshot::profile)
+                    .filter(it -> java.util.Objects.equals(c.userId(), it.userId()) && MemoryViews.isActive(it))
+                    .filter(it -> !it.pinned() && !UserProfileSnapshot.confirmed(it))
+                    .ifPresent(it -> items.setStatus(it.id(), MemoryVocabulary.STATUS_REVOKED));
+        }
         revocations.add(null, c.fingerprint(), reason, false);
         return 1;
     }
@@ -227,7 +343,7 @@ public class UserProfileService {
         MemoryItemStore.ItemRow it = items.findById(itemId)
                 .orElseThrow(() -> new IllegalArgumentException("条目不存在：" + itemId));
         items.setStatus(itemId, MemoryVocabulary.STATUS_REVOKED);
-        revocations.add(itemId, it.fingerprint(), reason, false);
+        block(it, reason);
         return 1;
     }
 

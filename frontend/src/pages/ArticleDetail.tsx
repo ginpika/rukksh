@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useAsyncRead } from '../components/useAsyncRead'
+import { knowledgeError } from './knowledgeError'
+import { useCallback, useMemo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { articleDetail, loginUrlOf, type ArticleDetail } from '../api/client'
+import { articleDetail } from '../api/client'
 import TocRail, { type TocItem } from '../components/TocRail'
 import { useDashboardTabTitle } from './dashboard/dashboardContext'
 import './knowledge.css'
@@ -87,48 +89,13 @@ const MD = {
 
 /** 文档详情页：渲染 markdown 原文（data/article/{url}.md），左侧悬浮目录 */
 export default function ArticleDetailPage({ url }: { url: string }) {
-  const [doc, setDoc] = useState<ArticleDetail | null>(null)
+  const read = useCallback(() => articleDetail(url), [url])
+  const { data: doc, loading, error: err, retry } = useAsyncRead(read, { reportError: knowledgeError })
   useDashboardTabTitle(doc?.title)
-  const [loading, setLoading] = useState(true)
-  const [err, setErr] = useState<string | null>(null)
-  const [retry, setRetry] = useState(0)
   const [toc, setToc] = useState<TocItem[]>([])
-  const articleRef = useRef<HTMLElement>(null)
-
-  useEffect(() => {
-    let alive = true
-    setLoading(true)
-    setErr(null)
-    setDoc(null)
-    articleDetail(url)
-      .then((d) => {
-        if (alive) setDoc(d)
-      })
-      .catch((e: unknown) => {
-        if (!alive) return
-        const loginUrl = loginUrlOf(e)
-        if (loginUrl) {
-          window.location.assign(loginUrl)
-          return
-        }
-        setErr(e instanceof Error ? e.message : String(e))
-      })
-      .finally(() => {
-        if (alive) setLoading(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [url, retry])
-
-  /* 渲染完成后从正文 DOM 提取标题并分配锚点（不解析 markdown 源码，
-     天然避开代码块里的 # 行与行内语法；层级取自实际 h2/h3 元素） */
-  useEffect(() => {
-    const root = articleRef.current
-    if (!doc || !root) {
-      setToc([])
-      return
-    }
+  // Read the headings when React commits the Markdown body.
+  const articleRef = useCallback((root: HTMLElement | null) => {
+    if (!root) return
     const els = Array.from(root.querySelectorAll('h2, h3')) as HTMLHeadingElement[]
     els.forEach((el, i) => {
       el.id = `h-${i}`
@@ -140,7 +107,7 @@ export default function ArticleDetailPage({ url }: { url: string }) {
         text: (el.textContent ?? '').trim(),
       })),
     )
-  }, [doc])
+  }, [])
 
   /* 渲染用正文：剥离 front-matter / <!--more--> 后的 markdown */
   const body = useMemo(() => (doc ? preprocess(doc.markdown) : ''), [doc])
@@ -159,7 +126,7 @@ export default function ArticleDetailPage({ url }: { url: string }) {
         <div className="kn-alert" role="alert">
           <p>{err ?? '文章不存在或已被删除。'}</p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button type="button" className="kn-btn kn-btn--sm" onClick={() => setRetry(v => v + 1)}>重新读取</button>
+            <button type="button" className="kn-btn kn-btn--sm" onClick={retry}>重新读取</button>
             <a href="#/articles" className="kn-btn kn-btn--sm">返回文档列表</a>
           </div>
         </div>

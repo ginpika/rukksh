@@ -14,14 +14,3 @@ export function AgentAvatar({ agentId, name, avatar, working, stale = false, siz
       style={{ background: color, boxShadow: '0 0 0 2px var(--ui-card-fill, var(--c-bg))' }} />
   </span>
 }
-
-export function AgentRole({ role, color }: { role?: string | null; color?: string | null }) {
-  if (!role) return null
-  const accent = color && /^#[0-9a-f]{6}$/i.test(color) ? color : '#64748b'
-  return <span title={role} className="inline-block max-w-full truncate rounded-full px-2 py-0.5 text-xs font-medium leading-4"
-    style={{
-      background: `color-mix(in srgb, ${accent} 16%, transparent)`,
-      border: `1px solid color-mix(in srgb, ${accent} 36%, transparent)`,
-      color: `color-mix(in srgb, ${accent} 72%, var(--sl-fg, var(--c-fg)))`,
-    }}>{role}</span>
-}

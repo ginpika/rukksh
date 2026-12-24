@@ -164,14 +164,15 @@ export default function ExtractStep({ ctx, onAdvance, onBack }: Props) {
 
   /** 进入页面时回显：该 chunk 提交过知识提取则加载记录中的三元组（消歧标签照常评估，卡片只读） */
   useEffect(() => {
+    let active = true
     const epoch = ++historyEpoch.current
     getChunkExtraction(ctx.chunk.id)
       .then((rec) => {
-        if (epoch !== historyEpoch.current || !rec || rec.triples.length === 0) return
+        if (!active || epoch !== historyEpoch.current || !rec || rec.triples.length === 0) return
         return disambiguateTriples(rec.triples)
           .catch(() => [] as TripleEval[])
           .then((evals) => {
-            if (epoch !== historyEpoch.current || readRows().dirty) return
+            if (!active || epoch !== historyEpoch.current || readRows().dirty) return
             initializeRows(
               rec.triples.map((t, i) => ({
                 key: i,
@@ -192,7 +193,7 @@ export default function ExtractStep({ ctx, onAdvance, onBack }: Props) {
           window.location.assign(loginUrl)
         }
       })
-    return () => { historyEpoch.current++ }
+    return () => { active = false }
   }, [ctx.chunk.id, initializeRows, readRows, setHistory])
 
   /** 单条三元组重新评估（编辑/改名后） */

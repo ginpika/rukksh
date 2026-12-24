@@ -15,10 +15,7 @@ try {
   for (const { width, scheme } of [{ width: 1440, scheme: 'light' }, { width: 1440, scheme: 'dark' }, { width: 390, scheme: 'light' }, { width: 320, scheme: 'dark' }]) {
     const context = await browser.newContext({ viewport: { width, height: 1000 } })
     await context.addInitScript(mode => {
-      localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-        v: 4, themeId: 'old', schemeMode: mode, override: { seed: {} },
-        mono: { sidebar: false, hideChrome: false },
-      }))
+      localStorage.setItem('rukksh.appearance', mode)
     }, scheme)
     const page = await context.newPage()
     page.setDefaultTimeout(8000)

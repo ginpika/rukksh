@@ -163,11 +163,11 @@
 }
 
 /* Desktop frameless shell coordination: keep native macOS traffic lights & Windows buttons clear when maximized. */
-.df--frameless:not(.df--mac) .iw-window.is-maximized .iw-chrome {
+.df:not(.df--mac) .iw-window.is-maximized .iw-chrome {
   padding-right: 138px;
 }
 
-.df--frameless.df--mac:not(.df--fullscreen) .iw-window.is-maximized .iw-chrome {
+.df.df--mac:not(.df--fullscreen) .iw-window.is-maximized .iw-chrome {
   padding-left: 88px;
 }
 

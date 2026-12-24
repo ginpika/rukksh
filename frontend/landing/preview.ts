@@ -31,7 +31,7 @@ function ephemeralStorage(): Storage {
 for (const name of ['localStorage', 'sessionStorage']) {
   Object.defineProperty(window, name, { value: ephemeralStorage() })
 }
-localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'dark' }))
+localStorage.setItem('rukksh.appearance', 'dark')
 localStorage.setItem('rukksh.agent.lastSession', 'orbit')
 const site = { name: 'Rukksh', defaultName: 'Rukksh', customIcon: true, iconVersion: 'preview',
   iconUrl: new URL(icon, location.href).pathname }

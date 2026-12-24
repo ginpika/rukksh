@@ -24,9 +24,7 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
 await context.addInitScript(() => {
   window.__RUKKSH_LOCAL_TOKEN__ = 'fixture-desktop-token'
-  if (!localStorage.getItem('rukksh.theme.v4')) localStorage.setItem('rukksh.theme.v4', JSON.stringify({
-    v: 4, themeId: 'old', schemeMode: 'light', override: { seed: {} }, mono: { sidebar: false, hideChrome: false },
-  }))
+  if (!localStorage.getItem('rukksh.appearance')) localStorage.setItem('rukksh.appearance', 'light')
 })
 const page = await context.newPage()
 page.setDefaultTimeout(7000)
@@ -192,11 +190,8 @@ try {
   checks.push('in-app preview without new tabs or repeated image downloads, zoom/scroll/drag, Escape, keyboard reopen and focus restoration')
   checks.push('slow preview bundle shows an animated overlay on the image without visible text or layout shift')
 
-  for (const theme of ['old', 'endfield', 'bluearchive', 'astrolabe']) {
-    await page.evaluate(themeId => {
-      const state = JSON.parse(localStorage.getItem('rukksh.theme.v4'))
-      state.themeId = themeId; localStorage.setItem('rukksh.theme.v4', JSON.stringify(state))
-    }, theme)
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(mode => { localStorage.setItem('rukksh.appearance', mode) }, theme)
     await page.reload()
     await tab.click()
     await panel.getByRole('button', { name: '添加工作流档案' }).waitFor()
@@ -234,7 +229,7 @@ try {
     await page.setViewportSize({ width: 1440, height: 1000 })
   }
   assert.deepEqual(errors, [])
-  checks.push('all four themes, desktop/mobile overflow, field typography, reachable form actions')
+  checks.push('all light and dark modes, desktop/mobile overflow, field typography, reachable form actions')
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ checks, errors, requests: requests.length }, null, 2))
   console.log(JSON.stringify({ checks, errors, output }, null, 2))
 } finally { releasePreviewBundle(); await browser.close() }

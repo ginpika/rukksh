@@ -25,7 +25,7 @@ try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } })
   await context.addInitScript(() => {
     window.__RUKKSH_LOCAL_TOKEN__ = 'fixture-token'
-    localStorage.setItem('rukksh.theme.v4', JSON.stringify({ v: 4, themeId: 'old', schemeMode: 'light', override: { seed: {} }, mono: { sidebar: false, hideChrome: false } }))
+    localStorage.setItem('rukksh.appearance', 'light')
   })
   const page = await context.newPage()
   page.setDefaultTimeout(10000)

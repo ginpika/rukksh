@@ -12,7 +12,7 @@ import {
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { StatsBucket } from '../api/client'
-import { useThemeState } from '../theme/store'
+import { useAppearance } from '../appearance'
 
 /**
  * 统计页的按日 Token 趋势，按需注册 ECharts 组件以减少体积。
@@ -52,7 +52,7 @@ function axisLabel(v: number): string {
 export default function StatsTrendChart({ buckets }: { buckets: StatsBucket[] }) {
   const boxRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
-  const { scheme } = useThemeState()
+  const { scheme } = useAppearance()
 
   const option = useMemo<ECOption>(() => {
     const c = CHART_COLORS[scheme]
