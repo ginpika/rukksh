@@ -6,12 +6,13 @@
 
 *我想做一个会学习、有记忆、能和我一起工作的 AI 智能体。这个实验还在继续。*
 
+[![客户端发布流水线](https://github.com/ginpika/rukksh/actions/workflows/release.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/release.yml)
 [![Docker 构建与验证](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml)
 [![Docker AMD64 / ARM64](https://img.shields.io/badge/Docker-AMD64%20%2F%20ARM64-2496ED?logo=docker&logoColor=white)](#快速开始)
 
 [English](./README.md) · **简体中文**
 
-[为什么做 Rukksh？](#为什么做-rukksh) · [快速开始](#快速开始) · [从源码构建](#从源码构建)
+[为什么做 Rukksh？](#为什么做-rukksh) · [客户端与移动端](#客户端与移动端) · [快速开始](#快速开始) · [从源码构建](#从源码构建)
 
 </div>
 
@@ -25,6 +26,16 @@
 - 智能体怎样才能从经验中学习，越用越能帮上忙？
 
 我在 Rukksh 里探索这些问题，动手做，搞砸了再试，边做边学。
+
+## 客户端与移动端
+
+| 平台 | 分发方式 | 使用说明 |
+| --- | --- | --- |
+| **macOS** | [GitHub Releases](https://github.com/ginpika/rukksh/releases/latest)（`arm64` / `x64` `.dmg`） | 打开镜像将 `Rukksh.app` 拖入 `Applications`，支持内置本机后端与远程实例双模式。 |
+| **Windows** | [GitHub Releases](https://github.com/ginpika/rukksh/releases/latest)（`x64` 免安装 `.zip`） | **无需安装程序**，解压到任意目录后双击 `Rukksh.exe` 即可运行。 |
+| **Android** | Web PWA（无需 APK） | 使用 Android Chrome / Edge 访问你的 Rukksh 网页实例，通过菜单 **「添加到主屏幕 / 安装应用」** 或 **设置 → 实例站点** 直接安装到桌面。 |
+
+本地构建打包、代码签名密钥配置及自动化发版流程见 [docs/release-pipeline.md](./docs/release-pipeline.md)。
 
 ## 快速开始
 

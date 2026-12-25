@@ -51,4 +51,11 @@ powershell -ExecutionPolicy Bypass -File assemble-runtime.ps1
 npm run dev
 ```
 
-Windows 脚本支持 `-SkipFrontend` 和 `-SkipJre`，参数含义与 `.sh` 相同。
+Windows 脚本支持 `-SkipFrontend`、`-SkipJre` 和 `-BackendJar <path>`，参数含义与 `.sh` 相同。
+
+## 发布打包
+
+- macOS（生成 `.dmg` 与 `.sha256`）：在仓库根目录执行 `bash scripts/release/package-macos.sh`（或在 `desktop/` 执行 `npm run release:macos`）。
+- Windows（生成免安装便携 `.zip` 与 `.sha256`）：在仓库根目录执行 `powershell -ExecutionPolicy Bypass -File scripts/release/package-windows.ps1`（或在 `desktop/` 执行 `npm run release:windows`）。
+
+完整的三端 CI/CD 流水线、渐进式代码签名与 Android Web PWA 验收说明见 [docs/release-pipeline.md](../docs/release-pipeline.md)。

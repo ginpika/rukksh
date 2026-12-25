@@ -76,6 +76,7 @@ h2 { font-size: 32px; letter-spacing: -.04em; line-height: 1.2; font-weight: 590
 section p { margin: 18px 0; color: var(--muted); line-height: 1.7 }
 section a:not(.pill) { color: #a5d6ff }
 .source { width: fit-content; gap: 6px }
+.start-links { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center }
 .install { border-radius: 14px; border: 1px solid var(--border); background: #0e121a; padding: 14px 17px 18px }
 .install div { justify-content: space-between; font-size: 13px; margin-bottom: 12px; color: #acbcd4 }
 .install span, .install button { gap: 7px }
@@ -84,9 +85,19 @@ section a:not(.pill) { color: #a5d6ff }
 footer { border-top: 1px solid var(--border); padding: 28px 0 40px; gap: 23px; font-size: 14px }
 footer .brand { margin-right: auto; font-size: 17px }
 footer img { max-width: 29px }
-dialog { width: min(520px,93vw); background: #10151e; color: white; border: 1px solid #ffffff30; padding: 0; border-radius: 22px }
-dialog section { padding: 32px }
+dialog { width: min(560px,93vw); max-height: min(88dvh, 760px); overflow-y: auto; background: #10151e; color: white; border: 1px solid #ffffff30; padding: 0; border-radius: 22px }
+dialog section { position: relative; padding: 32px }
 dialog::backdrop { background: #03060acc; backdrop-filter: blur(8px) }
+.platforms { display: grid; gap: 10px; margin: 16px 0 18px }
+.platform-card {
+  display: block; border-radius: 14px; border: 1px solid var(--border); background: #0e121a;
+  padding: 13px 16px; transition: border-color .18s, background .18s;
+}
+a.platform-card:hover { border-color: #ffffff44; background: #141a26 }
+.platform-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 560; color: #f5f8ff }
+.platform-card__head span { display: inline-flex; align-items: center; gap: 8px }
+.platform-card p { margin: 6px 0 0; font-size: 13px; line-height: 1.55; color: var(--muted) }
+.dialog-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center }
 .icon { justify-content: center; color: var(--muted); width: 32px; height: 32px; border-radius: 8px }
 .icon:hover { background: #ffffff10; color: #fff }
 .icon svg { width: 17px }

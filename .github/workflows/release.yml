@@ -1,0 +1,659 @@
+name: Release Clients
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main, master]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'branding.json'
+      - 'desktop/**'
+      - 'scripts/**'
+      - 'frontend/index.html'
+      - 'frontend/public/sw.js'
+      - 'frontend/public/icon-*.png'
+      - 'frontend/public/apple-touch-icon.png'
+      - 'frontend/src/pwa/**'
+      - 'frontend/src/pages/settings/SiteSettingsPanel.tsx'
+      - 'frontend/src/shell/**'
+      - 'frontend/src/api/desktop.ts'
+      - 'backend/pom.xml'
+      - 'backend/src/main/java/cc/ginpika/rukksh/config/SiteSettingsService.java'
+      - 'backend/src/main/java/cc/ginpika/rukksh/web/controller/SiteSettingsController.java'
+      - 'backend/src/main/java/cc/ginpika/rukksh/web/desktop/**'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version tag (e.g. v0.2.0). Leave empty for a dry-run build.
+        required: false
+        default: ''
+        type: string
+      publish_release:
+        description: Publish artifacts to GitHub Releases (requires version)
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: Mark the GitHub Release as a prerelease
+        required: false
+        default: false
+        type: boolean
+      platforms:
+        description: Target platforms to build and verify
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - macos
+          - windows
+          - android-pwa
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      semver: ${{ steps.meta.outputs.semver }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      run_macos: ${{ steps.meta.outputs.run_macos }}
+      run_windows: ${{ steps.meta.outputs.run_windows }}
+      run_android_pwa: ${{ steps.meta.outputs.run_android_pwa }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+
+      - name: Run release script unit tests
+        run: node --test scripts/release/release-scripts.test.mjs
+
+      - name: Resolve release version and platform matrix
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA:0:7}"
+          should_publish="false"
+          is_prerelease="false"
+          platforms="${INPUT_PLATFORMS:-all}"
+
+          if [[ "$EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "tag" ]]; then
+            semver="$(node scripts/sync-version.mjs --print "$REF_NAME")"
+            release_tag="$REF_NAME"
+            should_publish="true"
+            platforms="all"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ -n "$INPUT_VERSION" ]]; then
+              semver="$(node scripts/sync-version.mjs --print "$INPUT_VERSION")"
+              release_tag="v$semver"
+              if [[ "$INPUT_PUBLISH" == "true" ]]; then
+                should_publish="true"
+              fi
+            else
+              if [[ "$INPUT_PUBLISH" == "true" ]]; then
+                echo "::error::publish_release=true requires a non-empty SemVer version input (e.g. v0.2.0)" >&2
+                exit 1
+              fi
+              semver="0.0.0-ci.$short_sha"
+              release_tag="ci-$short_sha"
+            fi
+          else
+            semver="0.0.0-pr.${PR_NUMBER:-0}.$short_sha"
+            release_tag="pr-${PR_NUMBER:-0}-$short_sha"
+          fi
+
+          if [[ "$INPUT_PRERELEASE" == "true" || "$semver" == *-* ]]; then
+            is_prerelease="true"
+          fi
+
+          run_macos="false"
+          run_windows="false"
+          run_android_pwa="false"
+          case "$platforms" in
+            all)
+              run_macos="true"
+              run_windows="true"
+              run_android_pwa="true"
+              ;;
+            macos) run_macos="true" ;;
+            windows) run_windows="true" ;;
+            android-pwa) run_android_pwa="true" ;;
+            *) echo "::error::Unknown platforms value: $platforms" >&2; exit 1 ;;
+          esac
+
+          {
+            echo "release_tag=$release_tag"
+            echo "semver=$semver"
+            echo "should_publish=$should_publish"
+            echo "is_prerelease=$is_prerelease"
+            echo "run_macos=$run_macos"
+            echo "run_windows=$run_windows"
+            echo "run_android_pwa=$run_android_pwa"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Release Plan"
+            echo "- **Tag**: \`$release_tag\` (SemVer \`$semver\`)"
+            echo "- **Publish GitHub Release**: \`$should_publish\` (prerelease=\`$is_prerelease\`)"
+            echo "- **Targets**: macOS (arm64 + x64 DMG)=\`$run_macos\`, Windows (x64 portable ZIP)=\`$run_windows\`, Android (Web PWA gate)=\`$run_android_pwa\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-core:
+    name: Build shared web frontend & backend JAR
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Sync version and branding
+        env:
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+        run: |
+          node scripts/sync-version.mjs "$SEMVER"
+          node scripts/brand-sync.mjs
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=60000; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
+
+      - name: Lint, test, and build frontend
+        working-directory: frontend
+        run: |
+          npm run lint
+          npm run build
+          npm run test:navigation
+          npm run test:dashboard
+          npm run test:chat
+          npm run test:web
+
+      - name: Verify backend architecture & PWA site settings tests
+        working-directory: backend
+        run: sh ./mvnw -B -Dtest=LayeringTest,SiteSettingsTest,SiteSettingsControllerTest test
+
+      - name: Package desktop backend fat JAR (with embedded frontend)
+        env:
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+        run: |
+          set -euo pipefail
+          (
+            cd backend
+            for attempt in 1 2 3; do
+              if sh ./mvnw -B -q -Daether.connector.http.retryHandler.count=5 -Pdesktop -DskipTests package; then
+                exit 0
+              fi
+              if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+              sleep $((attempt * 10))
+            done
+          )
+          slug="$(node -e 'console.log(require("./branding.json").slug)')"
+          jar="backend/target/${slug}-backend-${SEMVER}.jar"
+          test -s "$jar"
+          mkdir -p dist/core
+          cp "$jar" "dist/core/${slug}-backend.jar"
+
+      - name: Upload shared backend JAR
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rukksh-backend-jar
+          path: dist/core/*-backend.jar
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rukksh-frontend-dist
+          path: frontend/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  verify-android-pwa:
+    name: Verify Android Web PWA installability
+    needs: [prepare, build-core]
+    if: needs.prepare.outputs.run_android_pwa == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download shared backend JAR
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rukksh-backend-jar
+          path: dist/core
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rukksh-frontend-dist
+          path: frontend/dist
+
+      - name: Install Playwright driver for Chrome CDP verification
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/pw-runner
+          for attempt in 1 2 3; do
+            if npm --prefix /tmp/pw-runner install --no-save --no-audit --no-fund playwright; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            /tmp/pw-runner/node_modules/.bin/playwright install chromium
+          fi
+
+      - name: Run Android Web PWA CDP installability gate
+        env:
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+          RUKKSH_PLAYWRIGHT_DIR: /tmp/pw-runner
+        run: |
+          set -euo pipefail
+          slug="$(node -e 'console.log(require("./branding.json").slug)')"
+          node scripts/release/verify-android-pwa.mjs \
+            --jar "dist/core/${slug}-backend.jar" \
+            --expect-version "$SEMVER"
+
+      - name: Run frontend site & PWA UI browser check
+        env:
+          RUKKSH_PLAYWRIGHT_DIR: /tmp/pw-runner
+          RUKKSH_FRONTEND_DIST: ${{ github.workspace }}/frontend/dist
+        run: node frontend/tests/site-pwa-browser-check.mjs
+
+      - name: Write Android PWA verification summary
+        run: |
+          {
+            echo "### Android Web PWA Gate Passed"
+            echo "- Verified live \`/api/site/manifest.webmanifest\` & \`/manifest.webmanifest\` (standalone, 192/512 \`any\` + \`maskable\` PNGs)."
+            echo "- Verified Chrome CDP \`Page.getAppManifest\` & \`Page.getInstallabilityErrors\` = **0 errors** (default & custom site states) under Android 390×844 viewport."
+            echo "- Android users install directly from any Rukksh Web instance (**Add to Home screen / 安装应用**), no native APK required."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-macos:
+    name: Build macOS DMG (${{ matrix.arch }})
+    needs: [prepare, build-core]
+    if: needs.prepare.outputs.run_macos == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - arch: x64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download shared backend JAR
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rukksh-backend-jar
+          path: dist/core
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          key: macos-${{ matrix.arch }}
+
+      - name: Sync version and install desktop dependencies
+        env:
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+        run: |
+          set -euo pipefail
+          node scripts/sync-version.mjs "$SEMVER"
+          node scripts/brand-sync.mjs
+          for attempt in 1 2 3; do
+            if npm --prefix desktop ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=60000; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
+
+      - name: Assemble native macOS JRE & runtime
+        run: |
+          slug="$(node -e 'console.log(require("./branding.json").slug)')"
+          bash desktop/assemble-runtime.sh --backend-jar "dist/core/${slug}-backend.jar"
+
+      - name: Run desktop Rust & launcher tests
+        run: |
+          cargo test --manifest-path desktop/Cargo.toml --locked
+          node --test desktop/tests/launcher-ui.test.mjs desktop/tests/computer-browser.test.mjs
+
+      - name: Build, sign, verify, and package macOS DMG
+        env:
+          ARCH: ${{ matrix.arch }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          bash scripts/release/package-macos.sh \
+            --arch "$ARCH" \
+            --release-label "$RELEASE_TAG" \
+            --expect-version "$SEMVER" \
+            --output-dir dist/release
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: |
+            dist/release/*.dmg
+            dist/release/*.dmg.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows portable ZIP (x64)
+    needs: [prepare, build-core]
+    if: needs.prepare.outputs.run_windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download shared backend JAR
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rukksh-backend-jar
+          path: dist/core
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          key: windows-x64
+
+      - name: Sync version and install desktop dependencies
+        shell: pwsh
+        env:
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          node scripts/sync-version.mjs $env:SEMVER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/brand-sync.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            npm --prefix desktop ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=60000
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { exit 1 }
+            Start-Sleep -Seconds ($attempt * 10)
+          }
+
+      - name: Assemble native Windows JRE & runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $slug = (Get-Content branding.json -Raw | ConvertFrom-Json).slug
+          & powershell -ExecutionPolicy Bypass -File desktop/assemble-runtime.ps1 -BackendJar "dist/core/$slug-backend.jar"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run desktop Rust & launcher tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --manifest-path desktop/Cargo.toml --locked -- --skip window_capture::tests::selected_window_identity_unavailable_frame_and_close_are_checked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test desktop/tests/launcher-ui.test.mjs desktop/tests/computer-browser.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build, verify, and package Windows portable ZIP
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & powershell -ExecutionPolicy Bypass -File scripts/release/package-windows.ps1 `
+            -Arch x64 `
+            -ReleaseLabel $env:RELEASE_TAG `
+            -ExpectVersion $env:SEMVER `
+            -OutputDir dist/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows portable ZIP artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x64
+          path: |
+            dist/release/*.zip
+            dist/release/*.zip.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, build-core, verify-android-pwa, build-macos, build-windows]
+    if: >-
+      always() &&
+      needs.prepare.outputs.should_publish == 'true' &&
+      needs.build-core.result == 'success' &&
+      (needs.verify-android-pwa.result == 'success' || needs.verify-android-pwa.result == 'skipped') &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist/release
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt and release notes
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+          REPO_LOWER: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd dist/release
+          shopt -s nullglob
+          archives=(*.dmg *.zip)
+          if ((${#archives[@]} == 0)); then
+            echo "::warning::No desktop archive artifacts found for this release."
+          else
+            sha256sum "${archives[@]}" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          fi
+
+          product="$(node -e 'console.log(require("../../branding.json").displayName)')"
+          repo_lc="${REPO_LOWER,,}"
+          macos_arm64="${product}-${RELEASE_TAG}-macos-arm64.dmg"
+          macos_x64="${product}-${RELEASE_TAG}-macos-x64.dmg"
+          win_x64="${product}-${RELEASE_TAG}-windows-x64.zip"
+
+          cat > ../release-notes.md <<EOF
+          <!-- rukksh-auto-notes -->
+          ## ${product} ${RELEASE_TAG}
+
+          ### Desktop Clients / 桌面客户端
+          - **macOS (Apple Silicon / M 系列)**: \`${macos_arm64}\` — 打开 DMG 将 \`${product}.app\` 拖入 \`Applications\` 即可使用。
+          - **macOS (Intel)**: \`${macos_x64}\` — 适用于 x86_64 Mac，内置对应架构 JRE 与后端。
+          - **Windows (x64 免安装便携版)**: \`${win_x64}\` — **无需安装程序**，解压到任意目录后直接双击 \`${product}.exe\` 运行（数据保存在 \`%APPDATA%\`）。
+
+          > **说明（未配置正式证书时）**：若本次构建未配置 Apple Developer 公证凭据，macOS 首次打开可能提示“无法验证开发者”，可执行 \`xattr -dr com.apple.quarantine /Applications/${product}.app\` 或在“系统设置 → 隐私与安全性”中放行；Windows 首次运行如出现 SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+
+          ### Android (Web PWA · 无需 APK)
+          - Android 端直接通过浏览器将 Web 实例安装到桌面，无需下载原生 APK。
+          - 使用 **Android Chrome / Edge** 打开你的 ${product} Web 实例（HTTPS 或 localhost），点击浏览器菜单 **「⋮ → 添加到主屏幕 / 安装应用」**，或在应用内 **「设置 → 实例站点」** 一键安装。
+          - 本版本已通过自动化 Chrome CDP PWA 验收（\`Page.getAppManifest\` 与 \`Page.getInstallabilityErrors\` 均为 **0 错误**，完整支持 192/512 \`any\` 与 \`maskable\` 自适应图标及离线保护）。
+
+          ### Docker All-in-One
+          \`\`\`sh
+          docker run -d --name rukksh --init --restart unless-stopped --shm-size 256m \\
+            -p 127.0.0.1:18081:18081 -v rukksh-data:/data ghcr.io/${repo_lc}:${RELEASE_TAG}
+          \`\`\`
+
+          ### Checksums / 完整性校验
+          下载 \`SHA256SUMS.txt\` 后可执行 \`shasum -a 256 -c SHA256SUMS.txt\`（macOS/Linux）或 \`Get-FileHash\`（Windows）核对文件哈希。
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          retry() {
+            local max=$1; shift
+            local delay=5
+            for ((i = 1; i <= max; i++)); do
+              if "$@"; then return 0; fi
+              if ((i == max)); then return 1; fi
+              echo "::warning::Command failed (attempt $i/$max); retrying in ${delay}s: $*" >&2
+              sleep "$delay"
+              delay=$((delay * 2))
+            done
+          }
+
+          shopt -s nullglob
+          upload_files=(dist/release/*.dmg dist/release/*.zip dist/release/SHA256SUMS.txt)
+          prerelease_flag=()
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            prerelease_flag=(--prerelease)
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            existing_body="$(gh release view "$RELEASE_TAG" --json body --jq '.body // ""')"
+            if [[ -z "${existing_body//[[:space:]]/}" || "$existing_body" == *"<!-- rukksh-auto-notes -->"* ]]; then
+              retry 4 gh release edit "$RELEASE_TAG" \
+                --title "Rukksh $RELEASE_TAG" \
+                --notes-file dist/release-notes.md \
+                "${prerelease_flag[@]}"
+            else
+              echo "Preserving user-authored release title and notes for $RELEASE_TAG."
+            fi
+            if ((${#upload_files[@]} > 0)); then
+              retry 4 gh release upload "$RELEASE_TAG" "${upload_files[@]}" --clobber
+            fi
+          else
+            retry 4 gh release create "$RELEASE_TAG" \
+              "${upload_files[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Rukksh $RELEASE_TAG" \
+              --notes-file dist/release-notes.md \
+              "${prerelease_flag[@]}"
+          fi
+
+          echo "Published GitHub Release: \`$RELEASE_TAG\`" >> "$GITHUB_STEP_SUMMARY"

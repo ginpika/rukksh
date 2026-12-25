@@ -6,7 +6,13 @@ export type BeforeInstallPromptEvent = Event & {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
 }
 
-export type PwaPlatform = 'ios-safari' | 'macos-safari' | 'chromium' | 'other'
+export type PwaPlatform =
+  | 'android-chromium'
+  | 'android-other'
+  | 'ios-safari'
+  | 'macos-safari'
+  | 'chromium'
+  | 'other'
 
 export type PwaState = {
   desktopShell: boolean
@@ -21,9 +27,15 @@ export type PwaState = {
 function detectPlatform(): PwaPlatform {
   if (typeof navigator === 'undefined') return 'other'
   const ua = navigator.userAgent || ''
+  const isAndroid = /Android/i.test(ua)
   const isIOS = /iPad|iPhone|iPod/.test(ua)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
   const isSafari = /Safari/i.test(ua) && !/Chrome|CriOS|FxiOS|Edg|OPR|Android/i.test(ua)
+  if (isAndroid) {
+    return /Chrome|Chromium|Edg|EdgA|Brave|Opera|OPR|SamsungBrowser/i.test(ua)
+      ? 'android-chromium'
+      : 'android-other'
+  }
   if (isIOS && isSafari) return 'ios-safari'
   if (/Macintosh/i.test(ua) && isSafari) return 'macos-safari'
   if (/Chrome|Chromium|Edg|Brave|Opera|OPR/i.test(ua)) return 'chromium'

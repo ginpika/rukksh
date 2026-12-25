@@ -6,12 +6,13 @@
 
 *An ongoing experiment in building an AI agent that learns, remembers, and works alongside me.*
 
+[![Release Clients](https://github.com/ginpika/rukksh/actions/workflows/release.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/release.yml)
 [![Docker build and verify](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml)
 [![Docker AMD64 / ARM64](https://img.shields.io/badge/Docker-AMD64%20%2F%20ARM64-2496ED?logo=docker&logoColor=white)](#quick-start)
 
 **English** · [简体中文](./README-zh-CN.md)
 
-[Why Rukksh?](#why-rukksh) · [Quick start](#quick-start) · [Build from source](#build-from-source)
+[Why Rukksh?](#why-rukksh) · [Clients](#clients) · [Quick start](#quick-start) · [Build from source](#build-from-source)
 
 </div>
 
@@ -25,6 +26,16 @@ I started Rukksh because I wanted to build and maintain my own version of Codex.
 - How can an agent learn from experience and become more useful over time?
 
 Rukksh is where I explore these questions, build things, break things, and learn by doing.
+
+## Clients
+
+| Platform | Distribution | How to use |
+| --- | --- | --- |
+| **macOS** | [GitHub Releases](https://github.com/ginpika/rukksh/releases/latest) (`arm64` / `x64` `.dmg`) | Drag `Rukksh.app` into `Applications`. Supports both built-in local server mode and remote mode. |
+| **Windows** | [GitHub Releases](https://github.com/ginpika/rukksh/releases/latest) (`x64` portable `.zip`) | **No installer required** — unzip anywhere and double-click `Rukksh.exe`. |
+| **Android** | Web PWA (no APK required) | Open your Rukksh Web instance in Chrome / Edge and tap **Add to Home screen / Install app**, or install from **Settings → Instance Site**. |
+
+See [docs/release-pipeline.md](./docs/release-pipeline.md) for local packaging, code signing secrets, and release automation details.
 
 ## Quick start
 

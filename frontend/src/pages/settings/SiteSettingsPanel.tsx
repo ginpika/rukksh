@@ -59,6 +59,20 @@ function pwaStatusText(pwa: PwaState): { label: string; tone: 'accent' | 'neutra
       detail: '浏览器仅在 HTTPS 域名或 localhost 环境下开放 PWA 安装，请通过 HTTPS 反向代理或本机地址访问。',
     }
   }
+  if (pwa.platform === 'android-chromium') {
+    return {
+      label: 'Android 安装到桌面',
+      tone: 'neutral',
+      detail: '在 Android Chrome / Edge 中点击右上角菜单「⋮ → 添加到主屏幕 / 安装应用」即可将当前实例直接安装到桌面，无需下载 APK。',
+    }
+  }
+  if (pwa.platform === 'android-other') {
+    return {
+      label: 'Android 浏览器安装',
+      tone: 'neutral',
+      detail: '推荐使用 Android Chrome 或 Edge 访问当前站点，通过浏览器菜单「添加到主屏幕 / 安装应用」直接安装到桌面，无需下载 APK。',
+    }
+  }
   if (pwa.platform === 'ios-safari') {
     return {
       label: 'Safari 手动安装',
