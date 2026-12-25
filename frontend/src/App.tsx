@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeftToLine, Download, Settings as SettingsIcon } from 'lucide-react'
+import { ArrowLeftToLine, Download, Settings as SettingsIcon, UserRound } from 'lucide-react'
 import { loginUrlOf, logout, me, type SsoUser } from './api/client'
 import { isDesktopShell, backToLauncher, openDesktopHome } from './api/desktop'
 import { promptPwaInstall, usePwaState } from './pwa/pwaStore'
@@ -53,6 +53,7 @@ function UserMenu({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelId = useId()
   const pwa = usePwaState()
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string>()
 
   useEffect(() => {
     if (!open) return
@@ -71,16 +72,21 @@ function UserMenu({
   }, [open, onOpenChange])
 
   const name = user.nickname || user.username
-  const initial = name ? name[0].toUpperCase() : '?'
+  const avatarUrl = user.avatarUrl?.trim()
   const renderAvatar = (size: string, alt = name) =>
-    user.avatarUrl ? (
-      <img src={user.avatarUrl} alt={alt} className={`${size} shrink-0 rounded-full object-cover`} />
+    avatarUrl && avatarUrl !== failedAvatarUrl ? (
+      <img
+        src={avatarUrl}
+        alt={alt}
+        onError={() => setFailedAvatarUrl(avatarUrl)}
+        className={`${size} shrink-0 rounded-full object-cover`}
+      />
     ) : (
       <span
-        aria-hidden={alt === '' || undefined}
-        className={`${size} flex shrink-0 items-center justify-center rounded-full bg-fg/10 font-semibold text-fg`}
+        aria-hidden="true"
+        className={`${size} flex shrink-0 items-center justify-center rounded-full bg-fg/10 text-muted`}
       >
-        {initial}
+        <UserRound size={20} />
       </span>
     )
 

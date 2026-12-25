@@ -20,6 +20,7 @@ try {
       localStorage.setItem('rukksh.appearance', mode)
     }, variant)
     const errors = []
+    let failedAvatarRequests = 0
     const sessions = [{ id: 'home-session', title: '首页切换测试', generating: false }]
     let rows = [{ id: 1, role: 'user', content: '保留原来的会话' }, { id: 2, role: 'assistant', content: '历史回复' }]
     const page = await context.newPage()
@@ -28,13 +29,20 @@ try {
     await context.route('**/*', async route => {
       const request = route.request(), url = new URL(request.url()), p = url.pathname
       if (url.origin !== 'http://home-navigation.test') return route.abort()
+      if (p === '/missing-avatar.png') {
+        failedAvatarRequests++
+        return route.fulfill({ status: 404, body: '' })
+      }
       if (!p.startsWith('/api/')) {
         const file = path.resolve(dist, p === '/' ? 'index.html' : '.' + p)
         if (!file.startsWith(dist + path.sep)) return route.abort()
         try { return await route.fulfill({ path: file }) } catch { return route.fulfill({ status: 404, body: '' }) }
       }
       const json = data => route.fulfill({ json: data })
-      if (p === '/api/auth/me') return json({ id: 'fixture', username: 'fixture', nickname: '测试用户' })
+      if (p === '/api/auth/me') return json({
+        id: 'fixture', username: 'fixture', nickname: '测试用户',
+        avatarUrl: { light: '', dark: '  ', system: '/missing-avatar.png' }[variant],
+      })
       if (p === '/api/events/stream') return route.fulfill({ contentType: 'text/event-stream', body: '' })
       if (p === '/api/settings') return json({ models: [], defaultModelId: 'env', embedding: { mode: 'llm' }, rerank: { mode: 'off' } })
       if (p === '/api/sessions/home-session/agent-messages/42/conversation') return json({
@@ -64,6 +72,15 @@ try {
     await page.goto('http://home-navigation.test/#/')
     const current = page.locator('main.sl-chat__main')
     await current.waitFor()
+    const account = page.getByRole('button', { name: '用户', exact: true })
+    await account.locator('svg').waitFor()
+    assert.equal(await account.textContent(), '')
+    await account.click()
+    const identity = page.locator('.sl-agents__account-identity')
+    await identity.locator('svg').waitFor()
+    assert.equal(await identity.textContent(), '测试用户')
+    assert.equal(failedAvatarRequests, variant === 'system' ? 1 : 0)
+    await account.click()
     const draft = current.locator('.sl-chat__composer textarea')
     const button = name => current.getByRole('button', { name, exact: true })
     const history = async () => {
