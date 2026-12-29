@@ -37,14 +37,14 @@ test('dashboard route classification covers all dashboard tools and sub-pages wh
     '/memory', '/memory/profile', '/memory/ops', '/knowledge', '/articles', '/article/hello%20world',
     '/snapshots', '/snapshots/s1', '/graph', '/import', '/analyze',
     '/todos', '/todos/projects', '/todos/tasks', '/coding', '/workspace',
-    '/system', '/stats', '/settings', '/debug', '/browser/new-1', '/browser/live-tab-1',
+    '/stats', '/settings', '/debug', '/browser/new-1', '/browser/live-tab-1',
   ]) {
     assert.equal(isDashboardRoute(route), true, route)
   }
-  for (const route of ['/', '/search', '/agent-conversation', '/economy', '/groups', '/missing']) {
+  for (const route of ['/', '/search', '/agent-conversation', '/economy', '/groups', '/system', '/missing']) {
     assert.equal(isDashboardRoute(route), false, route)
   }
-  assert.equal(DASHBOARD_TOOLS.some(t => t.path === '/economy' || t.path === '/groups'), false)
+  assert.equal(DASHBOARD_TOOLS.some(t => t.path === '/economy' || t.path === '/groups' || t.path === '/system'), false)
 })
 
 test('opening pages creates unique tabs, updates query hrefs in place, and replaces new-agent tab on creation', () => {

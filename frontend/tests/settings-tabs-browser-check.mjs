@@ -25,12 +25,17 @@ try {
     await page.addInitScript(schemeMode => {
       localStorage.setItem('rukksh.appearance', schemeMode)
     }, scheme)
-    const errors = [], writes = []
+    const errors = [], writes = [], systemRequests = []
     let settings = [
-      option('RUKKSH_DB_PATH', 'server', 'SQLite 数据库', 'text', '/data/rukksh.db', { editable: false, source: 'launcher' }),
-      ...Array.from({ length: 12 }, (_, i) => option(`BROWSER_${i}`, 'browser', `浏览器参数 ${i}`, 'integer', '8')),
-      option('CONTEXT_EPHEMERAL_CHAT', 'context', '动态单聊上下文', 'boolean', 'false'),
-      option('MEMORY_TOP_K', 'memory', '自动注入的普通条目上限', 'integer', '6', { min: 0, max: 50 }),
+      option('RUKKSH_DB_PATH', 'server', 'SQLite 数据库', 'text', '/data/rukksh.db', { editable: false, source: 'launcher', hint: '由启动参数和数据卷决定。设置也保存于此数据库。' }),
+      option('LLM_API_FORMAT', 'server', '内置模型接口协议', 'choice', 'openai-chat-completions', { choices: ['openai-chat-completions', 'anthropic-messages', 'google-ai'], hint: '仅用于内置或环境变量模型。' }),
+      ...Array.from({ length: 12 }, (_, i) => option(`BROWSER_${i}`, 'browser', `浏览器参数 ${i}`, 'integer', '8', i === 0 ? { hint: '控制单个浏览器实例并发上限。' } : {})),
+      option('RUKKSH_CODING_ENABLED', 'coding', '启用编程 Agent', 'boolean', 'true', { hint: '控制编程工作台和相关执行能力。' }),
+      option('RUKKSH_CODING_MAX_MINUTES', 'coding', '单次运行时限（分钟）', 'integer', '30', { min: 1 }),
+      option('CONTEXT_EPHEMERAL_CHAT', 'context', '动态单聊上下文', 'boolean', 'false', { hint: '按当前任务动态装配上下文窗口。' }),
+      option('CONTEXT_MAX_TOOL_ROUNDS', 'context', '单轮最大工具往返次数', 'integer', '16', { min: 1, max: 100 }),
+      option('MEMORY_ENABLED', 'memory', '启用记忆', 'boolean', 'true', { hint: '控制记忆提炼、巩固和条目召回。' }),
+      option('MEMORY_TOP_K', 'memory', '自动注入的普通条目上限', 'integer', '6', { min: 0, max: 50, hint: '受保护条目另计，全部仍受 token 预算约束。' }),
     ]
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/*', async route => {
@@ -48,6 +53,10 @@ try {
       if (url.pathname === '/api/settings') return json({
         models: [], defaultModelId: 'env', embedding: { mode: 'llm' }, rerank: { mode: 'off' },
       })
+      if (url.pathname.startsWith('/api/system/')) {
+        systemRequests.push(url.pathname)
+        return json([])
+      }
       if (url.pathname === '/api/settings/deployment') {
         if (request.method() === 'PUT') {
           const changes = request.postDataJSON()
@@ -83,21 +92,36 @@ try {
         .map(a => a.finished.catch(() => {})))
     })
     const contentArea = page.locator('.sl-settings__content')
+    const navArea = page.locator('.sl-settings__navigation')
     const positions = () => page.locator('.sl-settings__tabs button:visible, .sl-settings__mobile-select:visible')
       .evaluateAll(items => items.map(item => {
         const { x, y, width, height } = item.getBoundingClientRect()
         return [x, y, width, height]
       }))
+    const navLayout = () => page.locator('.sl-settings__tabs button:visible, .sl-settings__mobile-select:visible')
+      .evaluateAll(items => {
+        const nav = document.querySelector('.sl-settings__navigation')
+        const scrollTop = nav ? nav.scrollTop : 0
+        return items.map(item => {
+          const { x, y, width, height } = item.getBoundingClientRect()
+          return [x, Math.round((y + scrollTop) * 10) / 10, width, height]
+        })
+      })
     const initialPositions = await positions()
+    const initialNavLayout = await navLayout()
     const initialContentWidth = await contentArea.evaluate(el => el.clientWidth)
     const pageColor = await page.locator('.sl-settings').evaluate(el => getComputedStyle(el).backgroundColor)
     assert.equal(await page.locator('.dash-tab.is-active').evaluate(el =>
       getComputedStyle(el, '::before').backgroundColor), pageColor, 'active tab flows into the settings page')
-    assert.ok(await page.locator('.sl-settings__navigation').evaluate((nav, bg) => {
+    assert.ok(await navArea.evaluate((nav, bg) => {
       const style = getComputedStyle(nav)
       return style.borderInlineEndWidth === '0px' && [bg, 'rgba(0, 0, 0, 0)'].includes(style.backgroundColor)
     }, pageColor), 'no colored sidebar or vertical divider')
-    assert.equal(initialPositions.length, desktop ? 13 : 1)
+    assert.equal(initialPositions.length, desktop ? 16 : 1)
+    if (desktop) {
+      assert.ok(initialPositions.every(([, , , h]) => h >= 37.5), `sidebar tabs must keep natural height (38px), got ${JSON.stringify(initialPositions.map(p => p[3]))}`)
+      assert.ok(await navArea.evaluate(el => el.scrollHeight > el.clientHeight), 'long sidebar scrolls naturally inside default window')
+    }
     assert.equal(await page.getByRole('tabpanel').count(), 1)
     if (desktop) {
       const sidebar = await tabs.boundingBox()
@@ -113,6 +137,22 @@ try {
     assert.equal(await page.getByRole('tabpanel').getAttribute('id'), 'settings-embedding')
     await selectPanel('部署')
     await page.getByText('/data/rukksh.db', { exact: false }).waitFor()
+    const fieldBoxes = await page.getByRole('tabpanel').locator('.sl-deploy__field').evaluateAll(els =>
+      els.map(el => {
+        const { x, y, width: w, height: h } = el.getBoundingClientRect()
+        return { x, y, w, h }
+      }),
+    )
+    assert.ok(fieldBoxes.length >= 14)
+    for (let i = 1; i < fieldBoxes.length; i += 1) {
+      assert.ok(
+        fieldBoxes[i].y >= fieldBoxes[i - 1].y + fieldBoxes[i - 1].h - 1,
+        `deployment fields must stack in a single vertical list: row ${i - 1}=${JSON.stringify(fieldBoxes[i - 1])} row ${i}=${JSON.stringify(fieldBoxes[i])}`,
+      )
+    }
+    if (process.env.RUKKSH_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.RUKKSH_SCREENSHOT_DIR, `deploy-list-${width}-${scheme}.png`), animations: 'disabled' })
+    }
     const saveBar = page.getByRole('tabpanel').locator('.sl-deploy__bar')
     const barColor = () => saveBar.evaluate(el => getComputedStyle(el).backgroundColor)
     const idleColor = await barColor()
@@ -140,7 +180,7 @@ try {
     assert.equal(await page.getByRole('tabpanel').getByRole('textbox', { name: 'SQLite 数据库' }).count(), 0)
     await selectPanel('上下文')
     assert.equal(await contentArea.evaluate(el => el.scrollTop), 0)
-    assert.deepEqual(await positions(), initialPositions, 'switching back to a short category leaves the menu in place')
+    assert.deepEqual(await navLayout(), initialNavLayout, 'switching back to a short category preserves sidebar geometry')
     const dynamic = page.getByRole('checkbox', { name: /动态单聊上下文/ })
     await dynamic.check()
     await page.getByText('1 项更改未保存').waitFor()
@@ -156,12 +196,15 @@ try {
     assert.deepEqual(writes, [{ CONTEXT_EPHEMERAL_CHAT: 'true' }])
     await selectPanel('记忆')
     assert.equal(await cap.inputValue(), '8', 'saving another tab leaves the memory draft intact')
+    if (process.env.RUKKSH_SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(process.env.RUKKSH_SCREENSHOT_DIR, `memory-list-${width}-${scheme}.png`), animations: 'disabled' })
+    }
     assert.equal(await page.getByRole('tabpanel').count(), 1)
     await selectPanel('设备信息')
     const sharing = name => page.getByRole('checkbox', { name, exact: true })
     await page.waitForFunction(() => document.querySelector('[aria-label="基本信息"]')?.checked)
     await page.getByText(/网页端 · Chrome/).waitFor()
-    assert.deepEqual(await positions(), initialPositions, 'async device preview does not move the menu')
+    assert.deepEqual(await navLayout(), initialNavLayout, 'async device preview does not move the menu')
     if (process.env.RUKKSH_SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(process.env.RUKKSH_SCREENSHOT_DIR, `client-info-${width}.png`) })
     }
@@ -172,11 +215,12 @@ try {
     const basicOffset = () => sharing('基本信息').evaluate(el =>
       el.getBoundingClientRect().top - el.closest('[role="tabpanel"]').getBoundingClientRect().top)
     const initialTop = await basicOffset()
+    const beforeTogglePositions = await positions()
     await sharing('连接 IP').check()
     await sharing('基本信息').uncheck()
     await page.getByText('连接 IP 由服务器补充', { exact: true }).waitFor()
     assert.equal(await basicOffset(), initialTop)
-    assert.deepEqual(await positions(), initialPositions, 'device setting changes keep navigation fixed')
+    assert.deepEqual(await positions(), beforeTogglePositions, 'device setting changes keep navigation fixed')
     await selectPanel('记忆')
     await selectPanel('设备信息')
     await page.waitForFunction(() => document.querySelector('[aria-label="连接 IP"]')?.checked)
@@ -189,7 +233,7 @@ try {
       await selectPanel('部署')
       assert.deepEqual(await positions(), maximized)
       await page.getByRole('button', { name: '还原窗口大小' }).click()
-      assert.deepEqual(await positions(), initialPositions)
+      assert.deepEqual(await navLayout(), initialNavLayout)
       await selectPanel('设备信息')
     }
     if (desktop) {
@@ -210,12 +254,13 @@ try {
       assert.equal((await positions()).length, 1)
       await page.setViewportSize({ width: 704, height })
       await tabs.waitFor()
-      const atBreakpoint = await positions()
-      assert.equal(atBreakpoint.length, 13)
+      const atBreakpoint = await navLayout()
+      assert.equal(atBreakpoint.length, 16)
       await tab('记忆').click()
-      assert.deepEqual(await positions(), atBreakpoint)
+      assert.deepEqual(await navLayout(), atBreakpoint)
       assert.equal(await cap.inputValue(), '8')
     }
+    assert.deepEqual(systemRequests, [], 'unused system tabs must stay lazy and not fire system API requests')
     assert.deepEqual(errors, [])
     await page.close()
     console.log(`${width}px: ${desktop ? 'left sidebar and keyboard tabs' : 'compact category select'}, one panel, drafts and saving passed`)

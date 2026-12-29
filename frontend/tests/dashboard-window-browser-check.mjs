@@ -345,6 +345,7 @@ try {
   await win.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
   assert.equal(await win.getByRole('link', { name: '经济', exact: true }).count(), 0)
   assert.equal(await win.getByRole('link', { name: '群聊', exact: true }).count(), 0)
+  assert.equal(await win.getByRole('link', { name: '系统', exact: true }).count(), 0)
 
   // Verify default floating window geometry (~60% width x ~80% height, centered, dark translucent backdrop).
   await win.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
@@ -358,7 +359,7 @@ try {
   assert.match(backdropBg, /^rgba\(0,\s*0,\s*0,\s*0\./, `expected dark translucent backdrop, got ${backdropBg}`)
   await page.screenshot({ path: path.join(output, '01-dashboard-overview-light.png'), animations: 'disabled' })
   const launcher = win.getByRole('navigation', { name: '工具入口' })
-  const labels = ['智能体', '记忆', '知识库', '项目与待办', 'IDE', '工作空间', '系统', '用量与统计', '系统设置', '调试']
+  const labels = ['智能体', '记忆', '知识库', '项目与待办', 'IDE', '工作空间', '用量与统计', '系统设置', '调试']
   assert.deepEqual(await launcher.getByRole('link').allTextContents(), labels)
   assert.equal(await launcher.locator('a svg').count(), labels.length)
   const checkGrid = async count => {
@@ -747,6 +748,8 @@ try {
   await quickMenu.getByText('未找到匹配的页面').waitFor()
   await quickMenu.getByRole('button', { name: '清空筛选' }).click()
   await quickMenu.getByRole('menuitem', { name: 'IDE' }).waitFor()
+  await filter.fill('观测台')
+  await quickMenu.getByRole('menuitem', { name: /^系统设置/ }).waitFor()
   await filter.fill('项目列表')
   await filter.press('Enter')
   await win.locator('.work-projects__row').click()
@@ -755,6 +758,8 @@ try {
   await projectLink.waitFor()
   await dashboardHome.click()
   await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
+  await filter.fill('观测台')
+  await quickMenu.getByRole('menuitem', { name: /^系统设置/ }).waitFor()
   await filter.fill('项目列表')
   await quickMenu.getByRole('menuitem', { name: /项目列表/ }).click()
   await projectLink.waitFor()

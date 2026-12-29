@@ -191,7 +191,8 @@ async function setupRoutes(context) {
     if (p.startsWith('/api/terminal/targets/') && p.endsWith('/files')) return json({ path: '.', entries: [{ name: 'frontend', dir: true, size: 0, modifiedAt: now }, { name: 'README.md', dir: false, size: 1024, modifiedAt: now }] })
     if (p.startsWith('/api/terminal/targets/') && p.endsWith('/shells')) return json([])
     if (p.startsWith('/api/terminal/commands')) return json([])
-    if (p === '/api/system/pulse') return json({ heartbeats: [], recentRuns: [] })
+    if (p === '/api/system/dashboard/pulse' || p === '/api/system/pulse') return json({ heartbeats: [], recentRuns: [] })
+    if (p === '/api/system/dashboard/stream') return route.fulfill({ contentType: 'text/event-stream', body: '' })
     if (p === '/api/system/tools') return json(systemTools)
     if (p === '/api/prompts') return json({ categories: [] })
     return json([])
@@ -317,15 +318,16 @@ try {
       await bindDlg.waitFor({ state: 'detached' })
       assert.equal(await page.locator('[data-internal-window]').isVisible(), true, 'Esc on WorkspaceBindDialog must not close InternalWindow')
 
-      // 7. SystemPanel -> Tools tab semantic badges + filter clear
-      await openTab(page, 'http://ui-r2.test/#/system')
-      await page.getByRole('button', { name: '工具', exact: true }).click()
-      await page.locator('.sys-tools-search input').waitFor()
+      // 7. Settings -> Tools tab semantic badges + filter clear
+      await openTab(page, 'http://ui-r2.test/#/settings')
+      await page.getByRole('tab', { name: '工具', exact: true }).click()
+      const toolSearch = page.getByLabel('筛选工具', { exact: true })
+      await toolSearch.waitFor()
       await page.screenshot({ path: path.join(output, '07-system-tools-dark.png'), animations: 'disabled' })
-      await page.locator('.sys-tools-search input').fill('workspace')
-      assert.equal(await page.locator('.sys-entry').count(), 1)
-      await page.locator('.sys-tools-search button[aria-label="清空筛选"]').click()
-      assert.equal(await page.locator('.sys-entry').count(), 3)
+      await toolSearch.fill('workspace')
+      assert.equal(await page.locator('.sl-sys__tool').count(), 1)
+      await page.locator('.sl-sys__search button[aria-label="清空筛选"]').click()
+      assert.equal(await page.locator('.sl-sys__tool').count(), 3)
     }
 
     // 8. Polished 404 Page (Light & Dark)

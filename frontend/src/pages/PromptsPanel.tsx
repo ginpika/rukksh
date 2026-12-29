@@ -9,11 +9,11 @@
  * 页面只做「编排」一件事：每个位是一条长条，自上而下的顺序就是拼装顺序；长条上从左到右依次是
  * 拖拽区、标题与信息（类型 + 生效版本）、「查看提示词」、省略号菜单。正文不铺在页面上，
  * 全部收进「查看提示词」窗口里读写；版本管理与说明收进「⋯」菜单。成员页用便签色区分内容，
- * 全局开发者选项沿用系统页的中性色。
+ * 全局开发者选项沿用系统设置的中性色。
  *
  * 所有写操作后端都返回最新全量视图，这里直接覆盖本地状态即可。
  *
- * <p><b>两处复用</b>：系统页（全局，开发者选项）与智能体内部页（按成员，见 {@code peerId}）——
+ * <p><b>两处复用</b>：系统设置（全局，开发者选项）与智能体内部页（按成员，见 {@code peerId}）——
  * 两者的数据结构完全一致，只是读写走的接口不同，于是编排 UI 只有这一份。
  */
 
@@ -45,7 +45,9 @@ import Toast from '../components/Toast'
 import { useConfirmDialog } from '../components/useConfirmDialog'
 import { Control } from '../components/ui'
 import { btnPrimary, btnQuiet, miniBtn } from '../components/buttonStyles'
+import { LoadState } from '../components/LoadState'
 import { Badge, Field, Note } from '../components/PageElements'
+import { Field as SettingsField, Panel } from '../components/SettingsFields'
 import { resetWindowStates, useDraftState, useRememberedState } from '../components/windowState'
 import { DraftNotice } from '../components/DraftNotice'
 
@@ -203,18 +205,21 @@ function NameDialog({
   slot,
   mode,
   editing,
+  settingsMode,
   onClose,
   onSubmit,
 }: {
   slot: PromptSlot
   mode: 'create' | 'rename'
   editing: PromptVersion | null
+  settingsMode?: boolean
   onClose: () => void
   onSubmit: (req: { name: string; content: string }) => Promise<void>
 }) {
   const rename = mode === 'rename'
   const [name, setName] = useState(editing?.name ?? `${slot.name} 副本`)
   const [busy, setBusy] = useState(false)
+  const DialogField = settingsMode ? SettingsField : Field
 
   const submit = async () => {
     if (!name.trim() || busy) return
@@ -234,7 +239,7 @@ function NameDialog({
       width={520}
     >
       <div className="flex flex-col gap-3.5">
-        <Field label="版本名">
+        <DialogField label="版本名">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -244,7 +249,7 @@ function NameDialog({
             placeholder="如 严谨助手 / 精简版"
             autoFocus
           />
-        </Field>
+        </DialogField>
         {!rename && (
           <p className="text-xs leading-relaxed text-hint">
             新版本将以当前生效正文起稿（不覆盖内置），保存后用「查看提示词」改它。
@@ -299,9 +304,15 @@ function MenuItem({
   )
 }
 
-function MenuLabel({ children }: { children: ReactNode }) {
+function MenuLabel({ children, settingsMode }: { children: ReactNode; settingsMode?: boolean }) {
   return (
-    <p className="px-2 pb-1 pt-2 text-2xs font-medium uppercase tracking-[0.18em] text-faint">
+    <p
+      className={
+        settingsMode
+          ? 'px-2 pb-1 pt-2 text-xs font-semibold text-muted'
+          : 'px-2 pb-1 pt-2 text-2xs font-medium uppercase tracking-[0.18em] text-faint'
+      }
+    >
       {children}
     </p>
   )
@@ -310,16 +321,19 @@ function MenuLabel({ children }: { children: ReactNode }) {
 /** 「⋯」菜单：点外部或 Esc 收起；面板贴着长条下沿右对齐 */
 function EllipsisMenu({
   open,
+  settingsMode,
   onToggle,
   onClose,
   children,
 }: {
   open: boolean
+  settingsMode?: boolean
   onToggle: () => void
   onClose: () => void
   children: ReactNode
 }) {
   const boxRef = useRef<HTMLDivElement>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -327,29 +341,42 @@ function EllipsisMenu({
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) onClose()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+      btnRef.current?.focus({ preventScroll: true })
     }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
     }
   }, [open, onClose])
 
   return (
     <div ref={boxRef} className="relative shrink-0">
       <button
+        ref={btnRef}
         type="button"
         aria-label="更多"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted transition hover:border-line-strong hover:text-fg"
+        className={
+          settingsMode
+            ? 'sl-sys-prompt__more'
+            : 'flex h-7 w-7 items-center justify-center rounded-full border border-line text-muted transition hover:border-line-strong hover:text-fg'
+        }
       >
         <Dots />
       </button>
       {open && (
-        <div className="prompt-more__menu absolute right-0 top-[calc(100%+6px)] z-20 w-[268px] rounded-xl border border-line bg-[var(--sl-panel,var(--c-bg))] p-1.5 shadow-[var(--sl-shadow-popover,var(--ui-e4))]">
+        <div
+          className={`prompt-more__menu absolute right-0 top-[calc(100%+6px)] z-20 w-[268px] border border-line bg-[var(--sl-panel,var(--c-bg))] p-1.5 shadow-[var(--sl-shadow-popover,var(--ui-e4))] ${
+            settingsMode ? 'rounded-lg' : 'rounded-xl'
+          }`}
+        >
           {children}
         </div>
       )}
@@ -363,6 +390,7 @@ function SlotBar({
   slot,
   tone,
   embedded,
+  settingsMode,
   reorderable,
   grabbing,
   dropTarget,
@@ -379,6 +407,7 @@ function SlotBar({
   slot: PromptSlot
   tone?: string
   embedded?: boolean
+  settingsMode?: boolean
   reorderable: boolean
   grabbing: boolean
   dropTarget: boolean
@@ -396,27 +425,100 @@ function SlotBar({
   const cur = effective(slot)
   const active = slot.versions.find((v) => v.id === slot.activeVersionId) ?? null
 
+  const pointerHandlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!reorderable) return
+      if ((e.target as HTMLElement).closest('button')) return // 按钮保持可点
+      if (e.button !== 0) return
+      e.preventDefault() // 别让按下变成选文字
+      e.currentTarget.setPointerCapture(e.pointerId)
+      onGrab()
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (grabbing) onGrabMove(e.clientX, e.clientY)
+    },
+    onPointerUp: () => {
+      if (grabbing) onRelease()
+    },
+    onPointerCancel: () => {
+      if (grabbing) onRelease()
+    },
+  }
+
+  const menuContent = (
+    <>
+      {!settingsMode && (
+        <>
+          <MenuLabel>说明</MenuLabel>
+          <p className="px-2 pb-1.5 text-xs leading-relaxed text-muted">{slot.description}</p>
+        </>
+      )}
+
+      <MenuLabel settingsMode={settingsMode}>生效版本</MenuLabel>
+      <MenuItem active={slot.activeVersionId == null} onClick={() => { setMenuOpen(false); onBind(null) }}>
+        {defaultLabel(slot)}
+      </MenuItem>
+      {slot.versions.map((v) => (
+        <MenuItem key={v.id} active={slot.activeVersionId === v.id} onClick={() => { setMenuOpen(false); onBind(v.id) }}>
+          {v.name}
+        </MenuItem>
+      ))}
+
+      <MenuLabel settingsMode={settingsMode}>版本管理</MenuLabel>
+      <MenuItem onClick={() => { setMenuOpen(false); onCreate() }}>+ 新建版本</MenuItem>
+      {active && <MenuItem onClick={() => { setMenuOpen(false); onRename(active) }}>重命名当前版本</MenuItem>}
+      {active && <MenuItem danger onClick={() => { setMenuOpen(false); onDelete(active) }}>删除当前版本</MenuItem>}
+    </>
+  )
+
+  if (settingsMode) {
+    return (
+      <div
+        data-slot-key={slot.key}
+        {...pointerHandlers}
+        className={`prompt-slot sl-sys-prompt__row${reorderable ? ' is-reorderable' : ''}${grabbing ? ' is-grabbing' : ''}${dropTarget ? ' is-drop-target' : ''}`}
+      >
+        <div className="sl-sys-prompt__lead">
+          {reorderable && (
+            <span title="按住拖动，调整它在上下文中的位置" className="prompt-slot__grip sl-sys-prompt__grip">
+              <Grip />
+            </span>
+          )}
+          <div className="sl-sys-prompt__body">
+            <div className="sl-sys-prompt__title">
+              <span className="sl-sys-prompt__name">{slot.name}</span>
+              <Badge tone={active ? 'accent' : 'default'}>{active ? '自定义' : defaultLabel(slot)}</Badge>
+              {active ? (
+                <span className="sl-sys-prompt__ver">{active.name}</span>
+              ) : slot.versions.length > 0 ? (
+                <span className="sl-sys-prompt__ver">共 {slot.versions.length} 个自建版本</span>
+              ) : null}
+            </div>
+            {slot.description && <p className="sl-sys-prompt__desc">{slot.description}</p>}
+          </div>
+        </div>
+        <div className="sl-sys-prompt__actions">
+          <button type="button" className={`prompt-slot__view ${miniBtn}`} disabled={busy} onClick={onView}>
+            查看提示词
+          </button>
+          <EllipsisMenu
+            open={menuOpen}
+            settingsMode
+            onToggle={() => setMenuOpen((v) => !v)}
+            onClose={() => setMenuOpen(false)}
+          >
+            {menuContent}
+          </EllipsisMenu>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
       data-slot-key={slot.key}
       /* 重排走 pointer 事件（不用 HTML5 DnD）：浏览器不参与拖放状态机，不会把页面卡在拖拽态 */
-      onPointerDown={(e) => {
-        if (!reorderable) return
-        if ((e.target as HTMLElement).closest('button')) return // 按钮保持可点
-        if (e.button !== 0) return
-        e.preventDefault() // 别让按下变成选文字
-        e.currentTarget.setPointerCapture(e.pointerId)
-        onGrab()
-      }}
-      onPointerMove={(e) => {
-        if (grabbing) onGrabMove(e.clientX, e.clientY)
-      }}
-      onPointerUp={() => {
-        if (grabbing) onRelease()
-      }}
-      onPointerCancel={() => {
-        if (grabbing) onRelease()
-      }}
+      {...pointerHandlers}
       className={`prompt-slot flex select-none items-center gap-2.5 rounded-xl border border-line py-2 pl-2 pr-2.5 transition ${tone ? `${tone} shadow-sm` : ''} ${
         grabbing ? 'cursor-grabbing opacity-60' : reorderable ? 'cursor-grab' : ''
       } ${reorderable ? 'touch-none' : ''} ${
@@ -449,23 +551,7 @@ function SlotBar({
         onToggle={() => setMenuOpen((v) => !v)}
         onClose={() => setMenuOpen(false)}
       >
-        <MenuLabel>说明</MenuLabel>
-        <p className="px-2 pb-1.5 text-xs leading-relaxed text-muted">{slot.description}</p>
-
-        <MenuLabel>生效版本</MenuLabel>
-        <MenuItem active={slot.activeVersionId == null} onClick={() => { setMenuOpen(false); onBind(null) }}>
-          {defaultLabel(slot)}
-        </MenuItem>
-        {slot.versions.map((v) => (
-          <MenuItem key={v.id} active={slot.activeVersionId === v.id} onClick={() => { setMenuOpen(false); onBind(v.id) }}>
-            {v.name}
-          </MenuItem>
-        ))}
-
-        <MenuLabel>管理</MenuLabel>
-        <MenuItem onClick={() => { setMenuOpen(false); onCreate() }}>+ 新建版本</MenuItem>
-        {active && <MenuItem onClick={() => { setMenuOpen(false); onRename(active) }}>重命名当前版本</MenuItem>}
-        {active && <MenuItem danger onClick={() => { setMenuOpen(false); onDelete(active) }}>删除当前版本</MenuItem>}
+        {menuContent}
       </EllipsisMenu>
     </div>
   )
@@ -473,8 +559,33 @@ function SlotBar({
 
 /* ---------------- 长条：代码控制的运行时素材 ---------------- */
 
-function RuntimeBar({ name, description, embedded }: { name: string; description: string; embedded?: boolean }) {
+function RuntimeBar({
+  name,
+  description,
+  embedded,
+  settingsMode,
+}: {
+  name: string
+  description: string
+  embedded?: boolean
+  settingsMode?: boolean
+}) {
   const [menuOpen, setMenuOpen] = useState(false)
+
+  if (settingsMode) {
+    return (
+      <div className="prompt-runtime sl-sys-prompt__row sl-sys-prompt__row--runtime">
+        <div className="sl-sys-prompt__body">
+          <div className="sl-sys-prompt__title">
+            <span className="sl-sys-prompt__name is-runtime">{name}</span>
+            <Badge>运行时</Badge>
+            <span className="sl-sys-prompt__ver">代码控制 · 固定位置</span>
+          </div>
+          {description && <p className="sl-sys-prompt__desc">{description}</p>}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="prompt-runtime note-tone-neutral flex items-center gap-2.5 rounded-xl border border-dashed border-line py-2 pl-2 pr-2.5">
@@ -544,11 +655,21 @@ type PromptApi = {
 }
 
 /**
- * 全局（系统 · 开发者选项）：维护文档→图谱流水线在用的那一套提示词。
+ * 全局（系统设置 · 开发者选项）：维护文档→图谱流水线在用的那一套提示词。
  */
-export default function PromptsPanel({ peerId, embedded = false }: { peerId?: string; embedded?: boolean } = {}) {
+export default function PromptsPanel({
+  peerId,
+  embedded = false,
+  variant = 'default',
+}: {
+  peerId?: string
+  embedded?: boolean
+  variant?: 'default' | 'settings'
+} = {}) {
+  const settingsMode = variant === 'settings' && !embedded
   const { confirm: confirmDelete, dialog: deleteConfirmDialog } = useConfirmDialog()
   const [data, setData] = useRememberedState<PromptsView | null>(`prompts:${peerId ?? 'system'}:data`, null)
+  const [loading, setLoading] = useState(!data)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useRememberedState(`prompts:${peerId ?? 'system'}:busy`, false)
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; msg: string } | null>(null)
@@ -623,7 +744,9 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
       if (!active) return
       setData(value)
       setError(null)
-    }, reason => { if (active) setError(errMsg(reason)) })
+    }, reason => { if (active) setError(errMsg(reason)) }).finally(() => {
+      if (active) setLoading(false)
+    })
     return () => { active = false }
   }, [api, setData, attempt])
 
@@ -642,27 +765,32 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
     }
   }
 
-  if (error) {
-    return (
-      <div className="flex flex-col gap-2">
-        <Note tone="warn">{error}</Note>
-        <button type="button" className={`${miniBtn} self-start`} onClick={() => setAttempt(value => value + 1)}>
-          重试
-        </button>
-      </div>
-    )
-  }
-  if (!data) {
-    return <p className={embedded ? 'ad-empty' : 'text-sm text-hint'} role="status">载入提示词…</p>
+  if (!settingsMode) {
+    if (error) {
+      return (
+        <div className="flex flex-col gap-2">
+          <Note tone="warn">{error}</Note>
+          <button type="button" className={`${miniBtn} self-start`} onClick={() => setAttempt(value => value + 1)}>
+            重试
+          </button>
+        </div>
+      )
+    }
+    if (!data) {
+      return <p className={embedded ? 'ad-empty' : 'text-sm text-hint'} role="status">载入提示词…</p>
+    }
   }
 
   /* 当前大类：选中的标签 → 首个（写操作后 data 会被整体替换，标签选择按 key 保持） */
-  const category = data.categories.find((c) => c.key === catKey) ?? data.categories[0]
-  if (!category) return <p className={embedded ? 'ad-empty' : 'text-sm text-muted'}>暂无提示词配置。</p>
+  const category = data?.categories.find((c) => c.key === catKey) ?? data?.categories[0] ?? null
   /* 全部提示词位：弹窗按 key 从这里派生最新快照 */
-  const allParts = data.categories.flatMap((c) => c.contexts).flatMap((c) => c.parts)
+  const allParts = data ? data.categories.flatMap((c) => c.contexts).flatMap((c) => c.parts) : []
   const viewerSlot = viewerKey ? (allParts.find((p) => p.key === viewerKey) ?? null) : null
   const dlgSlot = dlg ? (allParts.find((p) => p.key === dlg.slotKey) ?? null) : null
+
+  if (!settingsMode && !category) {
+    return <p className={embedded ? 'ad-empty' : 'text-sm text-muted'}>暂无提示词配置。</p>
+  }
 
   /** 抓起某条长条：记住来源与同一上下文内的合法落点 */
   const grab = (ctx: PromptContext, key: string) => {
@@ -729,6 +857,166 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
     })
   }
 
+  const dialogs = (
+    <>
+      {viewerSlot && (
+        <PromptViewer
+          slot={viewerSlot}
+          draftKey={`prompt:${peerId ?? 'system'}:${viewerSlot.key}:${viewerSlot.activeVersionId ?? 'builtin'}`}
+          onClose={() => setViewerKey(null)}
+          onSave={async (content) => {
+            try {
+              setData(await api.saveContent(viewerSlot.key, content))
+            } catch (e) {
+              notify('error', errMsg(e))
+              throw e
+            }
+          }}
+        />
+      )}
+
+      {dlgSlot && dlg && (
+        <NameDialog
+          slot={dlgSlot}
+          mode={dlg.mode}
+          settingsMode={settingsMode}
+          editing={
+            dlg.versionId
+              ? (dlgSlot.versions.find((v) => v.id === dlg.versionId) ?? null)
+              : null
+          }
+          onClose={() => setDlg(null)}
+          onSubmit={submitVersion}
+        />
+      )}
+
+      {deleteConfirmDialog}
+      <Toast message={toast?.msg ?? null} kind={toast?.kind} onClose={() => setToast(null)} />
+    </>
+  )
+
+  if (settingsMode) {
+    const hasRuntime = Boolean(category?.contexts.some(ctx => ctx.runtime.length > 0))
+    return (
+      <Panel
+        title="开发者选项"
+        meta={allParts.length > 0 ? <Badge>{allParts.length} 个提示词位</Badge> : undefined}
+      >
+        <p className="text-sm leading-relaxed text-muted">
+          管理文档分析、图谱抽取与入库等后台流水线的提示词版本与上下文拼装顺序。
+        </p>
+
+        <LoadState
+          label="流水线提示词"
+          loading={loading}
+          error={error}
+          hasData={!!data}
+          onRetry={() => {
+            setLoading(true)
+            setError(null)
+            setAttempt(value => value + 1)
+          }}
+        />
+
+        {data && !category && (
+          <div className="sl-sys__card">
+            <div className="sl-settings__empty">
+              <AppIcon name="terminal" size={24} />
+              <p className="font-semibold text-fg">暂无流水线提示词配置</p>
+              <p>当前实例未注册可编排的开发者提示词。</p>
+            </div>
+          </div>
+        )}
+
+        {data && category && (
+          <div className="sl-sys__stack">
+            {data.categories.length > 1 && (
+              <div className="sl-sys__pills" role="group" aria-label="提示词分类">
+                {data.categories.map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    className="sl-sys__pill"
+                    aria-pressed={category.key === c.key}
+                    onClick={() => setCatKey(c.key)}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {category.contexts.length === 0 ? (
+              <div className="sl-sys__card">
+                <div className="sl-settings__empty">
+                  <AppIcon name="terminal" size={24} />
+                  <p className="font-semibold text-fg">此分类暂无上下文</p>
+                  <p>当前分类下没有可配置的提示词上下文。</p>
+                </div>
+              </div>
+            ) : (
+              category.contexts.map((ctx) => (
+                <section key={ctx.key} className="sl-sys__card" aria-label={ctx.name}>
+                  <header className="sl-sys__card-head">
+                    <div className="sl-sys__card-title">
+                      <h3>{ctx.name}</h3>
+                      <span className="sl-sys__card-count">{ctx.parts.length} 个提示词位</span>
+                    </div>
+                    {ctx.parts.length > 1 && <Badge>可拖拽调整顺序</Badge>}
+                  </header>
+                  {ctx.description && <p className="sl-sys-prompt__ctx-desc">{ctx.description}</p>}
+
+                  {ctx.parts.map((slot) => (
+                    <SlotBar
+                      key={slot.key}
+                      slot={slot}
+                      settingsMode
+                      reorderable={ctx.parts.length > 1}
+                      grabbing={dragKey === slot.key}
+                      dropTarget={overKey === slot.key}
+                      busy={busy}
+                      onGrab={() => grab(ctx, slot.key)}
+                      onGrabMove={trackGrab}
+                      onRelease={() => releaseGrab(ctx)}
+                      onView={() => setViewerKey(slot.key)}
+                      onBind={(versionId) =>
+                        void run(
+                          () => api.bind(slot.key, versionId),
+                          versionId ? '已切换生效版本' : '已恢复默认提示词',
+                        )
+                      }
+                      onCreate={() => setDlg({ slotKey: slot.key, mode: 'create', versionId: null })}
+                      onRename={(v) => setDlg({ slotKey: slot.key, mode: 'rename', versionId: v.id })}
+                      onDelete={(v) => removeVersion(slot, v)}
+                    />
+                  ))}
+
+                  {ctx.runtime.map((rt) => (
+                    <RuntimeBar
+                      key={rt.key}
+                      name={rt.name}
+                      description={rt.description}
+                      settingsMode
+                    />
+                  ))}
+                </section>
+              ))
+            )}
+
+            {hasRuntime && (
+              <p className="sl-sys-prompt__footnote">
+                <AppIcon name="about" size={14} />
+                <span>标有「运行时」的条目由代码按协议自动填充，位置固定且不可拖拽。</span>
+              </p>
+            )}
+          </div>
+        )}
+
+        {dialogs}
+      </Panel>
+    )
+  }
+
   return (
     <div className={embedded ? 'ad-stack' : 'flex max-w-[900px] flex-col gap-5'}>
       {!embedded && <header className="flex flex-col gap-1.5">
@@ -748,10 +1036,10 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
       </header>}
 
       {/* 大类标签：提示词页是「系统级提示词 / 开发者选项」，智能体内部页是「系统级提示词 / 圆桌」 */}
-      {data.categories.length > 1 && (
+      {data && data.categories.length > 1 && (
         <div className={embedded ? 'ad-segments' : 'flex flex-wrap gap-1.5'} role="group" aria-label="提示词分类">
           {data.categories.map((c) => (
-            <CategoryTab key={c.key} active={category.key === c.key} onClick={() => setCatKey(c.key)} embedded={embedded}>
+            <CategoryTab key={c.key} active={category!.key === c.key} onClick={() => setCatKey(c.key)} embedded={embedded}>
               {c.name}
             </CategoryTab>
           ))}
@@ -759,10 +1047,10 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
       )}
 
       <div className={embedded ? 'ad-stack' : 'flex flex-col gap-6'}>
-        {peerId && category.description && <p className={embedded ? 'ad-hint' : 'text-xs leading-relaxed text-faint'}>{category.description}</p>}
-        {embedded && category.contexts.length === 0 && <p className="ad-empty">此分类暂无上下文。</p>}
+        {peerId && category?.description && <p className={embedded ? 'ad-hint' : 'text-xs leading-relaxed text-faint'}>{category.description}</p>}
+        {embedded && category?.contexts.length === 0 && <p className="ad-empty">此分类暂无上下文。</p>}
 
-        {category.contexts.map((ctx) => (
+        {category?.contexts.map((ctx) => (
           <section key={ctx.key} className={embedded ? 'ad-section' : 'flex flex-col gap-2.5'}>
             {/* 一个大类下多个上下文时才需要小标题；只有一个时描述已足够说明 */}
             {(embedded || category.contexts.length > 1) && (
@@ -803,42 +1091,11 @@ export default function PromptsPanel({ peerId, embedded = false }: { peerId?: st
         ))}
 
         {embedded ? (
-          category.contexts.some(ctx => ctx.runtime.length > 0) && <p className="ad-hint">虚线卡片会在运行时自动填充，顺序由代码固定。</p>
+          category?.contexts.some(ctx => ctx.runtime.length > 0) && <p className="ad-hint">虚线卡片会在运行时自动填充，顺序由代码固定。</p>
         ) : <Note>虚线灰块是代码控制的运行时素材，位置由 API 协议固定，不可拖拽。</Note>}
       </div>
 
-      {viewerSlot && (
-        <PromptViewer
-          slot={viewerSlot}
-          draftKey={`prompt:${peerId ?? 'system'}:${viewerSlot.key}:${viewerSlot.activeVersionId ?? 'builtin'}`}
-          onClose={() => setViewerKey(null)}
-          onSave={async (content) => {
-            try {
-              setData(await api.saveContent(viewerSlot.key, content))
-            } catch (e) {
-              notify('error', errMsg(e))
-              throw e
-            }
-          }}
-        />
-      )}
-
-      {dlgSlot && dlg && (
-        <NameDialog
-          slot={dlgSlot}
-          mode={dlg.mode}
-          editing={
-            dlg.versionId
-              ? (dlgSlot.versions.find((v) => v.id === dlg.versionId) ?? null)
-              : null
-          }
-          onClose={() => setDlg(null)}
-          onSubmit={submitVersion}
-        />
-      )}
-
-      {deleteConfirmDialog}
-      <Toast message={toast?.msg ?? null} kind={toast?.kind} onClose={() => setToast(null)} />
+      {dialogs}
     </div>
   )
 }

@@ -1,16 +1,17 @@
 import {
-  AppWindow, Archive, ArchiveRestore, Trash2, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AudioLines, Bot, Brain, Calendar, Camera, ChartNoAxesCombined,
+  Activity, AppWindow, Archive, ArchiveRestore, Trash2, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, AudioLines, Bot, Brain, Calendar, Camera, ChartNoAxesCombined,
   ChartNoAxesColumn, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
   CircleCheck, Cloud, CodeXml, Copy, Cpu, Crosshair, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText,
   Folder, FolderOpen, GitBranch, Globe, GripVertical, House, Image, Info, Layers,
   Lightbulb, Link, LoaderCircle, Maximize2, MessageCircle, MessageSquarePlus, Mic, Minimize2, Minus, Monitor, Moon, Network, Palette, PanelBottom, PanelsTopLeft, Pencil, Plus,
   RefreshCw, Search, Send, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Square, Sun, Terminal, Clock3, Play, Pause,
-  Undo2, Upload, UsersRound, Workflow, X, ZoomIn, ZoomOut,
+  Undo2, Upload, UsersRound, Workflow, Wrench, X, ZoomIn, ZoomOut,
   type LucideProps,
 } from 'lucide-react'
 
 // 仅静态导入使用中的图标；业务代码通过语义名调用，不依赖整库动态查找。
 const ICONS = {
+  activity: Activity,
   archive: Archive,
   unarchive: ArchiveRestore,
   trash: Trash2,
@@ -89,6 +90,7 @@ const ICONS = {
   import: Upload,
   table: UsersRound,
   flow: Workflow,
+  wrench: Wrench,
   close: X,
   'zoom-in': ZoomIn,
   'zoom-out': ZoomOut,

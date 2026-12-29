@@ -36,6 +36,8 @@ function SettingField({ field, models, edit, onEdit }: {
   const choices = modelChoices ? models.map(model => ({ value: model.id, label: model.name }))
     : field.choices.map(choice => ({ value: choice, label: choice }))
   const numeric = field.type === 'integer' || field.type === 'decimal'
+  const isBoolean = field.editable && field.type === 'boolean'
+  const isSelect = field.editable && (field.type === 'choice' || modelChoices)
   const hostPort = field.key === 'RUKKSH_HOST_PORT'
     ? window.location.port || (window.location.protocol === 'https:' ? '443' : '80') : null
   const active = hostPort ?? field.active
@@ -43,52 +45,80 @@ function SettingField({ field, models, edit, onEdit }: {
   const hintId = `${inputId}-hint`
   const locked = field.source === 'external' ? '由启动环境覆盖'
     : field.source === 'launcher' ? '由启动器管理' : '需要 SSO 管理员或本机权限'
+  const canReset = field.resettable || (field.editable && planned !== null) || edit === null
 
   return (
-    <div className={`sl-deploy__field${edit !== undefined ? ' is-edited' : ''}`}>
-      <label className="sl-settings-field__label" htmlFor={field.editable ? inputId : undefined}>{field.label}</label>
-      <code className="sl-deploy__env">{field.key}</code>
-      {field.editable ? (
-        field.type === 'boolean' ? (
-          <Switch
-            id={inputId}
-            size="sm"
-            checked={value === 'true'}
-            label={value === 'true' ? '开启' : '关闭'}
-            className="sl-deploy__toggle"
-            onChange={checked => onEdit(String(checked))}
-          />
-        ) : field.type === 'choice' || modelChoices ? (
-          <Select
-            id={inputId}
-            label={field.label}
-            ariaDescribedBy={hintId}
-            size="sm"
-            searchable={modelChoices && choices.length > 6}
-            searchPlaceholder="搜索模型…"
-            value={value}
-            onChange={next => onEdit(next)}
-            options={[
-              ...(modelChoices ? [{ value: '', label: '默认聊天模型' }] : []),
-              ...(value && !choices.some(choice => choice.value === value) ? [{ value, label: value }] : []),
-              ...choices,
-            ]}
-          />
-        ) : (
-          <input id={inputId} type={numeric ? 'number' : 'text'}
-            min={field.min ?? undefined} max={field.max ?? undefined} step={field.type === 'decimal' ? 'any' : numeric ? 1 : undefined}
-            required={numeric} value={value} aria-describedby={hintId} onChange={event => onEdit(event.target.value)} />
-        )
-      ) : <output className="sl-deploy__readonly">{active || '未设置'} <span>{locked}</span></output>}
-      <div id={hintId} className="sl-settings-field__hint">
-        {field.hint}
-        {field.pendingRestart && <span className="sl-deploy__pending">当前生效 {active || '未设置'} · 等待重启</span>}
+    <div className={`sl-deploy__field${isBoolean ? ' is-toggle' : ''}${edit !== undefined ? ' is-edited' : ''}`}>
+      <div className="sl-deploy__meta">
+        <div className="sl-deploy__title">
+          <label className="sl-deploy__label" htmlFor={field.editable ? inputId : undefined}>{field.label}</label>
+          <code className="sl-deploy__env">{field.key}</code>
+        </div>
+        <div id={hintId} className="sl-deploy__hint">
+          {field.hint}
+          {field.pendingRestart && <span className="sl-deploy__pending">当前生效 {active || '未设置'} · 等待重启</span>}
+        </div>
       </div>
-      {(field.resettable || (field.editable && planned !== null) || edit === null) && (
-        <button type="button" className={btnQuiet()} onClick={() => onEdit(edit === null ? undefined : null)}>
-          {edit === null ? '撤销重置' : '恢复默认'}
-        </button>
-      )}
+
+      <div className="sl-deploy__control">
+        {canReset && (
+          <button
+            type="button"
+            className={`${btnQuiet('ui-btn--sm')} sl-deploy__reset`}
+            onClick={() => onEdit(edit === null ? undefined : null)}
+          >
+            {edit === null ? '撤销重置' : '恢复默认'}
+          </button>
+        )}
+        {field.editable ? (
+          isBoolean ? (
+            <Switch
+              id={inputId}
+              size="sm"
+              checked={value === 'true'}
+              className="sl-deploy__toggle"
+              onChange={checked => onEdit(String(checked))}
+            />
+          ) : isSelect ? (
+            <Select
+              id={inputId}
+              label={field.label}
+              ariaDescribedBy={hintId}
+              size="sm"
+              align="end"
+              className="sl-deploy__select"
+              searchable={modelChoices && choices.length > 6}
+              searchPlaceholder="搜索模型…"
+              value={value}
+              onChange={next => onEdit(next)}
+              options={[
+                ...(modelChoices ? [{ value: '', label: '默认聊天模型' }] : []),
+                ...(value && !choices.some(choice => choice.value === value) ? [{ value, label: value }] : []),
+                ...choices,
+              ]}
+            />
+          ) : (
+            <input
+              id={inputId}
+              type={numeric ? 'number' : 'text'}
+              className={`sl-deploy__input${numeric ? ' is-numeric' : ''}`}
+              min={field.min ?? undefined}
+              max={field.max ?? undefined}
+              step={field.type === 'decimal' ? 'any' : numeric ? 1 : undefined}
+              required={numeric}
+              value={value}
+              aria-describedby={hintId}
+              spellCheck={false}
+              onChange={event => onEdit(event.target.value)}
+            />
+          )
+        ) : (
+          <output className="sl-deploy__readonly">
+            <code>{active || '未设置'}</code>
+            <span>{locked}</span>
+          </output>
+        )}
+      </div>
     </div>
   )
 }
@@ -154,9 +184,9 @@ export default function DeploymentPanels({ active, models }: { active: string; m
               {pending && <p className="sl-deploy__status" role="status">已保存。重启 rukksh 后应用变更。</p>}
               <fieldset className="sl-deploy__form" disabled={saving}>
                 {tab.groups.filter(group => tabFields.some(field => field.group === group)).map(group => (
-                  <fieldset className="sl-deploy__group" key={group}>
+                  <fieldset className={`sl-deploy__group${groupLabels[group] ? ' has-legend' : ''}`} key={group}>
                     {groupLabels[group] && <legend>{groupLabels[group]}</legend>}
-                    <div className="sl-deploy__grid">
+                    <div className="sl-deploy__list">
                       {tabFields.filter(field => field.group === group).map(field => (
                         <SettingField key={field.key} field={field} models={models} edit={drafts[field.key]}
                           onEdit={value => edit(field, value)} />

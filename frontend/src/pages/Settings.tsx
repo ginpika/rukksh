@@ -40,12 +40,17 @@ import { Field, Panel } from '../components/SettingsFields'
 import { DraftNotice } from '../components/DraftNotice'
 import { LoadState } from '../components/LoadState'
 import { resetWindowStates, useDraftState, useRememberedState } from '../components/windowState'
+import { useDashboardWindow } from './dashboard/dashboardContext'
+import PromptsPanel from './PromptsPanel'
 import SettingsTabs, { SettingsTabPanel, type SettingsTab } from './settings/SettingsTabs'
 import ClientSharingPanel from './settings/ClientSharingPanel'
 import DeploymentPanels from './settings/DeploymentPanels'
 import { deploymentTabs } from './settings/deploymentTabs'
 import SiteSettingsPanel from './settings/SiteSettingsPanel'
+import SystemObservatoryPanel from './settings/SystemObservatoryPanel'
+import SystemToolsPanel from './settings/SystemToolsPanel'
 import './settings/settings.css'
+import './settings/systemPanels.css'
 
 const SETTINGS_SECTIONS: SettingsTab[] = [
   { id: 'settings-models', text: '大模型', icon: 'sparkles', group: '模型与服务' },
@@ -57,8 +62,24 @@ const SETTINGS_SECTIONS: SettingsTab[] = [
   { id: 'settings-site', text: '实例站点', icon: 'site', group: '系统与数据' },
   { id: 'settings-client', text: '设备信息', icon: 'appearance-system', group: '系统与数据' },
   ...deploymentTabs.map(tab => ({ ...tab, group: '系统与数据' })),
-  { id: 'settings-danger', text: '危险操作', icon: 'alert', group: '系统与数据' },
+  { id: 'system-dashboard', text: '观测台', icon: 'activity', group: '运行与维护' },
+  { id: 'system-tools', text: '工具', icon: 'wrench', group: '运行与维护' },
+  { id: 'system-dev', text: '开发者选项', icon: 'terminal', group: '运行与维护' },
+  { id: 'settings-danger', text: '危险操作', icon: 'alert', group: '运行与维护' },
 ]
+
+function initialSettingsTab(href: string | undefined): string {
+  if (href) {
+    const queryIndex = href.indexOf('?')
+    if (queryIndex >= 0) {
+      const requested = new URLSearchParams(href.slice(queryIndex + 1)).get('tab')
+      if (requested && SETTINGS_SECTIONS.some(section => section.id === requested)) {
+        return requested
+      }
+    }
+  }
+  return SETTINGS_SECTIONS[0].id
+}
 
 const OPENAI_FORMAT: ModelApiFormat = 'openai-chat-completions'
 const ANTHROPIC_FORMAT: ModelApiFormat = 'anthropic-messages'
@@ -424,9 +445,10 @@ export default function Settings() {
 }
 
 function SettingsContent() {
+  const dashboard = useDashboardWindow()
   const contentRef = useRef<HTMLDivElement>(null)
-  const [activeTab, setActiveTab] = useState(SETTINGS_SECTIONS[0].id)
-  const [visitedTabs, setVisitedTabs] = useState(() => new Set([SETTINGS_SECTIONS[0].id]))
+  const [activeTab, setActiveTab] = useState(() => initialSettingsTab(dashboard?.activeHref))
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set([initialSettingsTab(dashboard?.activeHref)]))
   const [data, setData] = useRememberedState<SettingsView | null>('settings:data', null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [busy, setBusy] = useRememberedState('settings:busy', false)
@@ -1031,6 +1053,20 @@ function SettingsContent() {
               {activeTab === 'settings-client' && <ClientSharingPanel />}
             </SettingsTabPanel>
             <DeploymentPanels active={activeTab} models={data.models} />
+            <SettingsTabPanel id="system-dashboard" active={activeTab}>
+              {visitedTabs.has('system-dashboard') && (
+                <SystemObservatoryPanel
+                  active={activeTab === 'system-dashboard'}
+                  onNotice={(kind, msg) => setToast({ kind, msg })}
+                />
+              )}
+            </SettingsTabPanel>
+            <SettingsTabPanel id="system-tools" active={activeTab}>
+              {visitedTabs.has('system-tools') && <SystemToolsPanel />}
+            </SettingsTabPanel>
+            <SettingsTabPanel id="system-dev" active={activeTab}>
+              {visitedTabs.has('system-dev') && <PromptsPanel variant="settings" />}
+            </SettingsTabPanel>
             <SettingsTabPanel id="settings-danger" active={activeTab}>
               <Panel title="危险操作">
                 <p className="text-sm leading-relaxed text-muted">以下操作不可撤销，请谨慎执行。</p>

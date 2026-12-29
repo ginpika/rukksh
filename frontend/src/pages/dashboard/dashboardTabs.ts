@@ -109,15 +109,6 @@ export const DASHBOARD_TOOLS: readonly DashboardToolDef[] = [
     keywords: ['workspace', 'docker', 'ssh', 'shell', '运行环境', '文件'],
   },
   {
-    path: '/system',
-    href: '#/system',
-    label: '系统',
-    description: '全局观测台、实时心跳流、系统工具一览与开发者提示词',
-    icon: 'system',
-    group: 'system',
-    keywords: ['system', 'subconscious', '心跳', '观测', '工具', '执行记录'],
-  },
-  {
     path: '/stats',
     href: '#/stats',
     label: '用量与统计',
@@ -130,10 +121,14 @@ export const DASHBOARD_TOOLS: readonly DashboardToolDef[] = [
     path: '/settings',
     href: '#/settings',
     label: '系统设置',
-    description: '配置大模型端点、Embedding、Rerank、语音、绘图与部署项',
+    description: '配置大模型、Embedding、Rerank、语音绘图、部署项，以及观测台、系统工具与开发者选项',
     icon: 'settings',
     group: 'system',
-    keywords: ['settings', '模型', 'embedding', 'rerank', 'tts', 'comfyui', 'deepseek', '部署'],
+    keywords: [
+      'settings', 'system', 'subconscious',
+      '模型', 'embedding', 'rerank', 'tts', 'comfyui', 'deepseek', '部署',
+      '心跳', '观测', '观测台', '工具', '执行记录', '开发者选项', '提示词',
+    ],
   },
   {
     path: '/debug',

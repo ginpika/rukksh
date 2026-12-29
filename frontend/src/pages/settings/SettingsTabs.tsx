@@ -4,10 +4,11 @@ import { Select } from '../../components/Select'
 
 export type SettingsTab = { id: string; text: string; icon: AppIconName; group: string }
 
-export default function SettingsTabs({ items, active, onChange }: {
+export default function SettingsTabs({ items, active, onChange, label = '设置分类' }: {
   items: readonly SettingsTab[]
   active: string
   onChange: (id: string) => void
+  label?: string
 }) {
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let next: number
@@ -25,9 +26,9 @@ export default function SettingsTabs({ items, active, onChange }: {
   }
 
   return (
-    <nav className="sl-settings__navigation scrollbar-slim" aria-label="设置分类">
+    <nav className="sl-settings__navigation scrollbar-slim" aria-label={label}>
       <Select
-        label="设置分类"
+        label={label}
         size="sm"
         className="sl-settings__mobile-select"
         value={active}
@@ -36,7 +37,7 @@ export default function SettingsTabs({ items, active, onChange }: {
           value: item.id, label: item.text, group: item.group, icon: <AppIcon name={item.icon} />,
         }))}
       />
-      <div className="sl-settings__tabs" role="tablist" aria-label="设置分类" aria-orientation="vertical">
+      <div className="sl-settings__tabs" role="tablist" aria-label={label} aria-orientation="vertical">
         {items.map((item, index) => (
           <Fragment key={item.id}>
             {item.group !== items[index - 1]?.group && (

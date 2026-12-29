@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { tabs, agentConversationHref, browserRoute, routeFromHash } from './appRoutes.mjs'
 const NAV = tabs.DASHBOARD_TOOLS
 
-test('economy and standalone group chat routes are removed from navigation', () => {
-  for (const removed of ['/economy', '/economy/research', '/economy/database', '/economy/market', '/economy/stock', '/groups', '/collaboration', '/roundtable', '/workflow']) {
+test('economy, standalone group chat, and legacy system routes are removed from navigation', () => {
+  for (const removed of ['/economy', '/economy/research', '/economy/database', '/economy/market', '/economy/stock', '/groups', '/collaboration', '/roundtable', '/workflow', '/system']) {
     assert.equal(NAV.some(item => item.path === removed), false, removed)
     assert.equal(browserRoute(removed), null, removed)
   }
@@ -54,7 +54,7 @@ test('only home and message receipts are browser routes, even with query paramet
     assert.equal(browserRoute('#' + path + '?project=p'), null, path)
     assert.equal(browserRoute(path), null, path)
   }
-  for (const path of ['/subconscious', '/search', '/browser']) assert.equal(tabs.isDashboardRoute(path), false)
+  for (const path of ['/subconscious', '/system', '/search', '/browser']) assert.equal(tabs.isDashboardRoute(path), false)
 })
 
 test('conversation links preserve session and originating page details', () => {

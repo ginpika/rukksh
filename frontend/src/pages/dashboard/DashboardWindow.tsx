@@ -15,7 +15,6 @@ import Import from '../Import'
 import Snapshots from '../Snapshots'
 import Analyze from '../Analyze'
 import MultiAgent from '../MultiAgent'
-import SystemPanel from '../SystemPanel'
 import MemoryPanel from '../MemoryPanel'
 import MemoryPage from '../MemoryPage'
 import UserProfilePage from '../memory/UserProfilePage'
@@ -103,8 +102,6 @@ function renderDashboardPage(
       return <div data-page="snapshots"><Snapshots /></div>
     case '/multi-agent':
       return <div data-page="multi-agent"><MultiAgent /></div>
-    case '/system':
-      return <div data-page="system"><SystemPanel /></div>
     case '/stats':
       return <div data-page="stats"><Stats /></div>
     case '/settings':
