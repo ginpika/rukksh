@@ -1,8 +1,8 @@
 /** The everyday Rukksh surface. Existing specialist tools live in Dashboard. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { ArrowDown, Check, ChevronDown, CircleStop, Copy, History, MessageSquare, PanelLeftOpen, Paperclip, PenLine, Plus, Search, Trash2, X } from 'lucide-react'
-import { ApiError, branchSession, clearSessions, rewindSession, getChatAttachment, requestJson, createSession, getSettings, listMaPeers, listProjects, listSessions, sessionMessages, sessionPreviews, updateSessionConfig, type MaPeer, type Project, type ReasoningEffort, type SessionItem, type SessionMessage, type SettingsView } from '../../api/client'
+import { ArrowDown, Check, ChevronDown, CircleStop, Copy, Folder, FolderOpen, History, MessageSquare, PanelLeftOpen, Paperclip, PenLine, Plus, Search, Trash2, X } from 'lucide-react'
+import { ApiError, archiveSession, bindSessionProject, branchSession, clearSessions, deleteSession, pinSession, renameSession, rewindSession, getChatAttachment, requestJson, createSession, getSettings, listMaPeers, listProjects, listSessions, sessionMessages, sessionPreviews, updateSessionConfig, type MaPeer, type Project, type ReasoningEffort, type SessionItem, type SessionMessage, type SettingsView } from '../../api/client'
 import type { GroupView } from '../../api/groups'
 import { CORE_AGENT_ID, isCodingAgent, sortAgentPeers } from '../../api/agentRuntime'
 import { routeFromHash } from '../../shell/routes'
@@ -41,6 +41,9 @@ import ComposerModelPicker from './ComposerModelPicker'
 import HomeSearch from './HomeSearch'
 import { interactionTime } from './homeSearchModel'
 import HomeCreateDialog from './HomeCreateDialog'
+import HomeCreateProjectDialog from './HomeCreateProjectDialog'
+import HomeRenameSessionDialog from './HomeRenameSessionDialog'
+import { readSidebarView, writeSidebarView, type SidebarView } from './sidebarView'
 import ConfirmDialog from './ConfirmDialog'
 import { useChatConfirmation } from './useChatConfirmation'
 import GroupChatPane from './GroupChatPane'
@@ -178,6 +181,10 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const [explicitGroup, setExplicitGroup] = useState(Boolean(initialHashTarget.groupId || initialHashTarget.groupProject))
   const [lastHomeLocation, setLastHomeLocation] = useState(homeLocation)
   const [createAgentOpen, setCreateAgentOpen] = useState(false)
+  const [createProjectOpen, setCreateProjectOpen] = useState(false)
+  const [renamingSession, setRenamingSession] = useState<SessionItem | null>(null)
+  const [busySessionIds, setBusySessionIds] = useState<Set<string>>(() => new Set())
+  const [sidebarView, setSidebarView] = useState<SidebarView>(() => readSidebarView())
   const [groupModal, setGroupModal] = useState<null | { mode: 'create'; defaultProject: string } | { mode: 'edit'; group: GroupView }>(null)
   const [settings, setSettings] = useState<SettingsView | null>(null)
   const [settingsLoading, setSettingsLoading] = useState(true)
@@ -231,6 +238,12 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const [sessionsError, setSessionsError] = useState(false)
   const [messageError, setMessageError] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
+  const [toastAction, setToastAction] = useState<{ forToast: string; label: string; onClick: () => void } | null>(null)
+  const activeToastAction = toast && toastAction?.forToast === toast ? toastAction : null
+  const notifyWithAction = useCallback((message: string, action: { label: string; onClick: () => void }) => {
+    setToast(message)
+    setToastAction({ forToast: message, ...action })
+  }, [])
   const [confirmAction, actionDialog] = useChatConfirmation(JSON.stringify([
     occluded, activeMode, selectedGroupId, projectGroupTarget, sessionId, selectedAgentId,
   ]))
@@ -564,6 +577,53 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     requestAnimationFrame(() => taRef.current?.focus())
   }, [closeReader, selectIdentity, rememberPreferences, randomizeSlogan, messageError, drafts, attachmentDrafts, setNewOptions])
 
+  const startNewChatInProject = useCallback((projectId: string) => {
+    if (creatingRef.current) return
+    setCoding(null)
+    closeReader()
+    rememberPreferences()
+    setPanelOpen(false)
+    setEvidence(null)
+    setExplicitGroup(false)
+    setActiveMode('agent')
+    setProjectGroupTarget(null)
+    window.localStorage.removeItem(LAST_GROUP_KEY)
+    clearHomeHashQuery()
+    selectIdentity(null)
+    currentRef.current = null; requests.current.history++
+    const nextKey = newDraftKey(null)
+    restorePreferences(nextKey)
+    randomizeSlogan()
+    setNewOptions(prev => ({
+      ...prev,
+      [nextKey]: {
+        temporary: false,
+        project: projectId,
+        advanced: prev[nextKey]?.advanced,
+        autoCompact: prev[nextKey]?.autoCompact,
+      },
+    }))
+    setSessionId(null); setMsgs([]); setLoading(false); setMessageError(false)
+    setHistoryOpen(false); setQuery('')
+    followBottom.current = true; setAwayFromBottom(false)
+    window.localStorage.removeItem(LAST_SESSION_KEY)
+    setDrawerOpen(false)
+    requestAnimationFrame(() => taRef.current?.focus())
+  }, [closeReader, selectIdentity, rememberPreferences, restorePreferences, randomizeSlogan, setNewOptions])
+
+  const handleChangeSidebarView = useCallback((next: SidebarView) => {
+    setSidebarView(next)
+    writeSidebarView(next)
+    setHistoryOpen(false)
+    if (next === 'project' && activeMode === 'group') {
+      setExplicitGroup(false)
+      setActiveMode('agent')
+      setProjectGroupTarget(null)
+      window.localStorage.removeItem(LAST_GROUP_KEY)
+      clearHomeHashQuery()
+    }
+  }, [activeMode])
+
   const selectAgent = useCallback((id: string | null) => {
     if (creatingRef.current) return
     setCoding(null)
@@ -696,9 +756,9 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   }
   useEffect(() => {
     if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), 4500)
+    const timer = window.setTimeout(() => { setToast(null); setToastAction(null) }, activeToastAction ? 6500 : 4500)
     return () => window.clearTimeout(timer)
-  }, [toast])
+  }, [toast, activeToastAction])
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
   useEffect(() => {
     setActiveChatSession(!coding && activeMode === 'agent' && !occluded ? sessionId : null)
@@ -1120,6 +1180,212 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     setReader({ message, index })
   }, [])
 
+  const isSessionRunningNow = useCallback((session: SessionItem) => {
+    return session.generating || (session.id === sessionId ? live?.running : getLive(session.id)?.running) === true
+  }, [sessionId, live])
+
+  const runSessionAction = useCallback(async (id: string, task: () => Promise<void>) => {
+    if (busySessionIds.has(id)) return
+    setBusySessionIds(prev => {
+      const next = new Set(prev)
+      next.add(id)
+      return next
+    })
+    try {
+      await task()
+    } finally {
+      setBusySessionIds(prev => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+    }
+  }, [busySessionIds])
+
+  const handleTogglePinSession = useCallback((session: SessionItem) => {
+    const nextPinned = !session.pinned
+    void runSessionAction(session.id, async () => {
+      try {
+        const updated = await pinSession(session.id, nextPinned)
+        const pinned = updated?.pinned ?? nextPinned
+        const pinnedAt = updated && 'pinnedAt' in updated ? updated.pinnedAt : (pinned ? Date.now() : null)
+        sessionsRef.current = sessionsRef.current.map(item =>
+          item.id === session.id ? { ...item, ...updated, pinned, pinnedAt } : item,
+        )
+        setSessions(sessionsRef.current)
+      } catch (error) {
+        setToast(error instanceof ApiError && error.status === 409
+          ? '当前会话状态已变化，请稍后重试'
+          : (nextPinned ? '置顶会话失败，请稍后重试' : '取消置顶失败，请稍后重试'))
+        reloadSessions()
+      }
+    })
+  }, [runSessionAction, setToast, reloadSessions])
+
+  const handleSaveSessionRename = useCallback(async (session: SessionItem, nextTitle: string) => {
+    const updated = await renameSession(session.id, nextTitle)
+    const titleValue = updated?.title ?? nextTitle
+    sessionsRef.current = sessionsRef.current.map(item =>
+      item.id === session.id ? { ...item, ...updated, title: titleValue } : item,
+    )
+    setSessions(sessionsRef.current)
+    setRenamingSession(null)
+    setToast(`已重命名为「${titleValue}」`)
+  }, [setToast])
+
+  const handleMoveSessionToProject = useCallback((session: SessionItem, projectId: string) => {
+    if (!projectId || session.projectId === projectId) return
+    if (isSessionRunningNow(session)) {
+      setToast('正在回复中，请先停止后再切换项目')
+      return
+    }
+    const targetName = projects.find(p => p.id === projectId)?.name
+    void runSessionAction(session.id, async () => {
+      try {
+        await bindSessionProject(session.id, projectId)
+        sessionsRef.current = sessionsRef.current.map(item =>
+          item.id === session.id ? { ...item, projectId } : item,
+        )
+        setSessions(sessionsRef.current)
+        setToast(targetName ? `已移至项目「${targetName}」` : '已移至所选项目')
+        reloadSessions()
+      } catch (error) {
+        setToast(error instanceof ApiError && error.status === 409
+          ? '当前会话正在生成，请结束本轮后再切换项目'
+          : '移至项目失败，请稍后重试')
+        reloadSessions()
+      }
+    })
+  }, [isSessionRunningNow, projects, runSessionAction, setToast, reloadSessions])
+
+  const handleRemoveSessionFromProject = useCallback((session: SessionItem) => {
+    if (!session.projectId) return
+    if (isSessionRunningNow(session)) {
+      setToast('正在回复中，请先停止后再操作')
+      return
+    }
+    const previousName = projects.find(p => p.id === session.projectId)?.name
+    void runSessionAction(session.id, async () => {
+      try {
+        await bindSessionProject(session.id, null)
+        sessionsRef.current = sessionsRef.current.map(item =>
+          item.id === session.id ? { ...item, projectId: null } : item,
+        )
+        setSessions(sessionsRef.current)
+        setToast(previousName ? `已从项目「${previousName}」中移除` : '已从项目中移除')
+        reloadSessions()
+      } catch (error) {
+        setToast(error instanceof ApiError && error.status === 409
+          ? '当前会话正在生成，请结束本轮后再切换项目'
+          : '从项目中移除失败，请稍后重试')
+        reloadSessions()
+      }
+    })
+  }, [isSessionRunningNow, projects, runSessionAction, setToast, reloadSessions])
+
+  const restoreArchivedSession = useCallback((id: string, label: string, restorePinned: boolean) => {
+    void runSessionAction(id, async () => {
+      try {
+        let restored = await archiveSession(id, false)
+        if (restorePinned) {
+          restored = await pinSession(id, true)
+        }
+        if (restored?.id) {
+          sessionsRef.current = [restored, ...sessionsRef.current.filter(item => item.id !== restored.id)]
+          setSessions(sessionsRef.current)
+        }
+        reloadSessions()
+        setToast(`已恢复「${label}」`)
+      } catch {
+        setToast('恢复会话失败，请稍后重试')
+        reloadSessions()
+      }
+    })
+  }, [runSessionAction, reloadSessions, setToast])
+
+  const handleArchiveSession = useCallback((session: SessionItem) => {
+    if (isSessionRunningNow(session)) {
+      setToast('正在回复中，请先停止后再归档')
+      return
+    }
+    const label = sessionTitle(session)
+    const wasPinned = Boolean(session.pinned)
+    void runSessionAction(session.id, async () => {
+      try {
+        await archiveSession(session.id, true)
+        if (window.localStorage.getItem(LAST_SESSION_KEY) === session.id) {
+          window.localStorage.removeItem(LAST_SESSION_KEY)
+        }
+        sessionsRef.current = sessionsRef.current.filter(item => item.id !== session.id)
+        setSessions(sessionsRef.current)
+        setPreviews(prev => {
+          if (!(session.id in prev)) return prev
+          const next = { ...prev }
+          delete next[session.id]
+          return next
+        })
+        if (currentRef.current === session.id) {
+          newChat()
+        }
+        notifyWithAction(`已归档「${label}」`, {
+          label: '撤销',
+          onClick: () => restoreArchivedSession(session.id, label, wasPinned),
+        })
+      } catch (error) {
+        setToast(error instanceof ApiError && error.status === 409
+          ? '请先停止当前回复再归档会话'
+          : '归档会话失败，请稍后重试')
+        reloadSessions()
+      }
+    })
+  }, [isSessionRunningNow, runSessionAction, setToast, newChat, notifyWithAction, restoreArchivedSession, reloadSessions])
+
+  const handleDeleteSession = useCallback(async (session: SessionItem) => {
+    if (isSessionRunningNow(session)) {
+      setToast('正在回复中，请先停止后再删除')
+      return
+    }
+    const label = sessionTitle(session)
+    if (!await confirmAction({
+      title: '删除对话',
+      description: `删除「${label}」的所有消息和草稿？已关联的待办会保留。此操作无法撤销。`,
+      note: '已执行的外部操作不会撤销。',
+      confirmLabel: '确认删除对话',
+    })) return
+    await runSessionAction(session.id, async () => {
+      try {
+        await deleteSession(session.id)
+        clearLive(session.id)
+        composerPreferences.current.delete(session.id)
+        const key = sessionDraftKey(session.id)
+        setDrafts(prev => writeComposerDraft(prev, key, ''))
+        setAttachmentDrafts(prev => writeAttachmentDraft(prev, key, NO_FILES))
+        if (window.localStorage.getItem(LAST_SESSION_KEY) === session.id) {
+          window.localStorage.removeItem(LAST_SESSION_KEY)
+        }
+        sessionsRef.current = sessionsRef.current.filter(item => item.id !== session.id)
+        setSessions(sessionsRef.current)
+        setPreviews(prev => {
+          if (!(session.id in prev)) return prev
+          const next = { ...prev }
+          delete next[session.id]
+          return next
+        })
+        if (currentRef.current === session.id) {
+          newChat()
+        }
+        setToast(`已删除「${label}」`)
+        reloadSessions()
+      } catch (error) {
+        setToast(error instanceof ApiError && error.status === 409
+          ? '请先停止当前回复再删除会话'
+          : '删除对话失败，请稍后重试')
+        reloadSessions()
+      }
+    })
+  }, [isSessionRunningNow, setToast, confirmAction, runSessionAction, setDrafts, newChat, reloadSessions])
+
   const modalModels = useMemo(
     () => (settings?.models ?? []).map(model => ({ id: model.id, name: model.name })),
     [settings],
@@ -1139,13 +1405,17 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
       {narrow && sidebarOpen && <button type="button" className="sl-chat__scrim" tabIndex={-1} aria-label="关闭会话列表" onClick={closeSidebar} />}
       <aside className="sl-chat__side" id="rukksh-history" ref={sideRef} inert={!sidebarOpen || reader !== null} aria-label="会话导航" role={narrow && sidebarOpen ? 'dialog' : undefined} aria-modal={narrow && sidebarOpen ? true : undefined}>
         <AgentSidebar
+          sidebarView={sidebarView}
           mainAgent={mainAgent}
           agents={peers.filter(peer => peer.id !== CORE_AGENT_ID)}
           groups={groupChats.groups}
           projects={projects}
+          sessions={recentSessions}
+          sessionsError={sessionsError}
           activeMode={coding ? 'agent' : activeMode}
           selectedAgentId={coding ? (coding.agentId === CORE_AGENT_ID ? null : coding.agentId) : selectedAgentId}
           selectedGroupId={groupChats.activeGroupId ?? selectedGroupId}
+          currentProjectId={currentProject || null}
           previews={agentPreviews}
           sessionId={coding ? null : sessionId}
           avatarActivity={coding ? 'idle' : avatarActivity}
@@ -1155,24 +1425,40 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
           groupsError={groupChats.metaState === 'error'}
           isGroupRunning={group => group.running || groupChats.isGroupStreaming(group.id)}
           isGroupLocked={groupChats.isGroupLocked}
+          isSessionRunning={isSessionRunningNow}
+          isSessionBusy={id => busySessionIds.has(id)}
           disabled={creating}
           narrow={narrow}
+          sidebarOpen={sidebarOpen}
+          occluded={occluded}
           searchOpen={searchOpen}
+          onChangeSidebarView={handleChangeSidebarView}
           onOpenDashboard={() => openDashboard(DASHBOARD_HOME_HREF)}
           disableGroup={peers.length === 0}
           userSlot={userSlot?.(settings ?? (settingsLoading ? undefined : null))}
           onSelectAgent={selectAgent}
           onSelectGroup={selectGroup}
+          onSelectSession={openSession}
+          onNewChat={() => startNewChatInProject('')}
+          onNewProjectChat={startNewChatInProject}
+          onTogglePinSession={handleTogglePinSession}
+          onRenameSession={session => setRenamingSession(session)}
+          onMoveSessionToProject={handleMoveSessionToProject}
+          onRemoveSessionFromProject={handleRemoveSessionFromProject}
+          onArchiveSession={handleArchiveSession}
+          onDeleteSession={session => { void handleDeleteSession(session) }}
           onDeleteGroup={group => { void handleDeleteGroup(group) }}
           onOpenSearch={() => { setHistoryOpen(false); setDrawerOpen(false); setSearchOpen(true) }}
           onCreate={kind => {
             setHistoryOpen(false)
             setDrawerOpen(false)
-            if (kind === 'agent') setCreateAgentOpen(true)
+            if (kind === 'project') setCreateProjectOpen(true)
+            else if (kind === 'agent') setCreateAgentOpen(true)
             else setGroupModal({ mode: 'create', defaultProject: '' })
           }}
           onReload={() => { setPeersLoading(true); reloadPeers() }}
           onReloadGroups={() => { void groupChats.loadMeta() }}
+          onReloadSessions={reloadSessions}
           onClose={closeSidebar}
         />
       </aside>
@@ -1202,23 +1488,47 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
         ) : (<>
         <header className="sl-chat__header" data-tauri-drag-region>
           {narrow && <button ref={menuRef} type="button" className={`sl-chat__icon sl-chat__menubtn${sidebarOpen ? ' is-hidden' : ''}`} title="展开会话列表" aria-label="展开会话列表" aria-expanded={sidebarOpen} aria-controls="rukksh-history" onClick={() => { setHistoryOpen(false); setDrawerOpen(true) }}><PanelLeftOpen size={19} /></button>}
-          <button type="button" className="sl-chat__heading sl-chat__agent-heading" title="对话管理" aria-label="对话管理"
-            aria-haspopup="dialog" disabled={creating || loading || (!!sessionId && !title)}
-            onClick={() => { setHistoryOpen(false); setPanelOpen(true) }}>
-            {avatarBadge}
-            <span className="sl-chat__agent-title"><strong>{agentName}</strong><small>{busy ? '处理中…' : <>{projectName && `${projectName} · `}{title ? sessionTitle(title) : '新对话'}</>}</small></span>
-            {busy && <span className="sl-chat__running" aria-hidden="true" />}
-            <ChevronDown size={14} />
-          </button>
+          {sidebarView === 'project' ? (
+            <button
+              type="button"
+              className="sl-chat__heading sl-chat__agent-heading sl-chat__project-heading"
+              title={projectName ? `项目：${projectName} · 对话管理` : '对话管理'}
+              aria-label={projectName ? `项目：${projectName}，对话管理` : temporaryActive ? '临时对话，对话管理' : '未绑定项目，对话管理'}
+              aria-haspopup="dialog"
+              disabled={creating || loading || (!!sessionId && !title)}
+              onClick={() => { setHistoryOpen(false); setPanelOpen(true) }}
+            >
+              <span className={`sl-chat__project-badge${projectName ? ' is-bound' : ''}`} aria-hidden="true">
+                {projectName ? <FolderOpen size={narrow ? 15 : 16} /> : <Folder size={narrow ? 15 : 16} />}
+              </span>
+              <span className="sl-chat__agent-title">
+                <strong>{projectName || (temporaryActive ? '临时对话' : '未绑定项目')}</strong>
+                <small>{busy ? '处理中…' : (title ? sessionTitle(title) : '新对话')}</small>
+              </span>
+              {busy && <span className="sl-chat__running" aria-hidden="true" />}
+              <ChevronDown size={14} />
+            </button>
+          ) : (
+            <button type="button" className="sl-chat__heading sl-chat__agent-heading" title="对话管理" aria-label="对话管理"
+              aria-haspopup="dialog" disabled={creating || loading || (!!sessionId && !title)}
+              onClick={() => { setHistoryOpen(false); setPanelOpen(true) }}>
+              {avatarBadge}
+              <span className="sl-chat__agent-title"><strong>{agentName}</strong><small>{busy ? '处理中…' : <>{projectName && `${projectName} · `}{title ? sessionTitle(title) : '新对话'}</>}</small></span>
+              {busy && <span className="sl-chat__running" aria-hidden="true" />}
+              <ChevronDown size={14} />
+            </button>
+          )}
           <div className="sl-chat__headtools">
             {!sessionId ? <label className={`sl-memory-switch${temporary ? ' is-active' : ''}`}><input type="checkbox" checked={temporary} disabled={creating}
               onChange={e => {
                 const checked = e.target.checked
                 setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: checked, project: '', advanced: draftAdvanced, autoCompact: draftAutoCompact } }))
               }} /><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></label> : title?.memoryOff && <span className="sl-memory-switch is-active is-readonly"><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></span>}
-            <RukkshAppearanceButton />
-            <button ref={historyButtonRef} type="button" className="sl-chat__icon" title="历史对话" aria-label="历史对话" aria-expanded={historyOpen} aria-controls="rukksh-agent-history" onClick={() => { setHistoryOpen(!historyOpen); setQuery('') }}><History size={18} /></button>
+            {sidebarView === 'agent' && (
+              <button ref={historyButtonRef} type="button" className="sl-chat__icon" title="历史对话" aria-label="历史对话" aria-expanded={historyOpen} aria-controls="rukksh-agent-history" onClick={() => { setHistoryOpen(!historyOpen); setQuery('') }}><History size={18} /></button>
+            )}
             <button type="button" className="sl-chat__icon" title="新对话" aria-label="新对话" disabled={creating} onClick={newChat}><PenLine size={18} /></button>
+            <RukkshAppearanceButton />
           </div>
         </header>
         {lookup?.key === draftKey && !temporaryActive && !occluded && <ConversationHistoryDialog key={draftKey}
@@ -1252,7 +1562,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
             setSessions(sessionsRef.current)
             reloadSessions()
           }} />}
-        {historyOpen && <div ref={historyRef} className="sl-chat__historypanel" id="rukksh-agent-history" role="dialog" aria-label={`${agentName} 的历史对话`}>
+        {sidebarView === 'agent' && historyOpen && <div ref={historyRef} className="sl-chat__historypanel" id="rukksh-agent-history" role="dialog" aria-label={`${agentName} 的历史对话`}>
           <div className="sl-chat__historypanel-head">
             <span>与 {agentName} 的对话</span>
             <div className="sl-chat__historypanel-actions">
@@ -1375,7 +1685,28 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
           </div>}
           <div className="sl-chat__composearea">
             {awayFromBottom && !empty && <button type="button" className="sl-chat__jump" aria-label="回到最新消息" onClick={scrollToBottom}><ArrowDown size={15} /><span>最新消息</span></button>}
-            {toast && <div className={`sl-chat__toast${toast.includes('失败') || toast.includes('错误') ? ' is-error' : ''}`} role="status"><span>{toast}</span><button type="button" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14} /></button></div>}
+            {toast && (
+              <div className={`sl-chat__toast${toast.includes('失败') || toast.includes('错误') ? ' is-error' : ''}`} role="status">
+                <span>{toast}</span>
+                {activeToastAction && (
+                  <button
+                    type="button"
+                    className="sl-chat__toast-action"
+                    onClick={() => {
+                      const run = activeToastAction.onClick
+                      setToast(null)
+                      setToastAction(null)
+                      run()
+                    }}
+                  >
+                    {activeToastAction.label}
+                  </button>
+                )}
+                <button type="button" className="sl-chat__toast-close" aria-label="关闭提示" onClick={() => { setToast(null); setToastAction(null) }}>
+                  <X size={14} />
+                </button>
+              </div>
+            )}
             {changes.progress && (changes.progress.mode === 'INTERACTIVE' ? <button type="button" className="sl-code-progress"
               onClick={() => enterCoding(changes.progress?.repositoryId, changes.progress?.id)}>
               <AppIcon name="code" size={15} /> 编程 · {codingStatus(changes.progress)}
@@ -1488,6 +1819,25 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
           }
         }}
       />}
+      {!occluded && createProjectOpen && (
+        <HomeCreateProjectDialog
+          onCreated={created => {
+            setProjects(prev => [created, ...prev.filter(p => p.id !== created.id)])
+            setCreateProjectOpen(false)
+            startNewChatInProject(created.id)
+            setToast(`已创建项目「${created.name}」`)
+          }}
+          onClose={() => setCreateProjectOpen(false)}
+        />
+      )}
+      {!occluded && renamingSession && (
+        <HomeRenameSessionDialog
+          key={renamingSession.id}
+          session={renamingSession}
+          onSave={nextTitle => handleSaveSessionRename(renamingSession, nextTitle)}
+          onClose={() => setRenamingSession(null)}
+        />
+      )}
       {!occluded && createAgentOpen && (
         <HomeCreateDialog
           onCreated={peer => {

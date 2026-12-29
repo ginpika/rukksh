@@ -91,7 +91,28 @@ public final class ChatDtos {
     public record SessionItem(String id, String title, String modelId, String promptId, String agentId,
                               String projectId, Boolean showCot, Boolean contextTrace, Integer maxRounds,
                               Boolean showRounds, Boolean unread, boolean generating, String updatedAt, boolean memoryOff,
-                              long lastInteractionAt, boolean autoCompact) {
+                              long lastInteractionAt, boolean autoCompact,
+                              boolean pinned, Long pinnedAt, boolean archived, Long archivedAt) {
+        public SessionItem(String id, String title, String modelId, String promptId, String agentId,
+                           String projectId, Boolean showCot, Boolean contextTrace, Integer maxRounds,
+                           Boolean showRounds, Boolean unread, boolean generating, String updatedAt, boolean memoryOff,
+                           long lastInteractionAt, boolean autoCompact) {
+            this(id, title, modelId, promptId, agentId, projectId, showCot, contextTrace, maxRounds,
+                    showRounds, unread, generating, updatedAt, memoryOff, lastInteractionAt, autoCompact,
+                    false, null, false, null);
+        }
+    }
+
+    /** PUT /api/sessions/{id}/title 请求体：手动重命名会话 */
+    public record RenameRequest(String title) {
+    }
+
+    /** PUT /api/sessions/{id}/pin 请求体：置顶 / 取消置顶会话 */
+    public record PinRequest(Boolean pinned) {
+    }
+
+    /** PUT /api/sessions/{id}/archive 请求体：归档 / 取消归档会话 */
+    public record ArchiveRequest(Boolean archived) {
     }
 
     /** 会话配置（「…」菜单在该会话的选择）：modelId/promptId=null 回退设置页默认项；

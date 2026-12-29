@@ -306,10 +306,12 @@
 .sl-chat__send.is-stop:not(:disabled) { background: var(--sl-fg); color: var(--sl-bg); }
 .sl-chat__send.is-stop:not(:disabled):hover { background: var(--sl-fg-2); }
 .sl-chat__send.is-stop > svg { fill: currentColor; stroke: none; }
-.sl-chat__toast { position: absolute; z-index: 30; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: calc(100% - 32px); width: max-content; padding: 9px 12px 9px 14px; border: 1px solid var(--sl-line); border-left: 3px solid var(--sl-accent); border-radius: 10px; background: var(--sl-panel); color: var(--sl-fg); font-size: 13px; box-shadow: var(--sl-shadow-popover); }
+.sl-chat__toast { position: absolute; z-index: 30; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); width: max-content; padding: 9px 12px 9px 14px; border: 1px solid var(--sl-line); border-left: 3px solid var(--sl-accent); border-radius: 10px; background: var(--sl-panel); color: var(--sl-fg); font-size: 13px; box-shadow: var(--sl-shadow-popover); }
 .sl-chat__toast.is-error { border-left-color: var(--sl-danger); color: var(--sl-danger); background: var(--sl-danger-soft); border-color: color-mix(in srgb, var(--sl-danger) 28%, var(--sl-line)); }
-.sl-chat__toast button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: 6px; padding: 0; background: transparent; color: var(--sl-muted); cursor: pointer; transition: background 130ms ease, color 130ms ease; }
-.sl-chat__toast button:hover { background: var(--sl-hover); color: var(--sl-fg); }
+.sl-chat__toast .sl-chat__toast-close { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: 6px; padding: 0; background: transparent; color: var(--sl-muted); cursor: pointer; transition: background 130ms ease, color 130ms ease; }
+.sl-chat__toast .sl-chat__toast-close:hover { background: var(--sl-hover); color: var(--sl-fg); }
+.sl-chat__toast .sl-chat__toast-action { display: inline-flex; flex: none; align-items: center; justify-content: center; height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--sl-accent-soft); color: var(--sl-accent); font-size: 12.5px; font-weight: 550; cursor: pointer; transition: background 130ms ease, color 130ms ease; }
+.sl-chat__toast .sl-chat__toast-action:hover { background: color-mix(in srgb, var(--sl-accent) 18%, transparent); }
 .sl-chat__scrim { display: none; }
 @keyframes sl-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 @keyframes sl-banner-in {
@@ -383,6 +385,24 @@
 /* The header belongs to the selected Agent; conversations live in this small history panel. */
 .sl-chat__main { z-index: 0; }
 .sl-chat__agent-heading { grid-column: 2; grid-row: 1; justify-self: center; flex: none; min-width: 0; max-width: 280px; gap: 10px; }
+.sl-chat__project-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--sl-line);
+  border-radius: 9px;
+  background: var(--sl-side);
+  color: var(--sl-muted);
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.sl-chat__project-badge.is-bound {
+  border-color: color-mix(in srgb, var(--sl-accent) 28%, var(--sl-line));
+  background: color-mix(in srgb, var(--sl-accent) 10%, var(--sl-side));
+  color: var(--sl-accent);
+}
 .sl-chat__agent-title { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
 .sl-chat__agent-title strong { overflow: hidden; color: var(--sl-fg); font-size: 13px; font-weight: 600; text-overflow: ellipsis; }
 .sl-chat__agent-title small { overflow: hidden; color: var(--sl-muted); font-size: 10px; font-weight: 400; text-overflow: ellipsis; }
@@ -401,6 +421,7 @@
 .sl-chat__historypanel-list .sl-chat__group { margin-bottom: 14px; }
 @media (max-width: 760px) {
   .sl-chat__agent-heading { gap: 8px; }
+  .sl-chat__project-badge { width: 26px; height: 26px; border-radius: 8px; }
   .sl-chat__agent-title strong { font-size: 13px; }
   .sl-chat__historypanel { top: calc(var(--sl-chat-header-height) - 2px); right: 12px; width: min(350px, calc(100% - 24px)); max-width: calc(100% - 24px); max-height: calc(100% - var(--sl-chat-header-height) - 18px); }
   .sl-chat__historypanel-search { min-height: 44px; }

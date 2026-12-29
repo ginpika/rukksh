@@ -161,6 +161,10 @@ export type SessionItem = {
   generating: boolean
   lastInteractionAt?: number
   updatedAt: string | null
+  pinned?: boolean
+  pinnedAt?: number | null
+  archived?: boolean
+  archivedAt?: number | null
 }
 
 /** assistant 的一次思考分段：type=reasoning（普通思考，text=思考内容）|
@@ -617,6 +621,30 @@ export function bindSessionProject(id: string, projectId: string | null): Promis
   return requestJson<NewSession>(`/api/sessions/${encodeURIComponent(id)}/project`, {
     method: 'PUT',
     body: JSON.stringify({ projectId }),
+  })
+}
+
+/** 手动重命名单聊会话 */
+export function renameSession(id: string, title: string): Promise<SessionItem> {
+  return requestJson<SessionItem>(`/api/sessions/${encodeURIComponent(id)}/title`, {
+    method: 'PUT',
+    body: JSON.stringify({ title }),
+  })
+}
+
+/** 置顶 / 取消置顶单聊会话 */
+export function pinSession(id: string, pinned: boolean): Promise<SessionItem> {
+  return requestJson<SessionItem>(`/api/sessions/${encodeURIComponent(id)}/pin`, {
+    method: 'PUT',
+    body: JSON.stringify({ pinned }),
+  })
+}
+
+/** 归档 / 取消归档单聊会话 */
+export function archiveSession(id: string, archived: boolean): Promise<SessionItem> {
+  return requestJson<SessionItem>(`/api/sessions/${encodeURIComponent(id)}/archive`, {
+    method: 'PUT',
+    body: JSON.stringify({ archived }),
   })
 }
 /** 删除会话（连同其消息正本）；removed=一并删除的消息行数 */

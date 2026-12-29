@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS hub_session (
   scene_fork_enabled INTEGER,                 -- 可抛弃副本窗口开关：1=强制开，0=强制关，NULL=创作/RP项目自动开
   loaded_tools_json TEXT,                     -- 本会话已激活的延迟工具名有序 JSON 数组（跨轮/重启保持工具前缀稳定）
   routing_mode      TEXT,                     -- 群聊路由模式（auto|all|round_robin|mention；不再劫持 prompt_id）
+  pinned_at         INTEGER,                  -- 会话置顶时间（毫秒时间戳；NULL=未置顶）
+  archived_at       INTEGER,                  -- 会话归档时间（毫秒时间戳；NULL=未归档）
   created_at        INTEGER NOT NULL,
   updated_at        INTEGER
 );

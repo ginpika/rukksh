@@ -353,8 +353,8 @@ public class ChatController {
     }
 
     @GetMapping("/api/sessions")
-    public List<ChatDtos.SessionItem> sessions() {
-        return sessions.list();
+    public List<ChatDtos.SessionItem> sessions(@RequestParam(defaultValue = "false") boolean includeArchived) {
+        return sessions.list(includeArchived);
     }
 
     /** 最近正文的轻量预览：不打开会话，不清未读。 */
@@ -377,6 +377,27 @@ public class ChatController {
     public ChatDtos.NewSession bindProject(@PathVariable String id,
                                           @RequestBody(required = false) ChatDtos.ProjectBind req) {
         return sessions.setProject(id, req == null ? null : req.projectId());
+    }
+
+    /** 重命名单聊会话 */
+    @PutMapping("/api/sessions/{id}/title")
+    public ChatDtos.SessionItem renameSession(@PathVariable String id,
+                                              @RequestBody(required = false) ChatDtos.RenameRequest req) {
+        return sessions.rename(id, req == null ? null : req.title());
+    }
+
+    /** 置顶 / 取消置顶单聊会话 */
+    @PutMapping("/api/sessions/{id}/pin")
+    public ChatDtos.SessionItem pinSession(@PathVariable String id,
+                                           @RequestBody(required = false) ChatDtos.PinRequest req) {
+        return sessions.setPinned(id, req != null && Boolean.TRUE.equals(req.pinned()));
+    }
+
+    /** 归档 / 取消归档单聊会话 */
+    @PutMapping("/api/sessions/{id}/archive")
+    public ChatDtos.SessionItem archiveSession(@PathVariable String id,
+                                               @RequestBody(required = false) ChatDtos.ArchiveRequest req) {
+        return sessions.setArchived(id, req != null && Boolean.TRUE.equals(req.archived()));
     }
 
     /** 清空指定 Agent（缺省/builtin 为主 Agent）的全部单聊历史会话（跳过正在生成的会话） */

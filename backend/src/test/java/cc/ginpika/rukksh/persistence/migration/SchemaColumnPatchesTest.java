@@ -71,6 +71,10 @@ class SchemaColumnPatchesTest {
             patches.apply();
 
             assertNull(jdbc.queryForObject("SELECT auto_compact FROM hub_session WHERE id='old'", Integer.class));
+            assertTrue(columnsOf(connection, "hub_session").contains("pinned_at"));
+            assertTrue(columnsOf(connection, "hub_session").contains("archived_at"));
+            assertNull(jdbc.queryForObject("SELECT pinned_at FROM hub_session WHERE id='old'", Long.class));
+            assertNull(jdbc.queryForObject("SELECT archived_at FROM hub_session WHERE id='old'", Long.class));
             jdbc.update("UPDATE hub_session SET auto_compact=0 WHERE id='old'");
             assertTrue(columnsOf(connection, "term_target").contains("host_workdir"));
             assertEquals("已有工作空间", jdbc.queryForObject("SELECT name FROM term_target", String.class));

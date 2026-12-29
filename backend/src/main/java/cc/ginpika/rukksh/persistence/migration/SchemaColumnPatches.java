@@ -111,6 +111,8 @@ public class SchemaColumnPatches {
             new ColumnPatch("hub_session", "auto_compact", "INTEGER"),
             new ColumnPatch("hub_session", "loaded_tools_json", "TEXT"),
             new ColumnPatch("hub_session", "routing_mode", "TEXT"),
+            new ColumnPatch("hub_session", "pinned_at", "INTEGER"),
+            new ColumnPatch("hub_session", "archived_at", "INTEGER"),
             new ColumnPatch("token_usage", "cache_creation_tokens", "INTEGER"),
             new ColumnPatch("token_price", "cache_write_per_million", "TEXT"),
             /* Round 7 Memory v8：统一 graph_episode 事件回读列（与 memory_event 语义对齐，可空向后兼容） */

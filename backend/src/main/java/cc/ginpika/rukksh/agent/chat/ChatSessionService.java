@@ -91,9 +91,13 @@ public class ChatSessionService {
         this.tasks = tasks;
     }
 
-    /** 会话列表（最近在前）：带「此刻是否在生成」标记 */
+    /** 会话列表（最近在前）：带「此刻是否在生成」标记；默认不包含已归档会话 */
     public List<ChatDtos.SessionItem> list() {
-        return sessions.listWithActivity().stream()
+        return list(false);
+    }
+
+    public List<ChatDtos.SessionItem> list(boolean includeArchived) {
+        return sessions.listWithActivity(includeArchived).stream()
                 .map(item -> toItem(item.session(), live.isRunning(item.session().id()), item.lastInteractionAt()))
                 .toList();
     }
@@ -132,6 +136,58 @@ public class ChatSessionService {
         String pid = blankToNull(projectId);
         projectWorkflows.bind(hubId, pid);
         return new ChatDtos.NewSession(hubId, pid);
+    }
+
+    /** 手动重命名单聊会话（自动命名不会覆盖非空标题） */
+    @Transactional
+    public ChatDtos.SessionItem rename(String hubId, String title) {
+        HubRow row = requireSingleChatSession(hubId, "请使用群聊专用的编辑入口");
+        String clean = blankToNull(title);
+        if (clean == null) {
+            throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "会话名称不能为空");
+        }
+        if (clean.length() > 120) {
+            throw new DomainException(DomainException.ErrorKind.BAD_REQUEST, "会话名称最多 120 字");
+        }
+        sessions.rename(row.id(), clean);
+        return loadSessionItem(row.id());
+    }
+
+    /** 置顶 / 取消置顶单聊会话 */
+    @Transactional
+    public ChatDtos.SessionItem setPinned(String hubId, boolean pinned) {
+        HubRow row = requireSingleChatSession(hubId, "群聊暂不支持置顶操作");
+        if (pinned && row.archived()) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, "已归档会话无法置顶，请先取消归档");
+        }
+        sessions.setPinned(row.id(), pinned);
+        return loadSessionItem(row.id());
+    }
+
+    /** 归档 / 取消归档单聊会话（归档时拒绝正在生成中的会话并自动取消置顶） */
+    @Transactional
+    public ChatDtos.SessionItem setArchived(String hubId, boolean archived) {
+        HubRow row = requireSingleChatSession(hubId, "群聊暂不支持归档操作");
+        if (archived && live.isRunning(row.id())) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, "请先停止当前回复再归档会话");
+        }
+        sessions.setArchived(row.id(), archived);
+        return loadSessionItem(row.id());
+    }
+
+    private HubRow requireSingleChatSession(String hubId, String groupMessage) {
+        HubRow row = sessions.findById(hubId)
+                .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
+        if ("group".equals(row.mode()) || "multi-agent".equals(row.mode())) {
+            throw new DomainException(DomainException.ErrorKind.CONFLICT, groupMessage);
+        }
+        return row;
+    }
+
+    private ChatDtos.SessionItem loadSessionItem(String hubId) {
+        var activity = sessions.findActivityById(hubId)
+                .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
+        return toItem(activity.session(), live.isRunning(hubId), activity.lastInteractionAt());
     }
 
     /**
@@ -201,7 +257,7 @@ public class ChatSessionService {
     public ChatDtos.SessionsCleared clearByAgent(String agentId) {
         String targetOwner = ownerOf(agentId);
         List<HubRow> candidates = sessions.listAll().stream()
-                .filter(row -> targetOwner.equals(ownerOf(row.agentId())))
+                .filter(row -> !row.archived() && targetOwner.equals(ownerOf(row.agentId())))
                 .toList();
         List<String> deletedIds = new ArrayList<>();
         List<String> reserved = new ArrayList<>();
@@ -395,7 +451,7 @@ public class ChatSessionService {
         return new ChatDtos.SessionItem(row.id(), row.title(), row.modelId(), row.promptId(), row.agentId(),
                 row.projectId(), row.showCot(), row.contextTrace(), 0, row.showRounds(),
                 row.unread(), generating, iso(row.updatedAt() != null ? row.updatedAt() : row.createdAt()), row.memoryOff(),
-                lastInteractionAt, row.autoCompact());
+                lastInteractionAt, row.autoCompact(), row.pinned(), row.pinnedAt(), row.archived(), row.archivedAt());
     }
 
     /** 空串 / 空白 → null（项目绑定：空 = 无项目） */

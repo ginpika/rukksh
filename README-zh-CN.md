@@ -27,16 +27,6 @@
 
 我在 Rukksh 里探索这些问题，动手做，搞砸了再试，边做边学。
 
-## 客户端与移动端
-
-| 平台 | 分发方式 | 使用说明 |
-| --- | --- | --- |
-| **macOS** | [GitHub Releases](https://github.com/ginpika/rukksh/releases/latest)（`arm64` / `x64` `.dmg`） | 打开镜像将 `Rukksh.app` 拖入 `Applications`，支持内置本机后端与远程实例双模式。 |
-| **Windows** | [GitHub Releases](https://github.com/ginpika/rukksh/releases/latest)（`x64` 免安装 `.zip`） | **无需安装程序**，解压到任意目录后双击 `Rukksh.exe` 即可运行。 |
-| **Android** | Web PWA（无需 APK） | 使用 Android Chrome / Edge 访问你的 Rukksh 网页实例，通过菜单 **「添加到主屏幕 / 安装应用」** 或 **设置 → 实例站点** 直接安装到桌面。 |
-
-本地构建打包、代码签名密钥配置及自动化发版流程见 [docs/release-pipeline.md](./docs/release-pipeline.md)。
-
 ## 快速开始
 
 安装 Docker 后，运行预构建镜像。

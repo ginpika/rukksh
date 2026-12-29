@@ -26,17 +26,36 @@ public class HubSessionStore {
     public record HubRow(String id, String title, String mode, String modelId, String promptId,
                          String agentId, String projectId, boolean showCot, boolean contextTrace,
                          int maxRounds, boolean showRounds, boolean unread, Long createdAt,
-                         Long updatedAt, boolean memoryOff, boolean autoCompact) {
+                         Long updatedAt, boolean memoryOff, boolean autoCompact,
+                         Long pinnedAt, Long archivedAt) {
+        public HubRow(String id, String title, String mode, String modelId, String promptId,
+                      String agentId, String projectId, boolean showCot, boolean contextTrace,
+                      int maxRounds, boolean showRounds, boolean unread, Long createdAt,
+                      Long updatedAt, boolean memoryOff, boolean autoCompact) {
+            this(id, title, mode, modelId, promptId, agentId, projectId, showCot, contextTrace,
+                    maxRounds, showRounds, unread, createdAt, updatedAt, memoryOff, autoCompact, null, null);
+        }
+
         public HubRow(String id, String title, String mode, String modelId, String promptId, String agentId,
                       String projectId, boolean showCot, boolean trace, int rounds, boolean showRounds,
                       boolean unread, Long createdAt, Long updatedAt) {
-            this(id,title,mode,modelId,promptId,agentId,projectId,showCot,trace,rounds,showRounds,unread,createdAt,updatedAt,false,true);
+            this(id, title, mode, modelId, promptId, agentId, projectId, showCot, trace, rounds, showRounds,
+                    unread, createdAt, updatedAt, false, true, null, null);
+        }
+
+        public boolean pinned() {
+            return pinnedAt != null;
+        }
+
+        public boolean archived() {
+            return archivedAt != null;
         }
     }
 
     private static final String COLS =
             "id, title, mode, model_id, prompt_id, agent_id, project_id, show_cot, context_trace, "
-                    + "max_rounds, show_rounds, unread, created_at, updated_at, memory_off, COALESCE(auto_compact, 1) AS auto_compact";
+                    + "max_rounds, show_rounds, unread, created_at, updated_at, memory_off, "
+                    + "COALESCE(auto_compact, 1) AS auto_compact, pinned_at, archived_at";
 
     private final JdbcTemplate jdbc;
 
@@ -228,10 +247,10 @@ public class HubSessionStore {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
-    /** 最近一个首页会话（按 COALESCE(updated_at, created_at) 倒序）；圆桌会话（mode='multi-agent'）不算 */
+    /** 最近一个未归档首页会话（按 COALESCE(updated_at, created_at) 倒序）；圆桌会话（mode='multi-agent'）不算 */
     public Optional<HubRow> latest() {
         List<HubRow> rows = jdbc.query(
-                "SELECT " + COLS + " FROM hub_session WHERE mode = 'ai' "
+                "SELECT " + COLS + " FROM hub_session WHERE mode = 'ai' AND archived_at IS NULL "
                         + "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 1",
                 HubSessionStore::map);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
@@ -247,15 +266,54 @@ public class HubSessionStore {
 
     public record SessionActivity(HubRow session, long lastInteractionAt) {}
 
-    /** 利用 (session_id, id) 索引取最后一条消息，避免修改配置时重排会话。 */
+    /** 默认仅列出未归档会话；利用 (session_id, id) 索引取最后一条消息，避免修改配置/重命名/置顶时重排会话。 */
     public List<SessionActivity> listWithActivity() {
+        return listWithActivity(false);
+    }
+
+    public List<SessionActivity> listWithActivity(boolean includeArchived) {
+        String filter = includeArchived ? "WHERE mode = 'ai'" : "WHERE mode = 'ai' AND archived_at IS NULL";
         return jdbc.query("SELECT " + COLS + """
                 , COALESCE((SELECT m.created_at FROM chat_message m
                             WHERE m.session_id = s.id AND m.role IN ('user', 'assistant')
                             ORDER BY m.id DESC LIMIT 1), s.created_at) AS last_interaction_at
-                FROM hub_session s WHERE mode = 'ai'
-                ORDER BY COALESCE(updated_at, created_at) DESC
-                """, (rs, n) -> new SessionActivity(map(rs, n), rs.getLong("last_interaction_at")));
+                FROM hub_session s\s""" + filter + "\nORDER BY COALESCE(updated_at, created_at) DESC",
+                (rs, n) -> new SessionActivity(map(rs, n), rs.getLong("last_interaction_at")));
+    }
+
+    public Optional<SessionActivity> findActivityById(String hubId) {
+        List<SessionActivity> rows = jdbc.query("SELECT " + COLS + """
+                , COALESCE((SELECT m.created_at FROM chat_message m
+                            WHERE m.session_id = s.id AND m.role IN ('user', 'assistant')
+                            ORDER BY m.id DESC LIMIT 1), s.created_at) AS last_interaction_at
+                FROM hub_session s WHERE s.id = ?
+                """, (rs, n) -> new SessionActivity(map(rs, n), rs.getLong("last_interaction_at")), hubId);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    /** 手动重命名会话：不刷新 updated_at，避免重命名打乱最近会话排序。 */
+    public int rename(String hubId, String title) {
+        return jdbc.update("UPDATE hub_session SET title = ? WHERE id = ? AND mode = 'ai'", title, hubId);
+    }
+
+    /** 置顶 / 取消置顶单聊会话：置顶写入当前毫秒时间（已置顶时保持原时间），取消置顶清零。 */
+    public int setPinned(String hubId, boolean pinned) {
+        if (pinned) {
+            return jdbc.update(
+                    "UPDATE hub_session SET pinned_at = COALESCE(pinned_at, ?) WHERE id = ? AND mode = 'ai' AND archived_at IS NULL",
+                    System.currentTimeMillis(), hubId);
+        }
+        return jdbc.update("UPDATE hub_session SET pinned_at = NULL WHERE id = ? AND mode = 'ai'", hubId);
+    }
+
+    /** 归档 / 恢复单聊会话：归档同时清除置顶标记，避免已归档会话停留在已固定列表。 */
+    public int setArchived(String hubId, boolean archived) {
+        if (archived) {
+            return jdbc.update(
+                    "UPDATE hub_session SET archived_at = COALESCE(archived_at, ?), pinned_at = NULL WHERE id = ? AND mode = 'ai'",
+                    System.currentTimeMillis(), hubId);
+        }
+        return jdbc.update("UPDATE hub_session SET archived_at = NULL WHERE id = ? AND mode = 'ai'", hubId);
     }
 
     /** 删除会话与旧圆桌关联；返回会话行数（0 = 不存在）。消息与轮次由调用方先行清理。 */
@@ -267,10 +325,10 @@ public class HubSessionStore {
         return jdbc.update("DELETE FROM hub_session WHERE id = ?", hubId);
     }
 
-    /** 按标题查会话（同名可能有多条，取最近更新的一条） */
+    /** 按标题查未归档会话（同名可能有多条，取最近更新的一条） */
     public Optional<HubRow> findByTitle(String title) {
         List<HubRow> rows = jdbc.query(
-                "SELECT " + COLS + " FROM hub_session WHERE title = ? AND mode='ai' AND COALESCE(memory_off,0)=0 "
+                "SELECT " + COLS + " FROM hub_session WHERE title = ? AND mode='ai' AND archived_at IS NULL AND COALESCE(memory_off,0)=0 "
                         + "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 1",
                 HubSessionStore::map, title);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
@@ -354,6 +412,8 @@ public class HubSessionStore {
                 rs.getInt("unread") != 0,
                 rs.getLong("created_at"),
                 rs.getObject("updated_at") == null ? null : rs.getLong("updated_at"), rs.getInt("memory_off") != 0,
-                rs.getInt("auto_compact") != 0);
+                rs.getInt("auto_compact") != 0,
+                rs.getObject("pinned_at") == null ? null : rs.getLong("pinned_at"),
+                rs.getObject("archived_at") == null ? null : rs.getLong("archived_at"));
     }
 }
