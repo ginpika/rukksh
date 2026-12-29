@@ -87,10 +87,53 @@ try {
       return json([])
     })
 
+    const verifyFloatCloseHover = async (dialogLocator, expectedTitle) => {
+      await dialogLocator.getByText(expectedTitle, { exact: true }).waitFor()
+      const closeBtn = dialogLocator.locator('button[aria-label="关闭"]')
+      const idle = await closeBtn.evaluate(el => {
+        const cs = getComputedStyle(el)
+        const header = el.closest('.ui-float-window__header')
+        const hr = header.getBoundingClientRect()
+        const br = el.getBoundingClientRect()
+        const dr = el.closest('[role="dialog"]').getBoundingClientRect()
+        return {
+          w: Math.round(br.width),
+          h: Math.round(br.height),
+          radius: parseFloat(cs.borderRadius),
+          bg: cs.backgroundColor,
+          color: cs.color,
+          topGap: +(br.top - hr.top).toFixed(1),
+          bottomGap: +(hr.bottom - 1 - br.bottom).toFixed(1),
+          rightGap: +(dr.right - 1 - br.right).toFixed(1),
+        }
+      })
+      const expectedSize = width <= 760 ? 36 : 32
+      assert.equal(idle.w, expectedSize)
+      assert.equal(idle.h, expectedSize)
+      assert.ok(idle.radius >= 6, `expected rounded close button, got ${idle.radius}px`)
+      assert.ok(idle.topGap >= 5 && idle.bottomGap >= 5 && idle.rightGap >= 5,
+        `expected balanced header insets around close button, got ${JSON.stringify(idle)}`)
+      assert.equal(Math.abs(idle.topGap - idle.bottomGap) <= 1, true)
+      assert.equal(idle.bg, 'rgba(0, 0, 0, 0)')
+
+      await closeBtn.hover()
+      await closeBtn.evaluate(async el => {
+        await Promise.all(el.getAnimations().map(a => a.finished.catch(() => {})))
+      })
+      const hovered = await closeBtn.evaluate(el => {
+        const cs = getComputedStyle(el)
+        return { bg: cs.backgroundColor, color: cs.color }
+      })
+      assert.notEqual(hovered.bg, idle.bg, 'close button hover should show distinct surface tint')
+      assert.notEqual(hovered.color, idle.color, 'close button hover should highlight close icon')
+      return closeBtn
+    }
+
     await openTab(page, 'http://google-ai.test/#/settings')
     await page.getByRole('tabpanel', { name: '大模型' }).waitFor()
     await page.getByRole('button', { name: '添加模型', exact: true }).click()
     const dialog = page.getByRole('dialog')
+    await verifyFloatCloseHover(dialog, '添加模型')
     await dialog.getByRole('button', { name: '使用 Google AI（Gemini 4 Neon）' }).click()
 
     assert.equal(await dialog.locator('input').nth(0).inputValue(), 'Gemini 4 Neon')
@@ -115,6 +158,11 @@ try {
     await panel.getByText('输出 64K', { exact: true }).waitFor()
     await panel.getByRole('button', { name: '测试', exact: true }).click()
     await page.getByText('「Gemini 4 Neon」接口正常', { exact: false }).waitFor()
+    await panel.getByRole('button', { name: '编辑', exact: true }).click()
+    const editDialog = page.getByRole('dialog')
+    const editCloseBtn = await verifyFloatCloseHover(editDialog, '编辑模型')
+    await editCloseBtn.click()
+    await editDialog.waitFor({ state: 'hidden' })
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true)
 
     // Verify Gemini 4 Neon reasoning efforts (low/medium/high/xhigh) in chat composer

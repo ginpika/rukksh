@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { PortalAppearanceContext } from './portalAppearance'
+import './floatWindow.css'
 
 let windowStack: string[] = []
 const stackListeners = new Set<() => void>()
@@ -176,23 +177,30 @@ export default function FloatWindow({ title, onClose, children, width = 520, con
               onPointerMove={onPointerMove}
               onPointerUp={endDrag}
               onPointerCancel={endDrag}
-              className="flex min-h-11 shrink-0 cursor-grab touch-none select-none items-center justify-between gap-2 border-b border-line bg-fg/[0.03] pl-3.5 pr-1 active:cursor-grabbing"
+              className={`ui-float-window__header${expanded ? ' is-expanded' : ''}`}
             >
-              <div id={`${id}-title`} className="min-w-0 truncate text-sm font-medium text-fg">{title}</div>
-              <div className="flex shrink-0 items-center">
-              {expandable && <button type="button" onClick={() => { drag.current = null; setExpanded(v => !v) }}
-                aria-label={expanded ? '退出全屏阅读' : '全屏阅读'} title={expanded ? '退出全屏阅读' : '全屏阅读'}
-                className="flex h-10 w-10 items-center justify-center rounded-sm text-muted hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent">
-                <AppIcon name={expanded ? 'exit-fullscreen' : 'fullscreen'} className="h-4 w-4" />
-              </button>}
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="关闭"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-sm text-muted transition hover:bg-fg/[0.06] hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
-              >
-                <AppIcon name="close" className="h-3.5 w-3.5" />
-              </button>
+              <div id={`${id}-title`} className="ui-float-window__title">{title}</div>
+              <div className="ui-float-window__actions">
+                {expandable && (
+                  <button
+                    type="button"
+                    onClick={() => { drag.current = null; setExpanded(v => !v) }}
+                    aria-label={expanded ? '退出全屏阅读' : '全屏阅读'}
+                    title={expanded ? '退出全屏阅读' : '全屏阅读'}
+                    className="ui-float-window__btn"
+                  >
+                    <AppIcon name={expanded ? 'exit-fullscreen' : 'fullscreen'} size={16} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="关闭"
+                  title="关闭（Esc）"
+                  className="ui-float-window__btn ui-float-window__btn--close"
+                >
+                  <AppIcon name="close" size={16} />
+                </button>
               </div>
             </div>
             {/* Only the drag handle is unselectable; prose, errors and output remain copyable. */}
