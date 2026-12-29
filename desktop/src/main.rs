@@ -28,6 +28,11 @@ mod computer;
 mod client_info;
 mod config;
 mod hostid;
+mod local_workspace;
+#[cfg(target_os = "macos")]
+mod mac_context_menu;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod window_capture;
 
 use serde::{Deserialize, Serialize};
@@ -312,17 +317,56 @@ fn current_instance_session(app: &AppHandle) -> Option<InstanceSession> {
 /// 主窗口启用系统装饰与 `TitleBarStyle::Overlay` 后，挂载空 `NSToolbar`（`Unified` + 无分隔线），
 /// 由 AppKit 按系统窗口圆角自动同心定位原生红绿灯，同时保留原生全屏、绿灯悬停菜单、未聚焦灰态、
 /// 窗口阴影与边缘缩放。
+///
+/// 全屏期间隐藏该空工具栏：macOS 26 在全屏下仍会保留 66px 高且可见的 `NSToolbarFullScreenWindow`，
+/// 会在顶部黑带下方形成整行空白栏与分隔线并压低可用区域。退出全屏后恢复，保持窗口态红绿灯几何不变。
 #[cfg(target_os = "macos")]
 mod mac_window {
     use block2::RcBlock;
     use objc2::{msg_send, sel, MainThreadOnly};
     use objc2_app_kit::{
         NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowDidEnterFullScreenNotification,
-        NSWindowDidExitFullScreenNotification, NSWindowToolbarStyle,
+        NSWindowDidExitFullScreenNotification, NSWindowStyleMask, NSWindowToolbarStyle,
+        NSWindowWillEnterFullScreenNotification,
     };
     use objc2_foundation::{ns_string, MainThreadMarker, NSNotification, NSNotificationCenter};
     use std::ptr::NonNull;
     use tauri::WebviewWindow;
+
+    fn apply_toolbar_style(ns_window: &NSWindow) {
+        unsafe {
+            let supports_toolbar_style: bool =
+                msg_send![ns_window, respondsToSelector: sel!(setToolbarStyle:)];
+            if supports_toolbar_style {
+                ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+            }
+            let supports_separator_style: bool =
+                msg_send![ns_window, respondsToSelector: sel!(setTitlebarSeparatorStyle:)];
+            if supports_separator_style {
+                ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+            }
+        }
+    }
+
+    fn sync_toolbar_visibility(window: &WebviewWindow, hide_for_fullscreen: bool) {
+        let Ok(ptr) = window.ns_window() else {
+            return;
+        };
+        if ptr.is_null() {
+            return;
+        }
+        unsafe {
+            let ns_window = &*(ptr as *const NSWindow);
+            if let Some(toolbar) = ns_window.toolbar() {
+                let is_fullscreen =
+                    hide_for_fullscreen || ns_window.styleMask().contains(NSWindowStyleMask::FullScreen);
+                toolbar.setVisible(!is_fullscreen);
+                if !is_fullscreen {
+                    apply_toolbar_style(ns_window);
+                }
+            }
+        }
+    }
 
     pub fn configure_titlebar(window: &WebviewWindow) {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -343,23 +387,28 @@ mod mac_window {
             toolbar.setAllowsUserCustomization(false);
             toolbar.setAutosavesConfiguration(false);
             ns_window.setToolbar(Some(&toolbar));
-            let supports_toolbar_style: bool =
-                msg_send![ns_window, respondsToSelector: sel!(setToolbarStyle:)];
-            if supports_toolbar_style {
-                ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-            }
-            let supports_separator_style: bool =
-                msg_send![ns_window, respondsToSelector: sel!(setTitlebarSeparatorStyle:)];
-            if supports_separator_style {
-                ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
-            }
+            apply_toolbar_style(ns_window);
+
+            // 主窗口仅创建一次，通知中心持有回调直到应用退出，仅监听该窗口。
+            // 进入全屏前先隐藏空工具栏，避免动画与稳态顶部出现空白栏和分隔线。
+            let center = NSNotificationCenter::defaultCenter();
+            let will_enter_window = window.clone();
+            let will_enter = RcBlock::new(move |_: NonNull<NSNotification>| {
+                sync_toolbar_visibility(&will_enter_window, true);
+            });
+            let _ = center.addObserverForName_object_queue_usingBlock(
+                Some(NSWindowWillEnterFullScreenNotification),
+                Some(ns_window),
+                None,
+                &will_enter,
+            );
 
             // 退出全屏时 WebKit 的最后一次 resize 可能早于 Tao 清除全屏状态。
-            // 主窗口仅创建一次，通知中心持有回调直到应用退出。只监听该窗口。
-            let center = NSNotificationCenter::defaultCenter();
-            let main = window.clone();
+            // 同步工具栏可见性后再派发事件，确保页面和原生按钮避让联动更新。
+            let sync_window = window.clone();
             let sync = RcBlock::new(move |_: NonNull<NSNotification>| {
-                let _ = main.eval("window.dispatchEvent(new Event('rukksh:fullscreenchange'))");
+                sync_toolbar_visibility(&sync_window, false);
+                let _ = sync_window.eval("window.dispatchEvent(new Event('rukksh:fullscreenchange'))");
             });
             for name in [
                 NSWindowDidEnterFullScreenNotification,
@@ -717,7 +766,10 @@ fn main() {
     if let Some(code) = computer::run_cli() {
         std::process::exit(code);
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(mac_menu::build);
+    builder
         // 单实例必须最先注册：本机后端含 SQLite(WAL) 与进程内心跳/圆桌状态，不能双开
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // 单窗口：唤醒即显示并聚焦主窗口（里面当前显示的是引导页或实例页）。
@@ -731,6 +783,9 @@ fn main() {
             desktop_state,
             client_info::desktop_client_sharing,
             client_info::desktop_client_info,
+            client_info::desktop_open_storage_settings,
+            client_info::desktop_permissions_status,
+            client_info::desktop_open_permission_settings,
             desktop_users,
             desktop_switch_user,
             desktop_save_local_user,
@@ -822,7 +877,10 @@ fn main() {
             }
             let main_window = builder.build()?;
             #[cfg(target_os = "macos")]
-            mac_window::configure_titlebar(&main_window);
+            {
+                mac_window::configure_titlebar(&main_window);
+                mac_context_menu::install(&main_window);
+            }
             #[cfg(not(target_os = "macos"))]
             let _ = main_window;
             backend::log_probe(&handle);

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-choose-remote"
+description = "Enables the desktop_choose_remote command without any pre-configured scope."
+commands.allow = ["desktop_choose_remote"]
+
+[[permission]]
+identifier = "deny-desktop-choose-remote"
+description = "Denies the desktop_choose_remote command without any pre-configured scope."
+commands.deny = ["desktop_choose_remote"]

@@ -152,6 +152,18 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         std::fs::create_dir_all(data.join(sub)).map_err(|e| e.to_string())?;
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let access = crate::local_workspace::ensure_and_check();
+        eprintln!(
+            "[rukksh-desktop] 本地工作空间检查：status={} path={} detail={}",
+            access.status, access.path, access.detail
+        );
+        if access.status == "denied" {
+            crate::notify_main(app, &access.detail);
+        }
+    }
+
     emit_status(app, "boot", "正在启动本地服务器…");
 
     // 引导页当前选中的用户（用户名 / 头像）随环境变量注入：后端以它顶替 local-dev。

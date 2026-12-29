@@ -59,7 +59,7 @@ const SETTINGS_SECTIONS: SettingsTab[] = [
   { id: 'settings-deepseek-web', text: 'DeepSeek Search', icon: 'globe', group: '模型与服务' },
   { id: 'settings-tts', text: 'TTS 语音', icon: 'dictation', group: '模型与服务' },
   { id: 'settings-comfyui', text: 'ComfyUI 绘图', icon: 'image', group: '模型与服务' },
-  { id: 'settings-site', text: '实例站点', icon: 'site', group: '系统与数据' },
+  { id: 'settings-site', text: '实例', icon: 'site', group: '系统与数据' },
   { id: 'settings-client', text: '设备信息', icon: 'appearance-system', group: '系统与数据' },
   ...deploymentTabs.map(tab => ({ ...tab, group: '系统与数据' })),
   { id: 'system-dashboard', text: '观测台', icon: 'activity', group: '运行与维护' },

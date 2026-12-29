@@ -14,16 +14,26 @@ const sessions = ['当前计划', '架构讨论', '其他智能体', '临时内�
 }))
 const hit = { sourceId: 's1', messageId: 23, role: 'user', createdAt: now, title: '架构讨论', content: '计划保持轻量。', offset: 0, totalChars: 7 }
 try {
-  for (const width of [1440, 390, 320]) {
-    const page = await browser.newPage({ viewport: { width, height: width > 400 ? 920 : 674 }, colorScheme: width === 390 ? 'dark' : 'light' })
+  for (const { width, desktop = false, touch = false } of [
+    { width: 1440 }, { width: 390 }, { width: 320 },
+    { width: 1280, desktop: true }, { width: 390, desktop: true, touch: true },
+  ]) {
+    const page = await browser.newPage({
+      viewport: { width, height: width > 400 ? 920 : 674 },
+      colorScheme: width === 390 ? 'dark' : 'light', hasTouch: touch,
+    })
     page.setDefaultTimeout(4800)
     const errors = []
     page.on('pageerror', e => errors.push(e.message))
     const state = { enabled: true, included: true, available: true, visits: [hit], grants: [] }
-    await page.addInitScript(() => {
+    await page.addInitScript(isDesktop => {
+      if (isDesktop) {
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
+        window.__TAURI_INTERNALS__ = {}
+      }
       window.__RUKKSH_LOCAL_TOKEN__ = 'fixture'
       localStorage.setItem('rukksh.agent.lastSession', 's0')
-    })
+    }, desktop)
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url()), p = url.pathname
       if (url.origin !== 'http://history.test') return route.abort()
@@ -92,6 +102,13 @@ try {
     await button('撤销授权').click()
     await dialog.getByText(/跨范围授权（0）/).waitFor()
     const toggle = dialog.getByRole('checkbox', { name: '允许智能体自主查阅' })
+    if (desktop) {
+      await toggle.focus()
+      await page.keyboard.press('Shift+Tab')
+      await page.keyboard.press('Tab')
+      assert.ok(await toggle.evaluate(el => el.matches(':focus-visible')))
+      assert.equal(await toggle.evaluate(el => getComputedStyle(el.nextElementSibling).outlineStyle), 'none')
+    }
     await toggle.click()
     await button('查找').waitFor({ state: 'hidden' })
     await toggle.click()
@@ -107,11 +124,33 @@ try {
     await local.click()
     await button('查找').waitFor()
     await page.keyboard.press('Escape')
-    await page.locator('.sl-chat__agent-heading').click()
+    const heading = page.locator('.sl-chat__agent-heading')
+    if (touch) await heading.tap()
+    else await heading.press('Enter')
     const activity = page.getByRole('dialog', { name: 'Agent 动态' })
     await activity.getByText('最近动作').waitFor()
     assert.equal(await activity.getByRole('button').count(), 1)
-    await page.keyboard.press('Escape')
+    const close = activity.getByRole('button', { name: '关闭Agent 动态' })
+    const style = await close.evaluate(el => ({
+      focused: el === document.activeElement, outline: getComputedStyle(el).outlineStyle,
+      shadow: getComputedStyle(el).boxShadow, tap: getComputedStyle(el).webkitTapHighlightColor,
+    }))
+    assert.ok(style.focused)
+    assert.equal(style.outline, desktop ? 'none' : 'solid')
+    assert.equal(style.shadow, 'none')
+    if (touch) {
+      assert.equal(style.tap, 'rgba(0, 0, 0, 0)')
+      await close.tap()
+    } else {
+      if (desktop) {
+        await page.emulateMedia({ forcedColors: 'active' })
+        assert.notEqual(await close.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+        await page.emulateMedia({ forcedColors: 'none' })
+      }
+      await page.keyboard.press('Enter')
+    }
+    await activity.waitFor({ state: 'hidden' })
+    assert.ok(await heading.evaluate(el => el === document.activeElement))
     await button('查看本对话的查阅记录与引用').click()
     await button('查找').waitFor()
     await button('关闭跨会话查阅').click()
@@ -127,6 +166,6 @@ try {
     await page.locator('article.is-history-target').getByText(hit.content).waitFor()
     assert.deepEqual(errors, [])
     await page.close()
-    console.log('history pass', width)
+    console.log('history pass', width, desktop ? 'desktop' : 'web', touch ? 'touch' : 'keyboard')
   }
 } finally { await browser.close() }

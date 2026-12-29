@@ -147,13 +147,11 @@ try {
     page.on('pageerror', e => errors.push(`${scheme}: ${e.message}`))
     page.on('dialog', d => { errors.push(`${scheme}: Unexpected browser dialog: ${d.message()}`); void d.dismiss() })
 
-    // 1. Home + sleek 临时 pill toggle + open ModelPicker & EmojiPicker Select
+    // 1. Home without new-chat 临时 pill toggle + open ModelPicker & EmojiPicker Select
     await page.goto('http://ui-review.test/#/')
     await page.locator('main.sl-chat__main').waitFor()
     assert.equal(await page.locator('select').count(), 0, 'Home must have 0 native selects')
-    const tempToggle = page.locator('main.sl-chat__main').getByRole('checkbox', { name: '临时' })
-    await tempToggle.check()
-    assert.equal(await tempToggle.isChecked(), true)
+    assert.equal(await page.locator('main.sl-chat__main').getByRole('checkbox', { name: '临时' }).count(), 0, 'New chat must not render the temporary toggle')
     const composer = page.locator('.sl-chat__composer textarea')
     await composer.click()
     const focusStyle = await composer.evaluate(el => {
@@ -163,7 +161,6 @@ try {
     assert.equal(focusStyle.outlineStyle, 'none', 'Focused composer textarea must not draw an inner outline')
     assert.equal(focusStyle.boxShadow, 'none', 'Focused composer textarea must not draw an inner box-shadow')
     await page.screenshot({ path: path.join(output, `01-home-temp-${scheme}.png`), animations: 'disabled' })
-    await tempToggle.uncheck()
 
     // New chats have a read-only activity view with no management actions.
     await page.locator('.sl-chat__agent-heading').click()

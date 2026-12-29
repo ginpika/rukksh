@@ -34,54 +34,76 @@
     </script>
     <style>
       /* ============================================================================
-       * 桌面端壳页面 —— 对齐主界面 .rukksh-surface 极简无框风格
-       * 分层设计：主舞台仅保留服务启动入口，账号与身份收纳在左下角头像浮层。
+       * 桌面端壳页面 —— 克制、通透、贴近 macOS 原生材质的启动台
+       * 层次结构：主舞台聚焦启动模式选择；左下角紧凑账户胶囊展开轻量渐进式身份菜单。
        * ========================================================================= */
       :root {
-        --sl-bg: #ffffff;
-        --sl-side: #f6f8fa;
-        --sl-panel: #ffffff;
-        --sl-hover: #eaeef2;
-        --sl-active: #e8edf2;
-        --sl-line: #d1d9e0;
-        --sl-line-strong: #a6b0bb;
-        --sl-focus-line: #656d76;
-        --sl-fg: #1f2328;
-        --sl-fg-2: #424a53;
-        --sl-muted: #656d76;
+        --sl-bg: #f8f9fa;
+        --sl-canvas-glow: rgba(31, 136, 61, 0.055);
+        --sl-canvas-sheen: rgba(15, 23, 42, 0.02);
+        --sl-side: #f1f3f5;
+        --sl-card: #ffffff;
+        --sl-panel: rgba(255, 255, 255, 0.94);
+        --sl-hover: rgba(15, 23, 42, 0.055);
+        --sl-active: rgba(15, 23, 42, 0.07);
+        --sl-line: rgba(15, 23, 42, 0.09);
+        --sl-line-subtle: rgba(15, 23, 42, 0.06);
+        --sl-line-strong: rgba(15, 23, 42, 0.16);
+        --sl-focus-line: #57606a;
+        --sl-fg: #181c20;
+        --sl-fg-2: #434b54;
+        --sl-muted: #66707a;
         --sl-accent: #1f883d;
         --sl-accent-hover: #1a7f37;
-        --sl-accent-soft: #dafbe1;
+        --sl-accent-soft: rgba(31, 136, 61, 0.1);
+        --sl-accent-ring: rgba(31, 136, 61, 0.24);
         --sl-on-accent: #ffffff;
         --sl-link: #0969da;
-        --sl-danger: #b42318;
-        --sl-danger-soft: #fff1f0;
+        --sl-danger: #c02820;
+        --sl-danger-soft: rgba(192, 40, 32, 0.08);
+        --sl-danger-line: rgba(192, 40, 32, 0.22);
         --df-edge-line: rgba(15, 15, 15, 0.12);
         --df-radius: 20px;
-        --sl-pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+        --sl-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.03);
+        --sl-card-shadow-hover: 0 4px 12px rgba(15, 23, 42, 0.06), 0 14px 30px rgba(15, 23, 42, 0.05);
+        --sl-pop-shadow: 0 20px 50px rgba(15, 23, 42, 0.14), 0 4px 14px rgba(15, 23, 42, 0.06);
+        --sl-toast-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+        --sl-emblem-bg: linear-gradient(180deg, #ffffff 0%, #f1f4f6 100%);
+        --sl-emblem-shadow: 0 10px 28px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.05);
       }
 
       :root[data-scheme='dark'] {
-        --sl-bg: #101213;
-        --sl-side: #151819;
-        --sl-panel: #191c1e;
-        --sl-hover: #24292b;
-        --sl-active: #2b3230;
-        --sl-line: #303638;
-        --sl-line-strong: #58625d;
-        --sl-focus-line: #919c9f;
-        --sl-fg: #e6edf3;
-        --sl-fg-2: #c0c9cd;
-        --sl-muted: #919c9f;
+        --sl-bg: #0e1011;
+        --sl-canvas-glow: rgba(200, 255, 95, 0.05);
+        --sl-canvas-sheen: rgba(255, 255, 255, 0.028);
+        --sl-side: #16191b;
+        --sl-card: #15181a;
+        --sl-panel: rgba(24, 27, 29, 0.92);
+        --sl-hover: rgba(255, 255, 255, 0.065);
+        --sl-active: rgba(255, 255, 255, 0.085);
+        --sl-line: rgba(255, 255, 255, 0.09);
+        --sl-line-subtle: rgba(255, 255, 255, 0.06);
+        --sl-line-strong: rgba(255, 255, 255, 0.17);
+        --sl-focus-line: #8f9ba3;
+        --sl-fg: #eef2f5;
+        --sl-fg-2: #c2cbd1;
+        --sl-muted: #8b959b;
         --sl-accent: #c8ff5f;
-        --sl-accent-hover: #d5ff88;
-        --sl-accent-soft: #26341d;
-        --sl-on-accent: #172009;
+        --sl-accent-hover: #d4ff82;
+        --sl-accent-soft: rgba(200, 255, 95, 0.12);
+        --sl-accent-ring: rgba(200, 255, 95, 0.28);
+        --sl-on-accent: #161f08;
         --sl-link: #c8ff5f;
-        --sl-danger: #ffb4ab;
-        --sl-danger-soft: #361e1d;
+        --sl-danger: #ff9c92;
+        --sl-danger-soft: rgba(255, 114, 102, 0.11);
+        --sl-danger-line: rgba(255, 138, 128, 0.26);
         --df-edge-line: rgba(255, 255, 255, 0.14);
-        --sl-pop-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25);
+        --sl-card-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.26);
+        --sl-card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 14px 34px rgba(0, 0, 0, 0.36);
+        --sl-pop-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 24px 56px rgba(0, 0, 0, 0.56), 0 6px 18px rgba(0, 0, 0, 0.32);
+        --sl-toast-shadow: 0 14px 34px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.24);
+        --sl-emblem-bg: linear-gradient(180deg, #1d2225 0%, #141719 100%);
+        --sl-emblem-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 14px 32px rgba(0, 0, 0, 0.45);
       }
 
       * {
@@ -114,7 +136,7 @@
       }
 
       body {
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
         font-size: 14px;
         line-height: 1.5;
         color: var(--sl-fg);
@@ -125,9 +147,23 @@
         cursor: pointer;
       }
 
-      button:focus-visible,
-      input:focus-visible {
-        outline: none;
+      @media not (forced-colors: active) {
+        body {
+          -webkit-tap-highlight-color: transparent;
+        }
+        :focus {
+          outline: none;
+        }
+      }
+
+      .icon {
+        display: block;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
       }
 
       /* ------------------------------------------------ 窗缘缩放热区 */
@@ -198,7 +234,7 @@
         cursor: nwse-resize;
       }
 
-      /* ------------------------------------------------ 无框壳容器 */
+      /* ------------------------------------------------ 无框壳容器与背景氛围 */
       .shell {
         position: relative;
         display: flex;
@@ -206,7 +242,10 @@
         height: 100dvh;
         border-radius: var(--df-radius);
         overflow: hidden;
-        background: var(--sl-bg);
+        background-color: var(--sl-bg);
+        background-image:
+          radial-gradient(ellipse 68% 52% at 50% 34%, var(--sl-canvas-glow) 0%, transparent 72%),
+          radial-gradient(ellipse 52% 40% at 50% 0%, var(--sl-canvas-sheen) 0%, transparent 70%);
         color: var(--sl-fg);
       }
 
@@ -242,7 +281,7 @@
         align-items: center;
         justify-content: center;
         border-radius: inherit;
-        background: color-mix(in srgb, var(--sl-bg) 55%, transparent);
+        background: color-mix(in srgb, var(--sl-bg) 58%, transparent);
         backdrop-filter: blur(0px);
         -webkit-backdrop-filter: blur(0px);
         opacity: 0;
@@ -260,7 +299,7 @@
       .veil-spinner {
         width: 28px;
         height: 28px;
-        border: 2px solid var(--sl-line);
+        border: 2px solid var(--sl-line-strong);
         border-top-color: var(--sl-fg);
         border-radius: 999px;
         animation: veil-spin 0.8s linear infinite;
@@ -280,7 +319,7 @@
         align-items: center;
         gap: 8px;
         height: 48px;
-        padding: 0 16px;
+        padding: 0 14px;
         pointer-events: none;
         user-select: none;
         -webkit-user-select: none;
@@ -296,74 +335,56 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 34px;
-        height: 34px;
+        width: 32px;
+        height: 32px;
         border: 1px solid transparent;
-        border-radius: 7px;
+        border-radius: 8px;
         background: transparent;
         color: var(--sl-muted);
         transition:
           background 150ms ease,
           color 150ms ease;
       }
-      .appearance-btn:hover {
+      .appearance-btn:is(:hover, :focus-visible) {
         background: var(--sl-hover);
         color: var(--sl-fg);
-      }
-      .appearance-btn:focus-visible {
-        outline: 2px solid var(--sl-focus-line);
-        outline-offset: 0;
       }
       .appearance-btn svg {
         width: 16px;
         height: 16px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.8;
-        stroke-linecap: round;
-        stroke-linejoin: round;
       }
 
       .win-controls {
         pointer-events: auto;
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
       }
       .wbtn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 30px;
-        height: 30px;
+        width: 28px;
+        height: 28px;
         border: 0;
         border-radius: 50%;
-        background: var(--sl-side);
+        background: var(--sl-hover);
         color: var(--sl-muted);
         transition:
           background 150ms ease,
           color 150ms ease;
       }
-      .wbtn:hover {
-        background: var(--sl-hover);
+      .wbtn:is(:hover, :focus-visible) {
+        background: var(--sl-active);
         color: var(--sl-fg);
       }
-      .wbtn--close:hover {
+      .wbtn--close:is(:hover, :focus-visible) {
         background: var(--sl-danger-soft);
         color: var(--sl-danger);
-      }
-      .wbtn:focus-visible {
-        outline: 2px solid var(--sl-focus-line);
-        outline-offset: 0;
       }
       .wbtn svg {
         width: 12px;
         height: 12px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.5;
-        stroke-linecap: round;
-        stroke-linejoin: round;
       }
 
       /* macOS 使用原生红绿灯（Unified 标题栏垂直居中于 y=26px），隐藏自绘按钮并让出左上角占位 */
@@ -385,17 +406,18 @@
         overflow-y: auto;
         display: flex;
         flex-direction: column;
-        padding: 48px 24px 72px;
+        padding: 56px 28px 88px;
       }
 
       .launcher {
         width: 100%;
-        max-width: 460px;
+        max-width: 528px;
         margin: auto;
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 24px;
+        gap: 28px;
+        transform: translateY(-10px);
       }
 
       /* 品牌区 */
@@ -404,38 +426,57 @@
         flex-direction: column;
         align-items: center;
         text-align: center;
-        gap: 6px;
+        gap: 8px;
+      }
+      .hero-emblem {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 72px;
+        height: 72px;
+        margin-bottom: 6px;
+        border: 1px solid var(--sl-line);
+        border-radius: 20px;
+        background: var(--sl-emblem-bg);
+        box-shadow: var(--sl-emblem-shadow);
       }
       .hero-logo {
-        width: 56px;
-        height: 56px;
+        width: 48px;
+        height: 48px;
         object-fit: contain;
-        margin-bottom: 4px;
       }
       .hero-title {
-        font-size: 26px;
-        font-weight: 600;
-        letter-spacing: -0.025em;
-        line-height: 1.25;
+        font-size: 28px;
+        font-weight: 650;
+        letter-spacing: -0.03em;
+        line-height: 1.2;
         color: var(--sl-fg);
       }
       .hero-sub {
+        max-width: 380px;
         color: var(--sl-muted);
-        font-size: 13px;
+        font-size: 13.5px;
         line-height: 1.5;
       }
+
+      /* 极简状态提示：空闲时无框轻量化，启动/错误态以柔和胶囊承载 */
       .status-pill {
         display: inline-flex;
         align-items: center;
         gap: 7px;
-        margin-top: 8px;
-        padding: 4px 12px;
-        border: 1px solid var(--sl-line);
+        min-height: 24px;
+        margin-top: 6px;
+        padding: 2px 10px;
+        border: 1px solid transparent;
         border-radius: 999px;
-        background: var(--sl-side);
+        background: transparent;
         color: var(--sl-muted);
         font-size: 12px;
-        line-height: 1.5;
+        line-height: 1.4;
+        transition:
+          background 180ms ease,
+          border-color 180ms ease,
+          color 180ms ease;
       }
       .status-dot {
         flex: none;
@@ -443,18 +484,27 @@
         height: 6px;
         border-radius: 50%;
         background: var(--sl-accent);
+        opacity: 0.85;
+      }
+      body[data-phase='boot'] .status-pill,
+      body[data-phase='entering'] .status-pill {
+        border-color: var(--sl-accent-ring);
+        background: var(--sl-accent-soft);
+        color: var(--sl-fg-2);
+      }
+      body[data-phase='boot'] .status-dot,
+      body[data-phase='entering'] .status-dot {
+        opacity: 1;
+        animation: sl-pulse 1.2s ease-in-out infinite;
       }
       body[data-phase='error'] .status-pill {
-        border-color: color-mix(in srgb, var(--sl-danger) 35%, transparent);
+        border-color: var(--sl-danger-line);
         background: var(--sl-danger-soft);
         color: var(--sl-danger);
       }
       body[data-phase='error'] .status-dot {
         background: var(--sl-danger);
-      }
-      body[data-phase='boot'] .status-dot,
-      body[data-phase='entering'] .status-dot {
-        animation: sl-pulse 1.2s ease-in-out infinite;
+        opacity: 1;
       }
       @keyframes sl-pulse {
         0%,
@@ -462,25 +512,41 @@
           opacity: 1;
         }
         50% {
-          opacity: 0.25;
+          opacity: 0.3;
         }
       }
 
-      /* 会话失效提示 */
+      /* 会话失效提示条 */
       .notice {
         width: 100%;
         display: flex;
         align-items: center;
         gap: 10px;
         padding: 10px 10px 10px 14px;
-        border: 1px solid color-mix(in srgb, var(--sl-danger) 35%, transparent);
-        border-radius: 10px;
+        border: 1px solid var(--sl-danger-line);
+        border-radius: 12px;
         background: var(--sl-danger-soft);
         font-size: 13px;
+      }
+      .notice-icon {
+        width: 16px;
+        height: 16px;
+        color: var(--sl-danger);
       }
       .notice-text {
         flex: 1;
         min-width: 0;
+        color: var(--sl-danger);
+        font-weight: 500;
+      }
+      .notice-action {
+        border-color: var(--sl-danger-line);
+        background: var(--sl-card);
+        color: var(--sl-fg);
+      }
+      .notice-action:not(:disabled):is(:hover, :focus-visible) {
+        border-color: var(--sl-danger);
+        background: var(--sl-card);
         color: var(--sl-danger);
       }
       .notice-close {
@@ -490,32 +556,38 @@
         width: 26px;
         height: 26px;
         border: 0;
-        border-radius: 6px;
+        border-radius: 7px;
         background: transparent;
         color: var(--sl-danger);
-        font-size: 16px;
-        line-height: 1;
+        opacity: 0.78;
+        transition:
+          background 150ms ease,
+          opacity 150ms ease;
       }
-      .notice-close:hover {
+      .notice-close:is(:hover, :focus-visible) {
         background: color-mix(in srgb, var(--sl-danger) 12%, transparent);
+        opacity: 1;
+      }
+      .notice-close svg {
+        width: 14px;
+        height: 14px;
       }
 
-      /* ------------------------------------------------ 启动区（双按钮 → 远程展开动画） */
+      /* ------------------------------------------------ 启动区（双模式卡片 → 远程展开动画） */
       .launch-stage {
         width: 100%;
         display: flex;
         flex-direction: column;
       }
 
-      /* 初始双按钮行 */
       .launch-pair {
         display: flex;
         align-items: stretch;
         width: 100%;
+        padding: 2px;
       }
       .launch-slot {
         min-width: 0;
-        overflow: hidden;
         transition:
           flex 220ms cubic-bezier(0.22, 1, 0.36, 1) 60ms,
           opacity 160ms ease 80ms,
@@ -524,66 +596,134 @@
       }
       .launch-slot--local {
         flex: 1 1 0;
-        margin-right: 10px;
+        margin-right: 12px;
         transform-origin: left center;
       }
       .launch-slot--remote {
         flex: 1 1 0;
         transform-origin: right center;
       }
+
       .launch-btn {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 18px;
+        width: 100%;
+        min-height: 128px;
+        padding: 18px;
+        overflow: hidden;
+        border: 1px solid var(--sl-line);
+        border-radius: 14px;
+        background: var(--sl-card);
+        color: var(--sl-fg);
+        text-align: left;
+        box-shadow: var(--sl-card-shadow);
+        transition:
+          border-color 160ms ease,
+          background 160ms ease,
+          box-shadow 160ms ease,
+          transform 160ms ease;
+      }
+      .launch-btn:not(:disabled):is(:hover, :focus-visible) {
+        border-color: var(--sl-line-strong);
+        box-shadow: var(--sl-card-shadow-hover);
+        transform: translateY(-1px);
+      }
+      .launch-btn:not(:disabled):active {
+        transform: translateY(0);
+      }
+      .launch-btn:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      body[data-phase='boot'][data-mode='local'] .launch-btn--primary:disabled {
+        opacity: 0.78;
+      }
+
+      .launch-btn--primary {
+        border-color: var(--sl-accent-ring);
+        background:
+          linear-gradient(180deg, var(--sl-accent-soft) 0%, transparent 72%),
+          var(--sl-card);
+      }
+      .launch-btn--primary:not(:disabled):is(:hover, :focus-visible) {
+        border-color: color-mix(in srgb, var(--sl-accent) 48%, transparent);
+      }
+
+      .launch-card-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+      }
+      .launch-icon {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 8px;
-        width: 100%;
-        height: 44px;
-        padding: 0 18px;
-        overflow: hidden;
+        width: 36px;
+        height: 36px;
         border: 1px solid var(--sl-line);
         border-radius: 10px;
-        background: var(--sl-panel);
-        color: var(--sl-fg);
-        font-size: 14px;
-        font-weight: 500;
-        white-space: nowrap;
-        transition:
-          background 150ms ease,
-          border-color 150ms ease,
-          color 150ms ease;
-      }
-      .launch-btn:not(:disabled):hover {
-        border-color: var(--sl-line-strong);
         background: var(--sl-side);
+        color: var(--sl-fg-2);
+        transition:
+          background 160ms ease,
+          border-color 160ms ease,
+          color 160ms ease;
       }
-      .launch-btn:focus-visible {
-        outline: 2px solid var(--sl-focus-line);
-        outline-offset: 0;
+      .launch-icon svg {
+        width: 18px;
+        height: 18px;
       }
-      .launch-btn:disabled {
-        opacity: 0.45;
-        cursor: default;
-      }
-      .launch-btn--primary {
-        border-color: var(--sl-accent);
+      .launch-btn--primary .launch-icon {
+        border-color: transparent;
         background: var(--sl-accent);
         color: var(--sl-on-accent);
-        font-weight: 600;
       }
-      .launch-btn--primary:not(:disabled):hover {
-        border-color: var(--sl-accent-hover);
-        background: var(--sl-accent-hover);
-        color: var(--sl-on-accent);
+      .launch-arrow {
+        width: 15px;
+        height: 15px;
+        color: var(--sl-muted);
+        opacity: 0.55;
+        transition:
+          transform 160ms ease,
+          opacity 160ms ease,
+          color 160ms ease;
+      }
+      .launch-btn:not(:disabled):is(:hover, :focus-visible) .launch-arrow {
+        color: var(--sl-fg);
+        opacity: 1;
+        transform: translateX(2px);
       }
 
-      /* 远程模式展开时：
-         Beat 1 (0–180ms): 本地按钮先横向缩起淡出，远程按钮顺势铺宽；
-         Beat 2 (110–360ms): 按钮行收起，远程输入卡自同区域展开 */
+      .launch-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+      .launch-title {
+        font-size: 14.5px;
+        font-weight: 600;
+        line-height: 1.35;
+        color: var(--sl-fg);
+        white-space: nowrap;
+      }
+      .launch-desc {
+        color: var(--sl-muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+
+      /* 远程展开双拍过渡 */
       .launch-stage.is-remote .launch-slot--local {
         flex: 0 0 0;
         margin-right: 0;
         opacity: 0;
-        transform: scale(0.92) translateX(-8px);
+        transform: scale(0.94) translateX(-8px);
         pointer-events: none;
         transition:
           flex 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
@@ -597,8 +737,8 @@
         pointer-events: none;
         transition:
           flex 200ms cubic-bezier(0.22, 1, 0.36, 1) 0ms,
-          opacity 130ms ease 110ms,
-          transform 180ms cubic-bezier(0.22, 1, 0.36, 1) 110ms;
+          opacity 130ms ease 100ms,
+          transform 180ms cubic-bezier(0.22, 1, 0.36, 1) 100ms;
       }
       .launch-pair-wrap {
         display: grid;
@@ -617,8 +757,8 @@
         opacity: 0;
         pointer-events: none;
         transition:
-          grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1) 110ms,
-          opacity 130ms ease 110ms;
+          grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1) 100ms,
+          opacity 130ms ease 100ms;
       }
 
       /* 远程输入框展开卡 */
@@ -639,38 +779,55 @@
         transform: none;
         pointer-events: auto;
         transition:
-          grid-template-rows 250ms cubic-bezier(0.22, 1, 0.36, 1) 110ms,
-          opacity 200ms ease 130ms,
-          transform 250ms cubic-bezier(0.22, 1, 0.36, 1) 110ms;
+          grid-template-rows 250ms cubic-bezier(0.22, 1, 0.36, 1) 100ms,
+          opacity 200ms ease 120ms,
+          transform 250ms cubic-bezier(0.22, 1, 0.36, 1) 100ms;
       }
       .remote-expand__clip {
         min-height: 0;
         overflow: hidden;
+        padding: 2px;
       }
 
       .card {
-        padding: 16px 18px;
+        padding: 20px;
         border: 1px solid var(--sl-line);
-        border-radius: 12px;
-        background: var(--sl-panel);
+        border-radius: 14px;
+        background: var(--sl-card);
+        box-shadow: var(--sl-card-shadow);
       }
       .card-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        margin-bottom: 4px;
+        margin-bottom: 6px;
       }
       .card-title-row {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 10px;
         min-width: 0;
       }
+      .card-icon {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--sl-side);
+        color: var(--sl-fg-2);
+      }
+      .card-icon svg {
+        width: 15px;
+        height: 15px;
+      }
       .card h2 {
-        font-size: 14px;
+        font-size: 14.5px;
         font-weight: 600;
-        line-height: 1.4;
+        line-height: 1.35;
         color: var(--sl-fg);
       }
       .card p {
@@ -679,36 +836,32 @@
         line-height: 1.5;
       }
       .card-desc {
-        margin-bottom: 12px;
+        margin-bottom: 14px;
       }
 
       .back-btn {
         display: inline-flex;
         align-items: center;
         gap: 4px;
-        height: 26px;
-        padding: 0 8px;
+        height: 28px;
+        padding: 0 9px;
         border: 0;
-        border-radius: 6px;
+        border-radius: 7px;
         background: transparent;
         color: var(--sl-muted);
         font-size: 12px;
+        font-weight: 500;
         transition:
           background 150ms ease,
           color 150ms ease;
       }
-      .back-btn:hover {
+      .back-btn:is(:hover, :focus-visible) {
         background: var(--sl-hover);
         color: var(--sl-fg);
       }
       .back-btn svg {
         width: 13px;
         height: 13px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.8;
-        stroke-linecap: round;
-        stroke-linejoin: round;
       }
 
       /* ------------------------------------------------ 通用表单与按钮 */
@@ -724,19 +877,27 @@
       .input {
         flex: 1;
         min-width: 0;
-        height: 36px;
+        height: 38px;
         padding: 0 11px;
         border: 1px solid var(--sl-line);
-        border-radius: 7px;
+        border-radius: 8px;
         background: var(--sl-bg);
         color: var(--sl-fg);
         font-size: 13px;
         line-height: 1.5;
-        transition: border-color 150ms ease;
+        transition:
+          border-color 150ms ease,
+          background 150ms ease;
+      }
+      .input--sm {
+        height: 32px;
+        padding: 0 10px;
+        font-size: 12.5px;
+        border-radius: 7px;
       }
       .input::placeholder {
         color: var(--sl-muted);
-        opacity: 0.7;
+        opacity: 0.72;
       }
       .input:hover:not(:focus) {
         border-color: var(--sl-line-strong);
@@ -750,12 +911,12 @@
         flex: none;
         align-items: center;
         justify-content: center;
-        gap: 6px;
-        height: 36px;
+        gap: 5px;
+        height: 38px;
         padding: 0 14px;
         border: 1px solid var(--sl-line);
-        border-radius: 7px;
-        background: var(--sl-panel);
+        border-radius: 8px;
+        background: var(--sl-card);
         color: var(--sl-fg);
         font-size: 13px;
         font-weight: 500;
@@ -765,13 +926,9 @@
           border-color 150ms ease,
           color 150ms ease;
       }
-      .btn:not(:disabled):hover {
+      .btn:not(:disabled):is(:hover, :focus-visible) {
         border-color: var(--sl-line-strong);
-        background: var(--sl-side);
-      }
-      .btn:focus-visible {
-        outline: 2px solid var(--sl-focus-line);
-        outline-offset: 0;
+        background: var(--sl-hover);
       }
       .btn:disabled {
         opacity: 0.45;
@@ -783,14 +940,21 @@
         color: var(--sl-on-accent);
         font-weight: 600;
       }
-      .btn--primary:not(:disabled):hover {
+      .btn--primary:not(:disabled):is(:hover, :focus-visible) {
         border-color: var(--sl-accent-hover);
         background: var(--sl-accent-hover);
         color: var(--sl-on-accent);
       }
       .btn--sm {
-        height: 30px;
-        padding: 0 10px;
+        height: 32px;
+        padding: 0 11px;
+        border-radius: 7px;
+        font-size: 12px;
+      }
+      .btn--xs {
+        height: 28px;
+        padding: 0 9px;
+        border-radius: 7px;
         font-size: 12px;
       }
       .btn--quiet {
@@ -798,26 +962,33 @@
         background: transparent;
         color: var(--sl-muted);
       }
-      .btn--quiet:not(:disabled):hover {
+      .btn--quiet:not(:disabled):is(:hover, :focus-visible) {
         border-color: transparent;
         background: var(--sl-hover);
         color: var(--sl-fg);
       }
       .btn--danger-ghost {
+        border-color: transparent;
+        background: transparent;
         color: var(--sl-danger);
       }
-      .btn--danger-ghost:not(:disabled):hover {
-        border-color: color-mix(in srgb, var(--sl-danger) 45%, transparent);
+      .btn--danger-ghost:not(:disabled):is(:hover, :focus-visible) {
+        border-color: transparent;
         background: var(--sl-danger-soft);
         color: var(--sl-danger);
+      }
+      .btn svg {
+        width: 13px;
+        height: 13px;
       }
 
       .tag {
         display: inline-flex;
         flex: none;
         align-items: center;
+        gap: 5px;
         height: 20px;
-        padding: 0 8px;
+        padding: 0 7px;
         border: 1px solid var(--sl-line);
         border-radius: 999px;
         background: var(--sl-side);
@@ -827,12 +998,12 @@
         white-space: nowrap;
       }
       .tag--ok {
-        border-color: color-mix(in srgb, var(--sl-accent) 42%, transparent);
+        border-color: var(--sl-accent-ring);
         background: var(--sl-accent-soft);
         color: var(--sl-accent);
       }
       .tag--danger {
-        border-color: color-mix(in srgb, var(--sl-danger) 40%, transparent);
+        border-color: var(--sl-danger-line);
         background: var(--sl-danger-soft);
         color: var(--sl-danger);
       }
@@ -842,23 +1013,25 @@
         display: flex;
         flex-wrap: wrap;
         gap: 6px;
-        margin-top: 10px;
+        margin-top: 12px;
       }
       .badge {
         display: inline-flex;
         align-items: center;
         height: 26px;
         border: 1px solid var(--sl-line);
-        border-radius: 999px;
+        border-radius: 7px;
         background: var(--sl-side);
-        transition: border-color 150ms ease;
+        transition:
+          border-color 150ms ease,
+          background 150ms ease;
       }
-      .badge:hover {
+      .badge:is(:hover, :focus-visible) {
         border-color: var(--sl-line-strong);
       }
       .badge-url {
         max-width: 240px;
-        padding: 0 4px 0 10px;
+        padding: 0 4px 0 9px;
         overflow: hidden;
         border: 0;
         background: none;
@@ -868,7 +1041,7 @@
         text-overflow: ellipsis;
         transition: color 150ms ease;
       }
-      .badge:hover .badge-url {
+      .badge:is(:hover, :focus-visible) .badge-url {
         color: var(--sl-fg);
       }
       .badge-del {
@@ -879,59 +1052,73 @@
         height: 18px;
         margin-right: 4px;
         border: 0;
-        border-radius: 999px;
+        border-radius: 5px;
         background: none;
         color: var(--sl-muted);
         transition:
           background 150ms ease,
           color 150ms ease;
       }
-      .badge-del:hover {
+      .badge-del:is(:hover, :focus-visible) {
         background: var(--sl-hover);
         color: var(--sl-fg);
       }
       .badge-del svg {
         width: 10px;
         height: 10px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.8;
-        stroke-linecap: round;
       }
 
-      /* ------------------------------------------------ 左下角头像按钮与身份面板 */
-      .account-dock {
+      /* ------------------------------------------------ 底部栏与左下角账户胶囊 */
+      .shell-footer {
         position: absolute;
-        left: 16px;
-        bottom: 16px;
+        inset: auto 0 0;
         z-index: 65;
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        padding: 14px 16px;
+        pointer-events: none;
+      }
+
+      .account-dock {
+        position: relative;
+        pointer-events: auto;
       }
 
       .account-trigger {
         position: relative;
         display: inline-flex;
         align-items: center;
-        justify-content: center;
-        width: 38px;
-        height: 38px;
-        padding: 0;
-        border: 1px solid var(--sl-line);
-        border-radius: 50%;
-        background: var(--sl-panel);
+        gap: 10px;
+        max-width: 248px;
+        height: 46px;
+        padding: 6px 10px 6px 8px;
+        border: 1px solid transparent;
+        border-radius: 12px;
+        background: transparent;
         color: var(--sl-fg);
+        text-align: left;
         transition:
-          border-color 150ms ease,
           background 150ms ease,
-          transform 150ms ease;
+          border-color 150ms ease,
+          box-shadow 150ms ease;
       }
-      .account-trigger:hover,
+      .account-trigger:is(:hover, :focus-visible),
       .account-trigger[aria-expanded='true'] {
-        border-color: var(--sl-line-strong);
-        background: var(--sl-hover);
+        border-color: var(--sl-line);
+        background: var(--sl-panel);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
       }
-      .account-trigger:focus-visible {
-        outline: 2px solid var(--sl-focus-line);
-        outline-offset: 0;
+      :root[data-scheme='dark'] .account-trigger:is(:hover, :focus-visible),
+      :root[data-scheme='dark'] .account-trigger[aria-expanded='true'] {
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+      }
+
+      .account-avatar-wrap {
+        position: relative;
+        flex: none;
+        width: 30px;
+        height: 30px;
       }
 
       .account-dot {
@@ -943,23 +1130,69 @@
         border: 2px solid var(--sl-bg);
         border-radius: 50%;
         background: var(--sl-accent);
+        transition: border-color 150ms ease;
+      }
+      .account-trigger:is(:hover, :focus-visible) .account-dot,
+      .account-trigger[aria-expanded='true'] .account-dot {
+        border-color: var(--sl-card);
       }
       .account-dot--danger {
         background: var(--sl-danger);
       }
 
-      /* 向上弹出的账号面板（对齐 AgentSidebar 底部用户菜单） */
+      .account-trigger-meta {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .account-trigger-name {
+        font-size: 13px;
+        font-weight: 550;
+        line-height: 1.2;
+        color: var(--sl-fg);
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .account-trigger-sub {
+        font-size: 11px;
+        line-height: 1.2;
+        color: var(--sl-muted);
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .account-trigger-sub.is-danger {
+        color: var(--sl-danger);
+      }
+      .account-chevron {
+        width: 14px;
+        height: 14px;
+        color: var(--sl-muted);
+        transition: color 150ms ease;
+      }
+      .account-trigger:is(:hover, :focus-visible) .account-chevron,
+      .account-trigger[aria-expanded='true'] .account-chevron {
+        color: var(--sl-fg-2);
+      }
+
+      /* ------------------------------------------------ 向上弹出的轻量账户菜单 */
       .account-panel {
         position: absolute;
         left: 0;
-        bottom: calc(100% + 10px);
-        width: 328px;
+        bottom: calc(100% + 8px);
+        width: 296px;
         max-width: calc(100vw - 32px);
-        max-height: calc(100dvh - 104px);
+        max-height: calc(100dvh - 110px);
         overflow-y: auto;
-        border: 1px solid var(--sl-line);
-        border-radius: 12px;
+        padding: 6px;
+        border: 1px solid var(--sl-line-strong);
+        border-radius: 14px;
         background: var(--sl-panel);
+        backdrop-filter: blur(22px) saturate(1.35);
+        -webkit-backdrop-filter: blur(22px) saturate(1.35);
         box-shadow: var(--sl-pop-shadow);
         transform-origin: bottom left;
         animation: panel-pop 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
@@ -967,72 +1200,76 @@
       @keyframes panel-pop {
         from {
           opacity: 0;
-          transform: translateY(6px) scale(0.96);
+          transform: translateY(6px) scale(0.97);
         }
       }
 
-      .panel-sec {
-        padding: 12px 14px;
+      .menu-group {
+        padding: 2px;
       }
-      .panel-sec + .panel-sec {
-        border-top: 1px solid var(--sl-line);
+      .menu-sep {
+        height: 1px;
+        margin: 6px 8px;
+        background: var(--sl-line-subtle);
       }
-      .panel-head {
+      .menu-label-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 8px;
+        padding: 6px 8px 4px;
       }
-      .panel-title {
-        font-size: 12px;
+      .menu-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
         font-weight: 600;
+        letter-spacing: 0.01em;
         color: var(--sl-muted);
       }
-      .panel-hint {
-        margin-bottom: 8px;
-        color: var(--sl-muted);
-        font-size: 12px;
-        line-height: 1.5;
+      .menu-label svg {
+        width: 12px;
+        height: 12px;
+        opacity: 0.85;
       }
 
-      /* 身份列表（本地用户 / HostID SSO） */
+      /* 身份切换行（无框轻量列表，选中态用勾选图标表达） */
       .id-list {
         display: flex;
         flex-direction: column;
-        gap: 4px;
+        gap: 2px;
       }
       .id-row {
         display: flex;
         align-items: center;
         gap: 10px;
         width: 100%;
-        padding: 7px 9px;
-        border: 1px solid transparent;
-        border-radius: 8px;
+        padding: 7px 8px;
+        border: 0;
+        border-radius: 9px;
         background: transparent;
         color: var(--sl-fg);
         text-align: left;
-        transition:
-          background 140ms ease,
-          border-color 140ms ease;
+        transition: background 130ms ease;
       }
-      .id-row:hover {
-        background: var(--sl-side);
+      .id-row:is(:hover, :focus-visible) {
+        background: var(--sl-hover);
       }
       .id-row.is-active {
-        border-color: var(--sl-line);
-        background: var(--sl-side);
+        background: var(--sl-active);
       }
       .id-meta {
         flex: 1;
         min-width: 0;
         display: flex;
         flex-direction: column;
+        gap: 1px;
       }
       .id-name {
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 550;
+        line-height: 1.25;
         color: var(--sl-fg);
         overflow: hidden;
         white-space: nowrap;
@@ -1040,44 +1277,119 @@
       }
       .id-sub {
         font-size: 11.5px;
+        line-height: 1.25;
         color: var(--sl-muted);
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
       }
-      .id-badge {
-        flex: none;
-        font-size: 11px;
-        font-weight: 600;
+      .id-check {
+        width: 15px;
+        height: 15px;
         color: var(--sl-accent);
       }
 
-      /* HostID SSO 登录态紧凑行 */
+      /* 菜单动作行（编辑本地资料） */
+      .menu-action {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        height: 34px;
+        padding: 0 8px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--sl-fg-2);
+        font-size: 12.5px;
+        font-weight: 500;
+        text-align: left;
+        transition:
+          background 130ms ease,
+          color 130ms ease;
+      }
+      .menu-action:is(:hover, :focus-visible),
+      .menu-action[aria-expanded='true'] {
+        background: var(--sl-hover);
+        color: var(--sl-fg);
+      }
+      .menu-action > span {
+        flex: 1;
+        min-width: 0;
+      }
+      .menu-action-icon {
+        width: 14px;
+        height: 14px;
+        color: var(--sl-muted);
+      }
+      .menu-action-chevron {
+        width: 14px;
+        height: 14px;
+        color: var(--sl-muted);
+        transition: transform 150ms ease;
+      }
+      .menu-action[aria-expanded='true'] .menu-action-chevron {
+        transform: rotate(90deg);
+      }
+
+      /* 渐进展开的本地资料编辑区 */
+      .local-editor {
+        margin: 4px 6px 2px;
+        padding: 10px;
+        border: 1px solid var(--sl-line-subtle);
+        border-radius: 10px;
+        background: var(--sl-side);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .local-editor-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .local-editor-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .local-editor-btns {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: auto;
+      }
+
+      /* HostID SSO 区（无多余套框） */
       .sso-status {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
-        padding: 7px 10px;
-        border: 1px solid var(--sl-line);
-        border-radius: 8px;
-        background: var(--sl-side);
+        gap: 8px;
+        padding: 5px 8px 6px;
       }
       .sso-host {
         flex: 1;
         min-width: 0;
         font-size: 12px;
-        color: var(--sl-muted);
+        color: var(--sl-fg-2);
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
       }
-      .sso-status + .panel-hint,
-      .sso-status + .row {
-        margin-top: 8px;
+      .panel-hint {
+        padding: 0 8px 8px;
+        color: var(--sl-muted);
+        font-size: 11.5px;
+        line-height: 1.45;
+      }
+      .sso-form {
+        padding: 0 8px 6px;
+        gap: 6px;
       }
 
-      /* 头像与本地用户编辑 */
+      /* 头像 */
       .avatar {
         display: flex;
         flex: none;
@@ -1085,7 +1397,7 @@
         justify-content: center;
         overflow: hidden;
         border-radius: 999px;
-        background: var(--sl-hover);
+        background: var(--sl-active);
         color: var(--sl-fg-2);
         font-weight: 600;
         line-height: 1;
@@ -1103,7 +1415,8 @@
       .avatar.full {
         width: 100%;
         height: 100%;
-        font-size: 14px;
+        font-size: 12.5px;
+        border: 1px solid var(--sl-line);
       }
 
       .avatar-tile {
@@ -1112,33 +1425,32 @@
         flex: none;
         align-items: center;
         justify-content: center;
-        width: 36px;
-        height: 36px;
+        width: 34px;
+        height: 34px;
         border: 1px solid var(--sl-line);
         border-radius: 999px;
-        background: var(--sl-bg);
+        background: var(--sl-card);
+        overflow: hidden;
         transition: border-color 150ms ease;
       }
-      .avatar-tile:hover,
-      .avatar-tile:focus-visible {
+      .avatar-tile:is(:hover, :focus-visible) {
         border-color: var(--sl-line-strong);
       }
       .avatar-tile__hint {
         position: absolute;
-        inset: 1px;
+        inset: 0;
         display: flex;
         align-items: center;
         justify-content: center;
         border-radius: 999px;
-        background: rgba(16, 18, 19, 0.6);
+        background: rgba(14, 16, 17, 0.64);
         color: #fff;
         font-size: 10px;
         font-weight: 600;
         opacity: 0;
         transition: opacity 150ms ease;
       }
-      .avatar-tile:hover .avatar-tile__hint,
-      .avatar-tile:focus-visible .avatar-tile__hint {
+      .avatar-tile:is(:hover, :focus-visible) .avatar-tile__hint {
         opacity: 1;
       }
 
@@ -1146,7 +1458,7 @@
       .toasts {
         position: fixed;
         left: 50%;
-        top: 20px;
+        top: 18px;
         z-index: 2147483646;
         display: flex;
         flex-direction: column;
@@ -1159,15 +1471,15 @@
       .toast {
         max-width: 100%;
         padding: 9px 14px;
-        border: 1px solid var(--sl-line);
+        border: 1px solid var(--sl-line-strong);
         border-left: 3px solid var(--sl-accent);
-        border-radius: 8px;
+        border-radius: 10px;
         background: var(--sl-panel);
         color: var(--sl-fg);
         font-size: 13px;
         font-weight: 500;
-        line-height: 1.5;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+        line-height: 1.45;
+        box-shadow: var(--sl-toast-shadow);
         opacity: 0;
         transform: translateY(-6px);
         transition:
@@ -1180,6 +1492,26 @@
       }
       .toast[data-kind='error'] {
         border-left-color: var(--sl-danger);
+      }
+
+      @media (max-width: 560px) {
+        .stage-scroll {
+          padding: 56px 18px 84px;
+        }
+        .launcher {
+          transform: none;
+        }
+        .launch-pair {
+          flex-direction: column;
+          gap: 10px;
+        }
+        .launch-slot--local {
+          margin-right: 0;
+        }
+        .launch-btn {
+          min-height: 100px;
+          gap: 12px;
+        }
       }
 
       @media (prefers-reduced-motion: reduce) {
@@ -1207,19 +1539,19 @@
           title="当前：跟随系统 · 切换为浅色"
           aria-label="外观：跟随系统，切换为浅色"
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <use id="appearance-icon" href="lucide.svg#appearance-system" />
           </svg>
         </button>
         <div class="win-controls">
           <button class="wbtn wbtn--minimize" type="button" id="win-min" title="最小化" aria-label="最小化">
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="lucide.svg#minimize" /></svg>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="lucide.svg#minimize" /></svg>
           </button>
           <button class="wbtn wbtn--maximize" type="button" id="win-max" title="最大化" aria-label="最大化">
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" id="win-max-icon"><use href="lucide.svg#maximize" /></svg>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" id="win-max-icon"><use href="lucide.svg#maximize" /></svg>
           </button>
           <button class="wbtn wbtn--close" type="button" id="win-close" title="关闭" aria-label="关闭">
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="lucide.svg#close" /></svg>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="lucide.svg#close" /></svg>
           </button>
         </div>
       </header>
@@ -1227,7 +1559,9 @@
       <main class="stage-scroll">
         <div class="launcher">
           <header class="hero">
-            <img class="hero-logo" src="icon-128x128.png" width="56" height="56" alt="" draggable="false" />
+            <div class="hero-emblem" aria-hidden="true">
+              <img class="hero-logo" src="icon-128x128.png" width="48" height="48" alt="" draggable="false" />
+            </div>
             <h1 class="hero-title" id="brand-name"></h1>
             <p class="hero-sub" id="brand-tagline"></p>
             <div class="status-pill" role="status">
@@ -1238,23 +1572,56 @@
 
           <!-- 会话失效提示：仅在会话过期时出现 -->
           <div class="notice" id="session-banner" hidden>
+            <svg class="icon notice-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <use href="lucide.svg#circle-alert" />
+            </svg>
             <span class="notice-text">HostID 会话已失效，请重新登录。</span>
-            <button id="session-relogin" class="btn btn--sm btn--primary" type="button">重新登录</button>
-            <button id="session-dismiss" class="notice-close" type="button" aria-label="关闭">×</button>
+            <button id="session-relogin" class="btn btn--xs notice-action" type="button">重新登录</button>
+            <button id="session-dismiss" class="notice-close" type="button" aria-label="关闭">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <use href="lucide.svg#close" />
+              </svg>
+            </button>
           </div>
 
-          <!-- 主启动区：初始仅显示双按钮；点击「启动远程后端」后本地按钮消失、远程区展开为输入框 -->
+          <!-- 主启动区：双模式卡片；点击「启动远程后端」后平滑收起并展开远程地址表单 -->
           <section class="launch-stage" id="launch-stage" aria-label="启动模式">
             <div class="launch-pair-wrap">
               <div class="launch-pair">
                 <div class="launch-slot launch-slot--local">
                   <button id="choose-local" class="launch-btn launch-btn--primary" type="button">
-                    启动本地服务器
+                    <span class="launch-card-top">
+                      <span class="launch-icon" aria-hidden="true">
+                        <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                          <use href="lucide.svg#hard-drive" />
+                        </svg>
+                      </span>
+                      <svg class="icon launch-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <use href="lucide.svg#arrow-right" />
+                      </svg>
+                    </span>
+                    <span class="launch-copy">
+                      <span class="launch-title" id="choose-local-label">启动本地服务器</span>
+                      <span class="launch-desc">本机独立运行，数据与记忆保存在本地</span>
+                    </span>
                   </button>
                 </div>
                 <div class="launch-slot launch-slot--remote">
                   <button id="open-remote" class="launch-btn" type="button">
-                    启动远程后端
+                    <span class="launch-card-top">
+                      <span class="launch-icon" aria-hidden="true">
+                        <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                          <use href="lucide.svg#globe" />
+                        </svg>
+                      </span>
+                      <svg class="icon launch-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <use href="lucide.svg#arrow-right" />
+                      </svg>
+                    </span>
+                    <span class="launch-copy">
+                      <span class="launch-title" id="open-remote-label">启动远程后端</span>
+                      <span class="launch-desc">连接服务端实例，通过 HostID 登录访问</span>
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1265,17 +1632,22 @@
                 <div class="card" id="card-remote">
                   <div class="card-head">
                     <div class="card-title-row">
+                      <span class="card-icon" aria-hidden="true">
+                        <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                          <use href="lucide.svg#globe" />
+                        </svg>
+                      </span>
                       <h2>远程后端</h2>
                       <span class="tag" id="remote-tag" hidden>上次使用</span>
                     </div>
                     <button id="remote-back" class="back-btn" type="button" title="返回选择">
-                      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                         <use href="lucide.svg#arrow-left" />
                       </svg>
                       <span>返回</span>
                     </button>
                   </div>
-                  <p class="card-desc">连接服务端部署，通过 HostID SSO 登录访问。</p>
+                  <p class="card-desc">输入服务端部署地址，通过 HostID SSO 登录访问。</p>
                   <form class="row" id="remote-form">
                     <input
                       id="remote-url"
@@ -1295,89 +1667,134 @@
         </div>
       </main>
 
-      <!-- 左下角圆形头像按钮与向上展开的身份 / SSO 面板 -->
-      <div class="account-dock" id="account-dock">
-        <button
-          class="account-trigger"
-          type="button"
-          id="account-btn"
-          title="账户与身份"
-          aria-label="账户与身份"
-          aria-haspopup="dialog"
-          aria-expanded="false"
-          aria-controls="account-panel"
-        >
-          <span class="avatar full" id="account-btn-avatar"></span>
-          <span class="account-dot" id="account-dot" hidden aria-hidden="true"></span>
-        </button>
+      <!-- 底部栏：左下角紧凑账户胶囊与渐进展开的身份菜单 -->
+      <footer class="shell-footer">
+        <div class="account-dock" id="account-dock">
+          <button
+            class="account-trigger"
+            type="button"
+            id="account-btn"
+            title="账户与身份"
+            aria-label="账户与身份"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="account-panel"
+          >
+            <span class="account-avatar-wrap">
+              <span class="avatar full" id="account-btn-avatar"></span>
+              <span class="account-dot" id="account-dot" hidden aria-hidden="true"></span>
+            </span>
+            <span class="account-trigger-meta">
+              <span class="account-trigger-name" id="account-btn-name">本地用户</span>
+              <span class="account-trigger-sub" id="account-btn-sub">本机模式</span>
+            </span>
+            <svg class="icon account-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <use href="lucide.svg#chevrons-up-down" />
+            </svg>
+          </button>
 
-        <div
-          class="account-panel"
-          id="account-panel"
-          role="dialog"
-          aria-label="账户与身份"
-          hidden
-        >
-          <div class="panel-sec">
-            <div class="panel-head">
-              <span class="panel-title">当前身份</span>
+          <div
+            class="account-panel"
+            id="account-panel"
+            role="dialog"
+            aria-label="账户与身份"
+            hidden
+          >
+            <div class="menu-group">
+              <div class="menu-label-row">
+                <span class="menu-label">切换身份</span>
+              </div>
+              <div class="id-list" id="user-ids"></div>
             </div>
-            <div class="id-list" id="user-ids"></div>
-          </div>
 
-          <div class="panel-sec">
-            <div class="panel-head">
-              <span class="panel-title">HostID SSO</span>
-              <span class="tag" id="sso-badge">未登录</span>
-            </div>
-            <div class="sso-status" id="sso-profile" hidden>
-              <span class="sso-host" id="sso-host"></span>
-              <button id="logout-sso" class="btn btn--sm btn--danger-ghost" type="button">退出登录</button>
-            </div>
-            <p class="panel-hint" id="login-hostid-hint">输入 HostID 地址，将在独立窗口完成登录。</p>
-            <form class="row" id="hostid-form">
-              <input
-                id="hostid-url"
-                class="input"
-                type="url"
-                placeholder="https://hostid.example.com"
-                spellcheck="false"
-                aria-label="HostID 服务端地址"
-              />
-              <button id="login-hostid" class="btn btn--sm" type="submit">登录</button>
-            </form>
-          </div>
+            <div class="menu-sep" role="separator"></div>
 
-          <div class="panel-sec">
-            <div class="panel-head">
-              <span class="panel-title">本地用户</span>
-              <button id="avatar-clear" class="btn btn--sm btn--quiet" type="button" hidden>移除头像</button>
-            </div>
-            <div class="row">
+            <div class="menu-group">
               <button
-                id="pick-avatar-btn"
-                class="avatar-tile"
                 type="button"
-                title="选择头像"
-                aria-label="选择头像"
+                class="menu-action"
+                id="toggle-local-editor"
+                aria-expanded="false"
+                aria-controls="local-editor"
               >
-                <span class="avatar sm" id="pick-avatar"></span>
-                <span class="avatar-tile__hint">更换</span>
+                <svg class="icon menu-action-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <use href="lucide.svg#pencil" />
+                </svg>
+                <span>编辑本地资料</span>
+                <svg class="icon menu-action-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <use href="lucide.svg#chevron-right" />
+                </svg>
               </button>
-              <input id="avatar-file" type="file" accept="image/*" hidden />
-              <input
-                id="local-name"
-                class="input"
-                type="text"
-                placeholder="本地用户"
-                spellcheck="false"
-                aria-label="本地用户名"
-              />
-              <button id="save-local" class="btn btn--sm" type="button">保存</button>
+
+              <div class="local-editor" id="local-editor" hidden>
+                <div class="local-editor-row">
+                  <button
+                    id="pick-avatar-btn"
+                    class="avatar-tile"
+                    type="button"
+                    title="选择头像"
+                    aria-label="选择头像"
+                  >
+                    <span class="avatar sm" id="pick-avatar"></span>
+                    <span class="avatar-tile__hint">更换</span>
+                  </button>
+                  <input id="avatar-file" type="file" accept="image/*" hidden />
+                  <input
+                    id="local-name"
+                    class="input input--sm"
+                    type="text"
+                    placeholder="本地用户"
+                    spellcheck="false"
+                    aria-label="本地用户名"
+                  />
+                </div>
+                <div class="local-editor-foot">
+                  <button id="avatar-clear" class="btn btn--xs btn--quiet" type="button" hidden>移除头像</button>
+                  <div class="local-editor-btns">
+                    <button id="cancel-local" class="btn btn--xs btn--quiet" type="button">取消</button>
+                    <button id="save-local" class="btn btn--xs btn--primary" type="button">保存</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="menu-sep" role="separator"></div>
+
+            <div class="menu-group">
+              <div class="menu-label-row">
+                <span class="menu-label">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <use href="lucide.svg#key-round" />
+                  </svg>
+                  <span>HostID SSO</span>
+                </span>
+                <span class="tag" id="sso-badge">未登录</span>
+              </div>
+              <div class="sso-status" id="sso-profile" hidden>
+                <span class="sso-host" id="sso-host"></span>
+                <button id="logout-sso" class="btn btn--xs btn--danger-ghost" type="button">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <use href="lucide.svg#log-out" />
+                  </svg>
+                  <span>退出登录</span>
+                </button>
+              </div>
+              <p class="panel-hint" id="login-hostid-hint">输入 HostID 地址，在独立窗口完成登录。</p>
+              <form class="row sso-form" id="hostid-form">
+                <input
+                  id="hostid-url"
+                  class="input input--sm"
+                  type="url"
+                  placeholder="https://hostid.example.com"
+                  spellcheck="false"
+                  aria-label="HostID 服务端地址"
+                />
+                <button id="login-hostid" class="btn btn--sm" type="submit">登录</button>
+              </form>
             </div>
           </div>
         </div>
-      </div>
+      </footer>
     </div>
 
     <div id="rz" aria-hidden="true">
@@ -1541,23 +1958,42 @@
         )
       }
 
-      /* -------------------------------------------------------- 左下角账号面板 */
+      /* -------------------------------------------------------- 左下角账号菜单 */
 
       const accountDock = document.getElementById('account-dock')
       const accountBtn = document.getElementById('account-btn')
       const accountBtnAvatar = document.getElementById('account-btn-avatar')
+      const accountBtnName = document.getElementById('account-btn-name')
+      const accountBtnSub = document.getElementById('account-btn-sub')
       const accountDot = document.getElementById('account-dot')
       const accountPanel = document.getElementById('account-panel')
+      const toggleLocalEditorBtn = document.getElementById('toggle-local-editor')
+      const localEditorEl = document.getElementById('local-editor')
+      const cancelLocalBtn = document.getElementById('cancel-local')
+
+      function setLocalEditorOpen(open, focusInput = false) {
+        if (localEditorEl) localEditorEl.hidden = !open
+        if (toggleLocalEditorBtn) toggleLocalEditorBtn.setAttribute('aria-expanded', open ? 'true' : 'false')
+        if (open && focusInput && localNameEl) localNameEl.focus()
+      }
 
       function setAccountPanelOpen(open) {
         accountPanel.hidden = !open
         accountBtn.setAttribute('aria-expanded', open ? 'true' : 'false')
+        if (!open) setLocalEditorOpen(false)
       }
 
       accountBtn.addEventListener('click', (e) => {
         e.stopPropagation()
         setAccountPanelOpen(accountPanel.hidden)
       })
+
+      if (toggleLocalEditorBtn) {
+        toggleLocalEditorBtn.addEventListener('click', () => {
+          const opening = localEditorEl ? localEditorEl.hidden : false
+          setLocalEditorOpen(opening, opening)
+        })
+      }
 
       document.addEventListener('pointerdown', (e) => {
         if (!accountPanel.hidden && !accountDock.contains(e.target)) {
@@ -1573,7 +2009,9 @@
       const remoteInput = document.getElementById('remote-url')
       const remoteForm = document.getElementById('remote-form')
       const localBtn = document.getElementById('choose-local')
+      const localLabelEl = document.getElementById('choose-local-label')
       const openRemoteBtn = document.getElementById('open-remote')
+      const openRemoteLabelEl = document.getElementById('open-remote-label')
       const remoteBackBtn = document.getElementById('remote-back')
       const remoteBtn = document.getElementById('choose-remote')
       const remoteTagEl = document.getElementById('remote-tag')
@@ -1674,8 +2112,12 @@
         const remoteInst = sessionFor('remote')
         const localBoot = phase === 'boot' && mode === 'local'
 
-        localBtn.textContent = localBoot ? '启动中…' : localInst ? '回到本地实例' : '启动本地服务器'
-        openRemoteBtn.textContent = remoteInst ? '回到远程实例' : '启动远程后端'
+        const localText = localBoot ? '启动中…' : localInst ? '回到本地实例' : '启动本地服务器'
+        const remoteText = remoteInst ? '回到远程实例' : '启动远程后端'
+        if (localLabelEl) localLabelEl.textContent = localText
+        else localBtn.textContent = localText
+        if (openRemoteLabelEl) openRemoteLabelEl.textContent = remoteText
+        else openRemoteBtn.textContent = remoteText
         remoteBtn.textContent = remoteInst ? '回到实例' : '连接'
 
         if (remoteInst) {
@@ -1807,7 +2249,7 @@
           del.className = 'badge-del'
           del.title = '删除这条记录'
           del.setAttribute('aria-label', '删除 ' + url)
-          del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="lucide.svg#close" /></svg>'
+          del.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="lucide.svg#close" /></svg>'
           del.addEventListener('click', () => {
             saveHosts(loadHosts().filter((h) => h !== url))
           })
@@ -1865,9 +2307,19 @@
 
       function currentIdentity() {
         if (users.current === 'sso' && users.sso) {
-          return { name: users.sso.name, avatar: users.sso.avatar, sub: users.sso.email || 'HostID SSO' }
+          return {
+            name: users.sso.name,
+            avatar: users.sso.avatar,
+            sub: users.sso.email || 'HostID SSO',
+            shortSub: sessionExpiredFlag ? '会话已失效' : 'HostID SSO',
+          }
         }
-        return { name: users.local.name || '本地用户', avatar: users.local.avatar, sub: '本地用户' }
+        return {
+          name: users.local.name || '本地用户',
+          avatar: users.local.avatar,
+          sub: '本地用户',
+          shortSub: sessionExpiredFlag ? '会话已失效' : '本机模式',
+        }
       }
 
       function idRow(kind, name, avatar, sub) {
@@ -1891,8 +2343,9 @@
         row.append(av, meta)
         if (active) {
           const mark = document.createElement('span')
-          mark.className = 'id-badge'
-          mark.textContent = '当前'
+          mark.className = 'id-check-wrap'
+          mark.setAttribute('aria-hidden', 'true')
+          mark.innerHTML = '<svg class="icon id-check" viewBox="0 0 24 24" focusable="false"><use href="lucide.svg#check" /></svg>'
           row.appendChild(mark)
         }
         row.addEventListener('click', () => switchUser(kind))
@@ -1916,13 +2369,18 @@
         loginHostidHintEl.hidden = loggedIn
         loginHostidHintEl.textContent = sessionExpiredFlag
           ? '会话已过期，请确认 HostID 地址后重新登录。'
-          : '输入 HostID 地址，将在独立窗口完成登录。'
+          : '输入 HostID 地址，在独立窗口完成登录。'
         loginHostidBtn.textContent = sessionExpiredFlag ? '重新登录' : '登录'
       }
 
       function paintAccountTrigger() {
         const cur = currentIdentity()
         paintAvatar(accountBtnAvatar, cur.name, cur.avatar)
+        if (accountBtnName) accountBtnName.textContent = cur.name
+        if (accountBtnSub) {
+          accountBtnSub.textContent = cur.shortSub
+          accountBtnSub.classList.toggle('is-danger', Boolean(sessionExpiredFlag))
+        }
         accountBtn.title = `${cur.name} · ${cur.sub}`
         accountBtn.setAttribute('aria-label', `账户与身份（当前：${cur.name}）`)
         if (sessionExpiredFlag) {
@@ -2044,6 +2502,7 @@
           pendingAvatar = null
           users.local = { name, avatar }
           renderUsers()
+          setLocalEditorOpen(false)
           toast('已保存；下次启动本地服务器时生效')
         } catch (e) {
           toast(String(e), 'error')
@@ -2051,6 +2510,14 @@
       }
 
       document.getElementById('save-local').addEventListener('click', saveLocalUser)
+      if (cancelLocalBtn) {
+        cancelLocalBtn.addEventListener('click', () => {
+          pendingAvatar = null
+          localNameEl.value = (users.local && users.local.name) || ''
+          paintLocalAvatar()
+          setLocalEditorOpen(false)
+        })
+      }
       localNameEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault()

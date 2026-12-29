@@ -150,7 +150,7 @@
 
 .rukksh-surface .toast-card,
 .toast-card.rukksh-surface {
-  background: color-mix(in srgb, var(--sl-panel) 96%, transparent);
+  background: var(--sl-panel);
   border-color: var(--sl-line);
   box-shadow: var(--sl-shadow-popover);
 }

@@ -118,7 +118,7 @@ else
     # 与 Windows 脚本保持相同模块集。先生成再替换，jlink 失败时保留旧运行时。
     staging_dir="$(mktemp -d "$runtime_dir/.jlink.XXXXXX")"
     trap 'rm -rf -- "$staging_dir"' EXIT
-    modules='java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.sql.rowset,java.transaction.xa,java.xml,java.xml.crypto,jdk.crypto.ec,jdk.jfr,jdk.unsupported'
+    modules='java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.sql.rowset,java.transaction.xa,java.xml,java.xml.crypto,jdk.crypto.ec,jdk.jfr,jdk.unsupported,jdk.zipfs'
     jlink --add-modules "$modules" --strip-debug --no-header-files --no-man-pages \
         --compress=zip-6 --output "$staging_dir/jre"
     "$staging_dir/jre/bin/java" -version

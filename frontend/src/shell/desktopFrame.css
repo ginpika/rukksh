@@ -3,6 +3,24 @@ body[data-df] {
   background: transparent;
 }
 
+/* 弹窗和浮层也可能挂在 body 下。只关掉桌面端的焦点框，保留选中标记、
+   表单边界、正常投影和系统强制颜色模式的焦点提示。 */
+@media not (forced-colors: active) {
+  body[data-df] {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body[data-df] :focus,
+  body[data-df] label:focus-within,
+  body[data-df] .sl-switch__input:focus + .sl-switch__track {
+    /* 各页面有独立的 :focus-visible 规则，加载顺序和选择器权重不同。 */
+    outline: none !important;
+    --tw-ring-color: transparent;
+  }
+  body[data-df] .sl-chat__icon:focus-visible {
+    color: var(--sl-fg);
+  }
+}
+
 .df {
   /* 结构常数不变；默认浅色配色，深档见下方 data-scheme 覆盖。 */
   --df-radius: 20px;

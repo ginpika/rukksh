@@ -196,13 +196,12 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const [panelOpen, setPanelOpen] = useState(false)
   const [lookup, setLookup] = useState<{ key: string; query: string }>()
   const [original, setOriginal] = useState<{ id: string; message: number }>()
-  const [newOptions, setNewOptions] = useRememberedState<Record<string, { temporary: boolean; project: string; advanced?: boolean; autoCompact?: boolean }>>('agent:new-options', {})
+  const [newOptions, setNewOptions] = useRememberedState<Record<string, { project: string; advanced?: boolean; autoCompact?: boolean }>>('agent:new-options', {})
   // Switching the recipient of an unsent message should keep this draft and leave the other Agent's draft alone.
   const [draftSlot, setDraftSlot] = useRememberedState<string | null>('agent:active-draft-slot', null)
   const optionsKey = draftSlot ?? newDraftKey(selectedAgentId)
-  const { temporary = false, project = '', advanced: draftAdvanced = false, autoCompact: draftAutoCompact = true } = newOptions[optionsKey] ?? {}
+  const { project = '', advanced: draftAdvanced = false, autoCompact: draftAutoCompact = true } = newOptions[optionsKey] ?? {}
   const [savingMode, setSavingMode] = useState<{ id: string; showCot?: boolean; autoCompact?: boolean } | null>(null)
-  const initialProject = temporary ? '' : project
   const [evidence, setEvidence] = useState<{ session: string; message: number; sections: string[] } | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [msgs, setMsgs] = useState<ViewMsg[]>([])
@@ -571,10 +570,10 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     currentRef.current = null; requests.current.history++
     composerPreferences.current.set(`new:${selectedAgentRef.current ?? CORE_AGENT_ID}`, preferenceRef.current)
     randomizeSlogan()
-    // Restore a draft with its original memory scope. An empty new chat starts with defaults.
+    // An empty new chat starts with defaults.
     const nextKey = newDraftKey(selectedAgentRef.current)
     if (!drafts[nextKey] && !attachmentDrafts[nextKey]?.length) {
-      setNewOptions(prev => ({ ...prev, [nextKey]: { temporary: false, project: '' } }))
+      setNewOptions(prev => ({ ...prev, [nextKey]: { project: '' } }))
     }
     setSessionId(null); setMsgs([]); setLoading(false); setMessageError(false)
     setHistoryOpen(false); setQuery('')
@@ -604,7 +603,6 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     setNewOptions(prev => ({
       ...prev,
       [nextKey]: {
-        temporary: false,
         project: projectId,
         advanced: prev[nextKey]?.advanced,
         autoCompact: prev[nextKey]?.autoCompact,
@@ -819,13 +817,13 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
         return
       }
       if (!id) {
-        const created = await createSession(initialProject || null, temporary)
+        const created = await createSession(project || null, false)
         await updateSessionConfig(created.id, { agentId, modelId: modelId || null, promptId: null, showCot: draftAdvanced, autoCompact: draftAutoCompact, showRounds: null })
-        setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: false, project: '' } }))
+        setNewOptions(prev => ({ ...prev, [optionsKey]: { project: '' } }))
         id = created.id
         currentRef.current = id; setSessionId(id)
         window.localStorage.setItem(LAST_SESSION_KEY, id)
-        const session: SessionItem = { id, memoryOff: temporary, title: null, agentId, modelId: modelId || null, promptId: null, projectId: initialProject || null, showCot: draftAdvanced, autoCompact: draftAutoCompact, showRounds: null, unread: false, generating: false, updatedAt: new Date().toISOString() }
+        const session: SessionItem = { id, memoryOff: false, title: null, agentId, modelId: modelId || null, promptId: null, projectId: project || null, showCot: draftAdvanced, autoCompact: draftAutoCompact, showRounds: null, unread: false, generating: false, updatedAt: new Date().toISOString() }
         sessionsRef.current = [session, ...sessionsRef.current]
         setSessions(sessionsRef.current)
       } else if ((sessionsRef.current.find(session => session.id === id)?.modelId ?? '') !== modelId) {
@@ -875,7 +873,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
         setToast('暂时无法发送，请稍后重试')
       }
     } finally { creatingRef.current = false; setCreating(false) }
-  }, [temporary, initialProject, draftAdvanced, draftAutoCompact, optionsKey, setNewOptions, loading, messageError, reloadSessions, modelId, supportedEffort, draftKey, setDrafts, setText])
+  }, [project, draftAdvanced, draftAutoCompact, optionsKey, setNewOptions, loading, messageError, reloadSessions, modelId, supportedEffort, draftKey, setDrafts, setText])
 
   const addFiles = (selection: FileList | null) => {
     if (!selection?.length || busy || creatingRef.current) return
@@ -906,7 +904,15 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const changeControl = async (key: 'showCot' | 'autoCompact', enabled: boolean) => {
     if (!sessionId) {
       const option = key === 'showCot' ? 'advanced' : key
-      setNewOptions(prev => ({ ...prev, [optionsKey]: { ...prev[optionsKey], temporary, project, [option]: enabled } }))
+      setNewOptions(prev => ({
+        ...prev,
+        [optionsKey]: {
+          project,
+          advanced: prev[optionsKey]?.advanced,
+          autoCompact: prev[optionsKey]?.autoCompact,
+          [option]: enabled,
+        },
+      }))
       return
     }
     setSavingMode({ id: sessionId, [key]: enabled })
@@ -1031,7 +1037,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     }
   }
 
-  const currentProject = sessionId ? title?.projectId : initialProject
+  const currentProject = sessionId ? title?.projectId : project
   const projectName = currentProject && (projects.find(p => p.id === currentProject)?.name || '已选项目')
   const mainAgent = peers.find(peer => peer.id === CORE_AGENT_ID) ?? null
   const currentAgent = selectedAgentId ? peers.find(peer => peer.id === selectedAgentId) : mainAgent
@@ -1112,7 +1118,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
         restorePreferences(nextKey)
         randomizeSlogan()
         if (!drafts[nextKey] && !attachmentDrafts[nextKey]?.length) {
-          setNewOptions(prev => ({ ...prev, [nextKey]: { temporary: false, project: '' } }))
+          setNewOptions(prev => ({ ...prev, [nextKey]: { project: '' } }))
         }
         setSessionId(null)
         setMsgs([])
@@ -1415,7 +1421,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     () => (settings?.models ?? []).map(model => ({ id: model.id, name: model.name })),
     [settings],
   )
-  const temporaryActive = Boolean(sessionId ? title?.memoryOff : temporary)
+  const temporaryActive = Boolean(sessionId && title?.memoryOff)
   const enterCoding = (project?: string, run?: string) => {
     const params = new URLSearchParams()
     if (project) params.set('project', project)
@@ -1544,11 +1550,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
             </button>
           )}
           <div className="sl-chat__headtools">
-            {!sessionId ? <label className={`sl-memory-switch${temporary ? ' is-active' : ''}`}><input type="checkbox" checked={temporary} disabled={creating}
-              onChange={e => {
-                const checked = e.target.checked
-                setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: checked, project: '', advanced: draftAdvanced, autoCompact: draftAutoCompact } }))
-              }} /><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></label> : title?.memoryOff && <span className="sl-memory-switch is-active is-readonly"><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></span>}
+            {sessionId && title?.memoryOff && <span className="sl-memory-switch is-active is-readonly"><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></span>}
             {sidebarView !== 'project' && (
               <button ref={historyButtonRef} type="button" className="sl-chat__icon" title="历史对话" aria-label="历史对话" aria-expanded={historyOpen} aria-controls="rukksh-agent-history" onClick={() => { setHistoryOpen(!historyOpen); setQuery('') }}><History size={18} /></button>
             )}

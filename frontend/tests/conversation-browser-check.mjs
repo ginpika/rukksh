@@ -663,12 +663,13 @@ try {
   assert.equal(actions.at(-1).lastMessageId,11)
   await input.fill('')
   await button('新对话').click()
-  await page.getByRole('checkbox',{name:'临时'}).check()
-  await input.fill('新的临时问题')
+  assert.equal(await page.getByRole('checkbox', { name: '临时' }).count(), 0)
+  assert.equal(await page.locator('.sl-memory-switch').count(), 0)
+  await input.fill('普通新问题')
   const created = page.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST')
   await input.press('Enter')
   await created
-  assert.equal(actions.at(-1).memoryOff,true)
+  assert.equal(actions.at(-1).memoryOff, false)
   // Unrelated groups must never become the target of a project deep link.
   await page.setViewportSize({width:375,height:812})
   await page.goto('http://conversation.test/?narrow#/?groupProject=other')

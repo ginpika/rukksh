@@ -36,6 +36,34 @@ export async function clientSharing(update?: ClientSharing): Promise<ClientShari
   } : defaults
 }
 
+export async function openStorageSettings(): Promise<void> {
+  await native('desktop_open_storage_settings')
+}
+
+export type PermissionStatus = 'granted' | 'denied' | 'not_configured' | 'unavailable'
+export type PermissionSettingsPane = 'files' | 'screen_capture'
+
+export type PermissionItem = {
+  id: string
+  label: string
+  status: PermissionStatus
+  detail: string
+  canOpenSettings: boolean
+  settingsPane: PermissionSettingsPane | null
+}
+
+export type DesktopPermissionsSnapshot = {
+  items: PermissionItem[]
+}
+
+export async function fetchDesktopPermissions(): Promise<DesktopPermissionsSnapshot> {
+  return native<DesktopPermissionsSnapshot>('desktop_permissions_status')
+}
+
+export async function openPermissionSettings(pane: PermissionSettingsPane): Promise<void> {
+  await native('desktop_open_permission_settings', { pane })
+}
+
 function browserInfo(ua: string, desktop: boolean) {
   if (desktop) return { browser: /Edg\//.test(ua) ? 'Edge WebView2' : /AppleWebKit/.test(ua) ? 'WebKit' : 'WebView' }
   const patterns: [string, RegExp][] = [

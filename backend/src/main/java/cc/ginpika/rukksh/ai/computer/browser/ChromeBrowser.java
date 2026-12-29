@@ -40,16 +40,43 @@ public class ChromeBrowser {
         try { return task.get(40, TimeUnit.SECONDS); }
         catch (InterruptedException error) { task.cancel(true); Thread.currentThread().interrupt(); throw new CancellationException("Chrome 操作已停止，请重新观察页面"); }
         catch (TimeoutException error) { task.cancel(true); throw new IllegalStateException("Chrome 操作超时，结果未知；先重新观察页面再继续"); }
-        catch (ExecutionException error) { throw new IllegalStateException(error.getCause().getMessage(), error.getCause()); }
+        catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            String raw = cause != null && cause.getMessage() != null ? cause.getMessage() : "";
+            String nested = cause != null && cause.getCause() != null && cause.getCause().getMessage() != null
+                    ? cause.getCause().getMessage() : "";
+            if (raw.contains("Failed to create driver") || nested.contains("Provider \"jar\" not found")) {
+                throw new IllegalStateException("内置浏览器驱动初始化失败（运行时缺少 zipfs 模块或驱动文件），请重新构建或更新桌面端。", cause);
+            }
+            throw new IllegalStateException(raw, cause);
+        }
     }
     private void launch() {
         if (browser != null && browser.isConnected()) return;
         sessions.clear();
-        if (playwright != null) playwright.close();
-        playwright = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+        closePlaywrightQuietly();
+        try {
+            playwright = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+        } catch (RuntimeException error) {
+            closePlaywrightQuietly();
+            throw error;
+        }
         BrowserType chromium = playwright.chromium();
         try { browser = chromium.launch(launchOptions(Path.of(chromium.executablePath()))); }
-        catch (PlaywrightException error) { throw new IllegalStateException("独立浏览器未就绪，请安装 Playwright Chromium 或 Google Chrome，或配置 RUKKSH_COMPUTER_CHROME_EXECUTABLE", error); }
+        catch (PlaywrightException error) {
+            closePlaywrightQuietly();
+            throw new IllegalStateException("独立浏览器未就绪，请安装 Playwright Chromium 或 Google Chrome，或配置 RUKKSH_COMPUTER_CHROME_EXECUTABLE", error);
+        }
+    }
+    private void closePlaywrightQuietly() {
+        if (browser != null) {
+            try { browser.close(); } catch (Exception ignored) { }
+            browser = null;
+        }
+        if (playwright != null) {
+            try { playwright.close(); } catch (Exception ignored) { }
+            playwright = null;
+        }
     }
 
     BrowserType.LaunchOptions launchOptions(Path bundledChromium) {
@@ -142,7 +169,7 @@ public class ChromeBrowser {
         return ToolOutput.image(result.toString(), data);
     }
     @PreDestroy public void close() {
-        try { worker.submit(() -> { if (browser != null) browser.close(); if (playwright != null) playwright.close(); sessions.clear(); }).get(5, TimeUnit.SECONDS); }
+        try { worker.submit(() -> { closePlaywrightQuietly(); sessions.clear(); }).get(5, TimeUnit.SECONDS); }
         catch (Exception ignored) { }
         finally { worker.shutdownNow(); }
     }

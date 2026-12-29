@@ -130,13 +130,13 @@ if ($SkipJre) {
     $stagingJre = Join-Path $stagingRoot "jre"
     New-Item -ItemType Directory -Force -Path $stagingRoot | Out-Null
     try {
-        # 模块集覆盖 Spring Boot(web/jdbc/logging)、sqlite-jdbc、OkHttp、sshj、docker-java 的实际依赖
+        # 模块集覆盖 Spring Boot(web/jdbc/logging)、sqlite-jdbc、OkHttp、sshj、docker-java 及 Playwright(jdk.zipfs) 的实际依赖
         $modules = @(
             "java.base", "java.compiler", "java.desktop", "java.instrument", "java.logging",
             "java.management", "java.naming", "java.net.http", "java.prefs", "java.rmi",
             "java.scripting", "java.security.jgss", "java.security.sasl", "java.sql",
             "java.sql.rowset", "java.transaction.xa", "java.xml", "java.xml.crypto",
-            "jdk.crypto.ec", "jdk.jfr", "jdk.unsupported"
+            "jdk.crypto.ec", "jdk.jfr", "jdk.unsupported", "jdk.zipfs"
         ) -join ","
 
         jlink --add-modules $modules --strip-debug --no-header-files --no-man-pages `

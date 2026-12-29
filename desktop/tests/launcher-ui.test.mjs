@@ -174,14 +174,21 @@ function runLauncherSandbox({
     'account-dock',
     'account-btn',
     'account-btn-avatar',
+    'account-btn-name',
+    'account-btn-sub',
     'account-dot',
     'account-panel',
+    'toggle-local-editor',
+    'local-editor',
+    'cancel-local',
     'launch-stage',
     'remote-expand',
     'detail',
     'remote-form',
     'choose-local',
+    'choose-local-label',
     'open-remote',
+    'open-remote-label',
     'remote-back',
     'choose-remote',
     'remote-tag',
@@ -208,11 +215,17 @@ function runLauncherSandbox({
   ]
   for (const id of queriedIds) {
     const el = makeEl('div', id)
-    if (id === 'account-panel' || id === 'session-banner' || id === 'sso-profile' || id === 'remote-tag') {
+    if (
+      id === 'account-panel' ||
+      id === 'local-editor' ||
+      id === 'session-banner' ||
+      id === 'sso-profile' ||
+      id === 'remote-tag'
+    ) {
       el.hidden = true
     }
     if (id === 'remote-expand') el.setAttribute('aria-hidden', 'true')
-    if (id === 'account-btn') el.setAttribute('aria-expanded', 'false')
+    if (id === 'account-btn' || id === 'toggle-local-editor') el.setAttribute('aria-expanded', 'false')
     elements.set(id, el)
   }
 
@@ -413,6 +426,7 @@ test('shell UI uses Rukksh minimalist v2 structure, tokens, icons, and assets', 
   const sprite = readUtf8('desktop/ui/lucide.svg')
   for (const iconId of [
     'arrow-left',
+    'arrow-right',
     'appearance-system',
     'appearance-light',
     'appearance-dark',
@@ -420,6 +434,15 @@ test('shell UI uses Rukksh minimalist v2 structure, tokens, icons, and assets', 
     'maximize',
     'restore',
     'close',
+    'hard-drive',
+    'globe',
+    'check',
+    'chevrons-up-down',
+    'chevron-right',
+    'pencil',
+    'log-out',
+    'key-round',
+    'circle-alert',
   ]) {
     assert.ok(sprite.includes(`id="${iconId}"`), `lucide.svg missing symbol ${iconId}`)
   }
@@ -511,8 +534,10 @@ test('launcher v2 UI handles remote expand/collapse, account popover, identity s
   assert.equal(sandbox.el('remote-expand').getAttribute('aria-hidden'), 'true')
   assert.equal(sandbox.el('account-panel').hidden, true)
 
-  // Bottom-left account trigger shows SSO initial + dot
+  // Bottom-left account trigger shows SSO initial, name, mode subtitle + dot
   assert.equal(sandbox.el('account-btn-avatar').textContent, 'G')
+  assert.equal(sandbox.el('account-btn-name').textContent, 'Ginpika')
+  assert.equal(sandbox.el('account-btn-sub').textContent, 'HostID SSO')
   assert.equal(sandbox.el('account-dot').hidden, false)
   assert.equal(sandbox.el('account-dot').className, 'account-dot')
 
@@ -564,10 +589,12 @@ test('launcher v2 UI handles remote expand/collapse, account popover, identity s
   await sandbox.el('choose-local').click()
   assert.ok(sandbox.invokes.some((c) => c.cmd === 'desktop_choose_local'))
 
-  // Open bottom-left account popover
+  // Open bottom-left account popover (local profile editor stays collapsed by default)
   await sandbox.el('account-btn').click()
   assert.equal(sandbox.el('account-panel').hidden, false)
   assert.equal(sandbox.el('account-btn').getAttribute('aria-expanded'), 'true')
+  assert.equal(sandbox.el('local-editor').hidden, true)
+  assert.equal(sandbox.el('toggle-local-editor').getAttribute('aria-expanded'), 'false')
   assert.equal(sandbox.el('user-ids').children.length, 2)
   assert.equal(sandbox.el('sso-profile').hidden, false)
   assert.equal(sandbox.el('sso-host').textContent, '已连接 mail.ginpika.cc')
@@ -578,8 +605,18 @@ test('launcher v2 UI handles remote expand/collapse, account popover, identity s
   await flushMicrotasks()
   assert.ok(sandbox.invokes.some((c) => c.cmd === 'desktop_switch_user' && c.args.kind === 'local'))
   assert.equal(sandbox.el('account-btn-avatar').textContent, '本')
+  assert.equal(sandbox.el('account-btn-name').textContent, '本地用户')
+  assert.equal(sandbox.el('account-btn-sub').textContent, '本机模式')
 
-  // Save local user name
+  // Expand local editor, cancel draft, then re-open and save
+  await sandbox.el('toggle-local-editor').click()
+  assert.equal(sandbox.el('local-editor').hidden, false)
+  assert.equal(sandbox.el('toggle-local-editor').getAttribute('aria-expanded'), 'true')
+  sandbox.el('local-name').value = '取消草稿'
+  await sandbox.el('cancel-local').click()
+  assert.equal(sandbox.el('local-editor').hidden, true)
+  assert.equal(sandbox.el('local-name').value, '本地用户')
+  await sandbox.el('toggle-local-editor').click()
   sandbox.el('local-name').value = '工作区用户'
   await sandbox.el('save-local').click()
   await flushMicrotasks()
@@ -587,6 +624,8 @@ test('launcher v2 UI handles remote expand/collapse, account popover, identity s
     sandbox.invokes.some((c) => c.cmd === 'desktop_save_local_user' && c.args.name === '工作区用户'),
   )
   assert.equal(sandbox.el('account-btn-avatar').textContent, '工')
+  assert.equal(sandbox.el('account-btn-name').textContent, '工作区用户')
+  assert.equal(sandbox.el('local-editor').hidden, true)
 
   // Logout SSO
   await sandbox.el('logout-sso').click()

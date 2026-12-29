@@ -4,10 +4,30 @@ import { readFileSync, writeFileSync } from 'node:fs'
 const require = createRequire(new URL('../frontend/package.json', import.meta.url))
 const { createElement } = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
-const { ArrowLeft, Monitor, Sun, Moon, Minus, Square, Copy, X } = require('lucide-react')
+const {
+  ArrowLeft,
+  ArrowRight,
+  Monitor,
+  Sun,
+  Moon,
+  Minus,
+  Square,
+  Copy,
+  X,
+  HardDrive,
+  Globe,
+  Check,
+  ChevronsUpDown,
+  ChevronRight,
+  Pencil,
+  LogOut,
+  KeyRound,
+  CircleAlert,
+} = require('lucide-react')
 const { version } = require('lucide-react/package.json')
 const icons = {
   'arrow-left': ArrowLeft,
+  'arrow-right': ArrowRight,
   'appearance-system': Monitor,
   'appearance-light': Sun,
   'appearance-dark': Moon,
@@ -15,6 +35,15 @@ const icons = {
   maximize: Square,
   restore: Copy,
   close: X,
+  'hard-drive': HardDrive,
+  globe: Globe,
+  check: Check,
+  'chevrons-up-down': ChevronsUpDown,
+  'chevron-right': ChevronRight,
+  pencil: Pencil,
+  'log-out': LogOut,
+  'key-round': KeyRound,
+  'circle-alert': CircleAlert,
 }
 
 // 启动页是无构建器的静态 HTML；生成并提交本地资源，运行时无需 React 或网络。

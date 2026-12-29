@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-users"
+description = "Enables the desktop_users command without any pre-configured scope."
+commands.allow = ["desktop_users"]
+
+[[permission]]
+identifier = "deny-desktop-users"
+description = "Denies the desktop_users command without any pre-configured scope."
+commands.deny = ["desktop_users"]

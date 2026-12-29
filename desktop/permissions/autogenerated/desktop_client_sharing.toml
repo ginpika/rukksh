@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-client-sharing"
+description = "Enables the desktop_client_sharing command without any pre-configured scope."
+commands.allow = ["desktop_client_sharing"]
+
+[[permission]]
+identifier = "deny-desktop-client-sharing"
+description = "Denies the desktop_client_sharing command without any pre-configured scope."
+commands.deny = ["desktop_client_sharing"]

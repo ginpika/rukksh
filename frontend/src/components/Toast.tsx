@@ -65,7 +65,7 @@ export default function Toast({
         onMouseLeave={() => setHovered(false)}
         onFocusCapture={() => setFocused(true)}
         onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) }}
-        className={`toast-card toast-card--${kind} pointer-events-auto flex w-max max-w-full shrink-0 items-center gap-2.5 rounded-lg border border-line border-l-4 bg-bg/95 px-4 py-3 backdrop-blur-md transition-all duration-300 ${
+        className={`toast-card toast-card--${kind} pointer-events-auto flex w-max max-w-full shrink-0 items-center gap-2.5 rounded-lg border border-line border-l-4 bg-bg px-4 py-3 transition-[opacity,transform] duration-300 ${
           kind === 'error' ? 'border-l-danger' : 'border-l-ok'
         } ${shown ? 'translate-y-0 opacity-100' : '-translate-y-3 opacity-0'}${appearance ? ` ${appearance}` : ' rukksh-surface'}`}
       >

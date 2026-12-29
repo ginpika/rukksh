@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-login-hostid"
+description = "Enables the desktop_login_hostid command without any pre-configured scope."
+commands.allow = ["desktop_login_hostid"]
+
+[[permission]]
+identifier = "deny-desktop-login-hostid"
+description = "Denies the desktop_login_hostid command without any pre-configured scope."
+commands.deny = ["desktop_login_hostid"]

@@ -93,6 +93,11 @@ class SiteSettingsControllerTest {
         SiteSettingsService.SiteView reset = controller.resetIcon(req).getBody();
         assertNotNull(reset);
         assertFalse(reset.customIcon());
+
+        var instance = controller.getInstanceInfo().getBody();
+        assertNotNull(instance);
+        assertEquals("service", instance.mode());
+        assertTrue(instance.label().startsWith("Service · "));
     }
 
     @Test

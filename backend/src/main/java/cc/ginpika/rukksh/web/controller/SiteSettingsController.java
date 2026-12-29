@@ -1,5 +1,7 @@
 package cc.ginpika.rukksh.web.controller;
 
+import cc.ginpika.rukksh.config.DesktopProps;
+import cc.ginpika.rukksh.config.InstanceEnvironment;
 import cc.ginpika.rukksh.config.SiteSettingsService;
 import cc.ginpika.rukksh.config.SsoProps;
 import cc.ginpika.rukksh.web.sso.SsoInterceptor;
@@ -42,10 +44,18 @@ public class SiteSettingsController {
 
     private final SiteSettingsService service;
     private final SsoProps sso;
+    private final InstanceEnvironment instanceEnvironment;
 
     public SiteSettingsController(SiteSettingsService service, SsoProps sso) {
+        this(service, sso, new InstanceEnvironment(new DesktopProps()));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SiteSettingsController(SiteSettingsService service, SsoProps sso,
+                                  InstanceEnvironment instanceEnvironment) {
         this.service = service;
         this.sso = sso;
+        this.instanceEnvironment = instanceEnvironment;
     }
 
     public record UpdateSiteRequest(String name) {
@@ -100,6 +110,13 @@ public class SiteSettingsController {
                 ? "public, max-age=31536000, immutable"
                 : "no-cache");
         return new ResponseEntity<>(resolved.bytes(), headers, HttpStatus.OK);
+    }
+
+    @GetMapping("/api/settings/site/instance")
+    public ResponseEntity<InstanceEnvironment.InstanceInfo> getInstanceInfo() {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(instanceEnvironment.current());
     }
 
     @PutMapping("/api/settings/site")

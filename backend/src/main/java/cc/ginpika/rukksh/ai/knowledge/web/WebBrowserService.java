@@ -140,14 +140,26 @@ public class WebBrowserService {
                         : "浏览器未能完成操作，请刷新网页后重试";
                 throw new IllegalStateException(message, ex);
             }
-            throw new IllegalStateException("浏览器操作失败：" + e.getCause().getMessage(), e.getCause());
+            Throwable cause = e.getCause();
+            String raw = cause != null && cause.getMessage() != null ? cause.getMessage() : "";
+            String nested = cause != null && cause.getCause() != null && cause.getCause().getMessage() != null
+                    ? cause.getCause().getMessage() : "";
+            if (raw.contains("Failed to create driver") || nested.contains("Provider \"jar\" not found")) {
+                throw new IllegalStateException("内置浏览器驱动初始化失败（运行时缺少 zipfs 模块或驱动文件），请重新构建或更新桌面端。", cause);
+            }
+            throw new IllegalStateException("浏览器操作失败：" + raw, cause);
         }
     }
 
     private void launch() {
         if (browser != null && browser.isConnected()) return;
-        if (playwright != null) playwright.close();
-        playwright = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+        closePlaywrightQuietly();
+        try {
+            playwright = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+        } catch (RuntimeException e) {
+            closePlaywrightQuietly();
+            throw e;
+        }
         BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(headless)
                 .setTimeout(30_000).setChromiumSandbox(true)
                 .setIgnoreDefaultArgs(List.of("--enable-automation"))
@@ -183,8 +195,20 @@ public class WebBrowserService {
             finally { nativeBrowser.detach(); }
         }
         catch (PlaywrightException e) {
+            closePlaywrightQuietly();
             throw new IllegalStateException("浏览器未就绪：请安装 Chrome / Edge 并配置 RUKKSH_WEB_EXECUTABLE_PATH，"
                     + "或执行 backend/install-browser.ps1 安装 Chromium。" + e.getMessage(), e);
+        }
+    }
+
+    private void closePlaywrightQuietly() {
+        if (browser != null) {
+            try { browser.close(); } catch (Exception ignored) { }
+            browser = null;
+        }
+        if (playwright != null) {
+            try { playwright.close(); } catch (Exception ignored) { }
+            playwright = null;
         }
     }
 

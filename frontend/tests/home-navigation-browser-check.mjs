@@ -88,59 +88,35 @@ try {
       await current.getByRole('dialog').getByText(sessions[0].title,{ exact:true }).click()
       await current.getByText('历史回复',{exact:true}).waitFor()
     }
-    const measureWelcomeLayout = () => current.evaluate(el => {
-      const header = el.querySelector('.sl-chat__header')?.getBoundingClientRect()
-      const body = el.querySelector('.sl-chat__body')?.getBoundingClientRect()
-      const welcome = el.querySelector('.sl-chat__welcome')?.getBoundingClientRect()
-      const composer = el.querySelector('.sl-chat__composearea')?.getBoundingClientRect()
-      return {
-        headerBottom: header?.bottom ?? 0,
-        bodyTop: body?.top ?? 0,
-        bodyHeight: body?.height ?? 0,
-        welcomeTop: welcome?.top ?? 0,
-        composerTop: composer?.top ?? 0,
-      }
-    })
-    const assertTemporaryFloatsWithoutShift = async label => {
-      const before = await measureWelcomeLayout()
-      const checkbox = current.getByRole('checkbox',{name:'临时'})
-      await checkbox.check()
-      const banner = current.locator('.sl-chat__banner').filter({ hasText: /不使用个人记忆与经验/ })
-      await banner.waitFor({ state: 'visible' })
-      const after = await measureWelcomeLayout()
-      assert.ok(Math.abs(after.bodyTop - before.bodyTop) <= 0.5, `${label}: bodyTop shifted (${before.bodyTop} -> ${after.bodyTop})`)
-      assert.ok(Math.abs(after.bodyHeight - before.bodyHeight) <= 0.5, `${label}: bodyHeight shifted (${before.bodyHeight} -> ${after.bodyHeight})`)
-      assert.ok(Math.abs(after.welcomeTop - before.welcomeTop) <= 0.5, `${label}: welcomeTop shifted (${before.welcomeTop} -> ${after.welcomeTop})`)
-      assert.ok(Math.abs(after.composerTop - before.composerTop) <= 0.5, `${label}: composerTop shifted (${before.composerTop} -> ${after.composerTop})`)
-      const overlay = await current.evaluate(el => {
-        const stack = el.querySelector('.sl-chat__banners')
-        const note = el.querySelector('.sl-chat__banner')
-        if (!stack || !note) return null
-        const stackStyle = getComputedStyle(stack)
-        const noteRect = note.getBoundingClientRect()
-        const mainRect = el.getBoundingClientRect()
+    const assertNoTemporaryControl = async label => {
+      assert.equal(await current.getByRole('checkbox',{name:'临时'}).count(), 0, `${label}: temporary checkbox must be removed`)
+      assert.equal(await current.locator('.sl-memory-switch').count(), 0, `${label}: temporary badge must not appear on new chat`)
+      assert.equal(await current.locator('.sl-chat__banner').filter({ hasText: /不使用个人记忆与经验/ }).count(), 0, `${label}: temporary banner must not appear on new chat`)
+      const geometry = await current.evaluate(el => {
+        const header = el.querySelector('.sl-chat__header')
+        const tools = el.querySelector('.sl-chat__headtools')
+        if (!header || !tools) return null
+        const headerRect = header.getBoundingClientRect()
+        const headerPaddingRight = parseFloat(getComputedStyle(header).paddingRight) || 0
+        const toolsRect = tools.getBoundingClientRect()
+        const items = [...tools.children].map(child => child.getBoundingClientRect())
         return {
-          position: stackStyle.position,
-          pointerEvents: stackStyle.pointerEvents,
-          top: noteRect.top,
-          left: noteRect.left,
-          right: noteRect.right,
-          mainLeft: mainRect.left,
-          mainRight: mainRect.right,
+          expectedRight: headerRect.right - headerPaddingRight,
+          toolsRight: toolsRect.right,
+          lastItemRight: items.length ? items.at(-1).right : 0,
+          itemCount: items.length,
         }
       })
-      assert.ok(overlay, `${label}: floating banner wrapper missing`)
-      assert.equal(overlay.position, 'absolute', `${label}: banner wrapper must be absolutely positioned`)
-      assert.equal(overlay.pointerEvents, 'none', `${label}: banner wrapper should pass surrounding pointer events through`)
-      assert.ok(overlay.top >= before.headerBottom - 8, `${label}: banner overlaps header`)
-      assert.ok(overlay.left >= overlay.mainLeft - 1 && overlay.right <= overlay.mainRight + 1, `${label}: banner overflows main container`)
-      assert.ok(await current.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${label}: horizontal overflow while banner is shown`)
+      assert.ok(geometry && geometry.itemCount > 0, `${label}: header tools missing`)
+      assert.ok(Math.abs(geometry.toolsRight - geometry.expectedRight) <= 1, `${label}: headtools not flush right (${geometry.toolsRight} vs ${geometry.expectedRight})`)
+      assert.ok(Math.abs(geometry.lastItemRight - geometry.expectedRight) <= 1, `${label}: last headtool not flush right (${geometry.lastItemRight} vs ${geometry.expectedRight})`)
+      assert.ok(await current.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${label}: horizontal overflow`)
     }
     await history()
     await draft.fill('保留会话草稿')
     await button('新对话').click()
     assert.equal(await draft.inputValue(),'')
-    await assertTemporaryFloatsWithoutShift(`${variant}:desktop`)
+    await assertNoTemporaryControl(`${variant}:desktop`)
     rows.push({ id:3, role:'assistant', content:'后台投递的新消息' })
     await history()
     await current.getByText('后台投递的新消息',{exact:true}).waitFor()
@@ -150,12 +126,7 @@ try {
     assert.equal(await button('回答依据').count(),2)
     await page.setViewportSize({width:390,height:844})
     await button('新对话').click()
-    await current.getByRole('checkbox',{name:'临时'}).waitFor()
-    assert.equal(await current.getByRole('checkbox',{name:'临时'}).isChecked(),false)
-    await assertTemporaryFloatsWithoutShift(`${variant}:narrow`)
-    await current.getByRole('checkbox',{name:'临时'}).uncheck()
-    await current.locator('.sl-chat__banner').waitFor({ state: 'hidden' })
-    assert.ok(await current.evaluate(el=>el.scrollWidth <= el.clientWidth+1))
+    await assertNoTemporaryControl(`${variant}:narrow`)
     rows.push({ id: 4, role: 'assistant', kind: 'agent_message_sent', content: JSON.stringify({ id: 42, recipientId: 'peer', recipientName: '同伴' }) })
     await history()
     assert.equal(await draft.inputValue(),'保留会话草稿')

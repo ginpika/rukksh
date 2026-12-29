@@ -63,6 +63,9 @@ try {
         return json({ models: [], defaultModelId: 'env', embedding: { mode: 'llm' }, rerank: { mode: 'off' } })
       }
       if (url.pathname === '/api/site') return json(siteState)
+      if (url.pathname === '/api/settings/site/instance') {
+        return json({ mode: 'service', os: 'Debian', osVersion: '12', label: 'Service · Debian 12' })
+      }
       if (url.pathname === '/api/site/manifest.webmanifest') {
         return route.fulfill({
           contentType: 'application/manifest+json;charset=UTF-8',
@@ -126,14 +129,15 @@ try {
     await page.getByRole('tabpanel', { name: '大模型' }).waitFor()
 
     if (desktop) {
-      await page.getByRole('tab', { name: '实例站点', exact: true }).click()
+      await page.getByRole('tab', { name: '实例', exact: true }).click()
     } else {
       await page.getByRole('combobox', { name: '设置分类', exact: true }).click()
-      await page.getByRole('listbox', { name: '设置分类', exact: true }).getByRole('option', { name: '实例站点', exact: true }).click()
+      await page.getByRole('listbox', { name: '设置分类', exact: true }).getByRole('option', { name: '实例', exact: true }).click()
     }
 
-    const panel = page.getByRole('tabpanel', { name: '实例站点' })
+    const panel = page.getByRole('tabpanel', { name: '实例' })
     await panel.waitFor()
+    await panel.getByText('Service · Debian 12', { exact: true }).waitFor()
 
     // 1. Update instance name
     const nameInput = panel.getByRole('textbox', { name: '实例名称', exact: true })
@@ -173,7 +177,7 @@ try {
     }
 
     await installBtn.click()
-    await panel.getByText('已以应用模式运行').waitFor()
+    await panel.getByText('已安装').waitFor()
     assert.equal(await page.evaluate(() => window.__installPromptCalled), 1)
     assert.equal(await installBtn.count(), 0)
 

@@ -29,5 +29,29 @@ fn main() {
     println!("cargo:rustc-env=BRAND_SLUG={}", read("slug", "rukksh"));
     println!("cargo:rustc-env=BRAND_TAGLINE={}", read("tagline", ""));
 
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                "desktop_state",
+                "desktop_client_sharing",
+                "desktop_client_info",
+                "desktop_open_storage_settings",
+                "desktop_permissions_status",
+                "desktop_open_permission_settings",
+                "desktop_users",
+                "desktop_switch_user",
+                "desktop_save_local_user",
+                "desktop_hostid_base",
+                "desktop_relogin_hostid",
+                "desktop_return_done",
+                "desktop_dismiss_session_notice",
+                "desktop_logout_hostid",
+                "desktop_choose_local",
+                "desktop_choose_remote",
+                "desktop_show_instance",
+                "desktop_login_hostid",
+            ]),
+        ),
+    )
+    .expect("error while running tauri build script");
 }

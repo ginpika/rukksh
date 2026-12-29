@@ -168,7 +168,8 @@
 }
 
 .df.df--mac:not(.df--fullscreen) .iw-window.is-maximized .iw-chrome {
-  padding-left: 88px;
+  min-height: 52px;
+  padding-left: 100px;
 }
 
 @media (max-width: 760px) {

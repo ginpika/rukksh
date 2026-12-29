@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "launcher",
+  "description": "仅限主窗口内本地壳页面（tauri://）使用的启动与账户管理命令，不向本机或远程实例源开放。",
+  "windows": ["main"],
+  "local": true,
+  "permissions": [
+    "allow-desktop-state",
+    "allow-desktop-users",
+    "allow-desktop-switch-user",
+    "allow-desktop-save-local-user",
+    "allow-desktop-hostid-base",
+    "allow-desktop-relogin-hostid",
+    "allow-desktop-return-done",
+    "allow-desktop-dismiss-session-notice",
+    "allow-desktop-logout-hostid",
+    "allow-desktop-choose-local",
+    "allow-desktop-choose-remote",
+    "allow-desktop-show-instance",
+    "allow-desktop-login-hostid"
+  ]
+}

@@ -12,6 +12,13 @@ export type SiteSettingsView = {
   updatedAt: number | null
 }
 
+export type InstanceInfo = {
+  mode: 'service' | 'desktop'
+  os: string
+  osVersion: string
+  label: string
+}
+
 export const MAX_SITE_NAME_LENGTH = 64
 export const MAX_SITE_ICON_BYTES = 4 * 1024 * 1024
 
@@ -22,6 +29,22 @@ export function isSiteSettingsView(value: unknown): value is SiteSettingsView {
     && typeof v.defaultName === 'string'
     && typeof v.customIcon === 'boolean'
     && typeof v.iconUrl === 'string'
+}
+
+export function isInstanceInfo(value: unknown): value is InstanceInfo {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const v = value as Record<string, unknown>
+  return (v.mode === 'service' || v.mode === 'desktop')
+    && typeof v.os === 'string'
+    && typeof v.osVersion === 'string'
+    && typeof v.label === 'string'
+}
+
+export async function loadInstanceInfo(): Promise<InstanceInfo | null> {
+  const res = await apiFetch('/api/settings/site/instance', { credentials: 'same-origin' })
+  if (!res.ok) return null
+  const data: unknown = await res.json().catch(() => null)
+  return isInstanceInfo(data) ? data : null
 }
 
 export async function loadSiteSettings(): Promise<SiteSettingsView | null> {
