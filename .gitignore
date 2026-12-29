@@ -16,6 +16,7 @@ data/
 *.db
 *.db-wal
 *.db-shm
+mailmap.txt
 
 /*.md
 # 例外：面向读者的根目录文档
