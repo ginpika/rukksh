@@ -18,11 +18,21 @@ import { AppIcon } from './AppIcon'
 import { Select } from './Select'
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseTaggedText, type TaggedTextPart } from './taggedText'
+import {
+  buildAssemblyItems,
+  clipText,
+  hasToolCalls,
+  indexAssemblyGroups,
+  roleName,
+  summarizeMessage,
+  TURN_SOURCE_LABEL,
+  type IndexedAssemblyGroup,
+  type RawMsg,
+} from './contextAssembly'
 import './jsonViewer.css'
 import {
   sessionTurnCalls,
   type RawContext,
-  type RawContextTurn,
   type TurnLlmCall,
 } from '../api/client'
 
@@ -58,16 +68,10 @@ const KIND_TEXT: Record<Kind, string> = {
 /** 超过此长度的字符串（或含换行的）默认折叠成一行预览 */
 const STRING_FOLD = 140
 
-/** 压成单行并截断——用于各种摘要 / 预览，避免把多行正文塞进一行 */
-function clip(text: string, max: number): string {
-  const one = text.replace(/\s+/g, ' ').trim()
-  return one.length > max ? `${one.slice(0, max)}…` : one
-}
-
 /** 折叠时一个标量的字面量预览（容器只报数量，不再展开） */
 function literalPreview(value: unknown): string {
   const kind = kindOf(value)
-  if (kind === 'string') return `"${clip(value as string, 36)}"`
+  if (kind === 'string') return `"${clipText(value as string, 36)}"`
   if (kind === 'null') return 'null'
   if (kind === 'array') return `[…${(value as unknown[]).length}]`
   if (kind === 'object') return `{…${Object.keys(value as object).length}}`
@@ -191,7 +195,7 @@ const JsonNode = memo(function JsonNode({ value, name, index, depth, openDepth, 
       </span>
     )
   } else if (isFoldableString && !open) {
-    valueEl = <span className={KIND_TEXT.string}>{`"${clip(text ?? '', 90)}"`}</span>
+    valueEl = <span className={KIND_TEXT.string}>{`"${clipText(text ?? '', 90)}"`}</span>
   } else if (isFoldableString) {
     valueEl = <span className={KIND_TEXT.string}>{'"'}</span>
   } else {
@@ -308,118 +312,13 @@ export function JsonViewer({
 
 /* ==================================================== 贴合 Turn 架构的封装 */
 
-type Msg = Record<string, unknown>
-
-function roleName(msg: Msg): string {
-  return String(msg.role ?? '?')
-}
-
-function hasToolCalls(msg: Msg): boolean {
-  return Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0
-}
-
-/** 折叠态摘要：一眼看出这条消息是什么（工具调用 / 正文首句 / 结果长度） */
-function summarize(msg: Msg): string {
-  const role = roleName(msg)
-  const content = typeof msg.content === 'string' ? msg.content : ''
-  const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
-  const hasCot = typeof msg.reasoning_content === 'string' && msg.reasoning_content.length > 0
-  if (calls.length > 0) {
-    const names = calls.map((c) =>
-      String((c as { function?: { name?: unknown } })?.function?.name ?? '?'),
-    )
-    return `调用 ${names.join('、')}${hasCot ? ' · 含思维链' : ''}`
-  }
-  if (role === 'tool') return `${content.length} 字${content ? ` · ${clip(content, 70)}` : ''}`
-  if (role === 'system') return `${content.length} 字`
-  return content ? clip(content, 90) : '（空）'
-}
-
-/* 分组：一条 user 起一个 Turn，其后的 assistant / tool 归入该 Turn；
-   开头的 system 与无归属的散落消息不套 Turn 外壳，直接平铺 */
-type Group = { turn: boolean; index: number; messages: Msg[] }
-
-function groupTurns(messages: Msg[]): Group[] {
-  const groups: Group[] = []
-  let current: Msg[] = []
-  let turnNo = 0
-  const flush = () => {
-    if (current.length === 0) return
-    if (roleName(current[0]) === 'user') {
-      turnNo += 1
-      groups.push({ turn: true, index: turnNo, messages: current })
-    } else {
-      groups.push({ turn: false, index: 0, messages: current })
-    }
-    current = []
-  }
-  for (const m of messages) {
-    const role = roleName(m)
-    if (role === 'user' || role === 'system') {
-      flush()
-      current = [m]
-    } else {
-      current.push(m)
-    }
-  }
-  flush()
-  return groups
-}
-
-/** 触发来源 → 展示标签；不在表内的原样显示 */
-const SOURCE_LABEL: Record<string, string> = {
-  USER_INPUT: '用户提问',
-  SUBAGENT_REPORT: '子代理回报',
-  HEARTBEAT: '心跳',
-  PLAN: '计划',
-  SYSTEM: '系统',
-}
-
-/** 渲染单元：一个 Turn（带后端切片与回答行 id）或一段无归属的消息（如前置 system） */
-type Item =
-  | { type: 'turn'; index: number; span: RawContextTurn; msgs: Msg[] }
-  | { type: 'loose'; msgs: Msg[] }
-
-/**
- * 用后端给的 Turn 切片把 messages 切成渲染单元：切片覆盖不到的收尾（如前置 system）平铺。
- * 后端没给切片时（旧接口 / 异常）退回「一条 user 起一个 Turn」的粗分——此时没有回答行 id，
- * 也就没有「请求 / 响应」按钮（对齐不了）。
- */
-function buildItems(messages: Msg[], turns: RawContextTurn[]): Item[] {
-  if (turns.length === 0) {
-    return groupTurns(messages).map((g) =>
-      g.turn
-        ? {
-            type: 'turn',
-            index: g.index,
-            span: { from: 0, to: 0, source: 'USER_INPUT', replyMessageId: null },
-            msgs: g.messages,
-          }
-        : { type: 'loose', msgs: g.messages },
-    )
-  }
-  const items: Item[] = []
-  let cursor = 0
-  turns.forEach((t, i) => {
-    if (t.from > cursor) {
-      items.push({ type: 'loose', msgs: messages.slice(cursor, t.from) })
-    }
-    items.push({ type: 'turn', index: i + 1, span: t, msgs: messages.slice(t.from, t.to) })
-    cursor = t.to
-  })
-  if (cursor < messages.length) {
-    items.push({ type: 'loose', msgs: messages.slice(cursor) })
-  }
-  return items
-}
-
 /** 一条消息卡：头部是角色 + 摘要，展开后是该消息的 JSON 原文（默认折叠） */
 const MessageCard = memo(function MessageCard({
   msg,
   defaultOpen,
   openDepth,
 }: {
-  msg: Msg
+  msg: RawMsg
   defaultOpen: boolean
   openDepth: number
 }) {
@@ -444,7 +343,7 @@ const MessageCard = memo(function MessageCard({
         <span className="raw-role">
           {role}
         </span>
-        <span className="raw-message-summary">{summarize(msg)}</span>
+        <span className="raw-message-summary">{summarizeMessage(msg)}</span>
       </div>
       {open && (
         <div className="raw-message-body">
@@ -548,7 +447,7 @@ const TurnBlock = memo(function TurnBlock({
   source: string
   replyMessageId: number | null
   sessionId: string
-  messages: Msg[]
+  messages: RawMsg[]
   /** 初始是否展开（受顶部「展开全部 / 折叠全部」控制；之后各自记住手动开合） */
   turnOpen: boolean
   msgOpen: boolean
@@ -559,7 +458,7 @@ const TurnBlock = memo(function TurnBlock({
   const { showCalls, toggleCalls } = callHistory
 
   const rounds = messages.filter(hasToolCalls).length
-  const label = SOURCE_LABEL[source] ?? source
+  const label = TURN_SOURCE_LABEL[source] ?? source
 
   return (
     <div className="raw-turn">
@@ -582,7 +481,7 @@ const TurnBlock = memo(function TurnBlock({
           <span className="raw-turn-title">Turn {index}</span>
           <span className="raw-turn-source">{label}</span>
           <span className="min-w-0 flex-1 truncate text-xs text-muted">
-            {summarize(messages[0])}
+            {messages[0] ? summarizeMessage(messages[0]) : ''}
           </span>
           <span className="raw-turn-count">
             {messages.length} 条{rounds > 0 ? ` · ${rounds} 轮工具` : ''}
@@ -668,8 +567,8 @@ function TurnCalls({ calls, loading, err, className, onRetry }: {
 
 function useContextBody(ctx: RawContext) {
   const body = ctx.body
-  const messages = useMemo(() => (body.messages ?? []) as Msg[], [body])
-  const items = useMemo(() => buildItems(messages, ctx.turns ?? []), [messages, ctx.turns])
+  const messages = useMemo(() => (body.messages ?? []) as RawMsg[], [body])
+  const items = useMemo(() => buildAssemblyItems(ctx), [ctx])
   const tools = Array.isArray(body.tools) ? body.tools : null
   const parameters = useMemo(
     () => Object.fromEntries(Object.entries(body).filter(([k]) => k !== 'messages' && k !== 'tools')),
@@ -788,33 +687,19 @@ const ASSEMBLY_VIEWS = [
   ['tools', '工具定义'],
 ] as const
 type AssemblyView = (typeof ASSEMBLY_VIEWS)[number][0]
-type IndexedGroup = { key: string; title: string; item: Item }
 type Expansion = { generation: number; expanded: boolean }
 const INITIAL_EXPANSION: Expansion = { generation: 0, expanded: false }
 const RECENT_CALL_TRACES = 6
 
-function indexGroups(items: Item[]): IndexedGroup[] {
-  let looseCount = 0
-  return items.map(item => {
-    if (item.type === 'turn') {
-      const reply = item.span.replyMessageId
-      return { item, key: reply === null ? `turn:${item.index}` : `reply:${reply}`, title: `Turn ${item.index}` }
-    }
-    looseCount += 1
-    return { item, key: `loose:${looseCount}`, title: `未分组消息 ${looseCount}` }
-  }).reverse()
-}
-
 function AssemblyGroup({ group, sessionId, expansion, readHistory }: {
-  group: IndexedGroup
+  group: IndexedAssemblyGroup
   sessionId: string
   expansion: Expansion
   readHistory: typeof sessionTurnCalls
 }) {
   const callsButtonRef = useRef<HTMLButtonElement>(null)
-  const { item, title } = group
+  const { item, title, subtitle } = group
   const reply = item.type === 'turn' ? item.span.replyMessageId : null
-  const source = item.type === 'turn' ? SOURCE_LABEL[item.span.source] ?? item.span.source : null
   const history = useTurnCalls(sessionId, reply, readHistory)
   const rounds = item.msgs.filter(hasToolCalls).length
 
@@ -823,7 +708,7 @@ function AssemblyGroup({ group, sessionId, expansion, readHistory }: {
       <header className="debug-assembly-reader__head">
         <div>
           <h3>{title}</h3>
-          <p>{[source, `${item.msgs.length} 条消息`, rounds > 0 ? `${rounds} 轮工具调用` : null].filter(Boolean).join(' · ')}</p>
+          <p>{[subtitle, `${item.msgs.length} 条消息`, rounds > 0 ? `${rounds} 轮工具调用` : null].filter(Boolean).join(' · ')}</p>
         </div>
         {reply !== null && (
           <button ref={callsButtonRef} type="button" className="debug-assembly-button" aria-expanded={history.showCalls} onClick={history.toggleCalls}>
@@ -857,7 +742,7 @@ export function DebugAssemblyView({ ctx, sessionId }: { ctx: RawContext; session
   const indexId = useId()
   const browserRef = useRef<HTMLDivElement>(null)
   const { body, messages, items, tools, parameters, turnCount, roundCount } = useContextBody(ctx)
-  const groups = useMemo(() => indexGroups(items), [items])
+  const groups = useMemo(() => indexAssemblyGroups(items), [items])
   const history = useRef<{ ctx: RawContext; sessionId: string; requests: Map<number, ReturnType<typeof sessionTurnCalls>> } | null>(null)
   const [view, setView] = useState<AssemblyView>('messages')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
@@ -956,7 +841,7 @@ export function DebugAssemblyView({ ctx, sessionId }: { ctx: RawContext; session
 
       {view === 'messages' && (group ? (
         <div className="debug-assembly-browser" ref={browserRef}>
-          <nav className="debug-assembly-index" aria-label="消息轮次">
+          <nav className="debug-assembly-index" aria-label="上下文分段">
             <ul className="scrollbar-slim" role="list">
               {groups.map((entry, index) => (
                 <li key={entry.key}>
@@ -981,16 +866,16 @@ export function DebugAssemblyView({ ctx, sessionId }: { ctx: RawContext; session
                     }}
                   >
                     <span><strong>{entry.title}</strong><small>{entry.item.msgs.length} 条</small></span>
-                    {entry.item.msgs[0] && <span className="debug-assembly-preview">{summarize(entry.item.msgs[0])}</span>}
+                    {entry.preview && <span className="debug-assembly-preview">{entry.preview}</span>}
                   </button>
                 </li>
               ))}
             </ul>
           </nav>
           <div className="debug-assembly-picker">
-            <span>消息轮次</span>
+            <span>上下文分段</span>
             <Select
-              label="消息轮次"
+              label="上下文分段"
               size="sm"
               value={group.key}
               onChange={selectGroup}

@@ -661,6 +661,9 @@ public final class ContextPlan {
         }
         String prevText = prev.path("content").asText("");
         String currText = curr.path("content").asText("");
+        if (prevText.startsWith("<context-reminder source=\"" + CONTINUATION_SOURCE + "\"")) {
+            return false;
+        }
         // 群聊只在出站副本上合并动态尾段，原始发言不参与记忆标签替换。
         boolean groupReminder = GROUP_STRATEGY.equals(strategy) && draft.layer == Layer.EVIDENCE;
         return (groupReminder || prevText.startsWith("<context-reminder")) && currText.startsWith("<context-reminder");

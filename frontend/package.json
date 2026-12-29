@@ -40,6 +40,8 @@
     "test:collaboration:browser": "node tests/conversation-browser-check.mjs && node tests/project-chat-browser-check.mjs",
     "test:dashboard": "node --test tests/dashboard-tabs.test.mjs",
     "test:dashboard:browser": "node tests/dashboard-window-browser-check.mjs",
+    "test:debug": "node --test tests/context-assembly.test.mjs tests/tagged-text.test.mjs",
+    "test:debug:browser": "node tests/raw-context-browser-check.mjs && node tests/context-debug-browser-check.mjs",
     "test:system:browser": "node tests/system-panel-browser-check.mjs",
     "test:home:browser": "node tests/home-navigation-browser-check.mjs",
     "test:history-clear:browser": "node tests/history-clear-browser-check.mjs",

@@ -875,11 +875,24 @@ export type RawContextTurn = {
   replyMessageId: number | null
 }
 
-/** 会话的原始上下文预览：body=请求体本身；turns=各 Turn 的切片（仅用于按 Turn 对齐与回看，
- *  不属于请求体——复制 JSON 时只取 body） */
+/** 请求体 messages 中的一段语义切片（与 Prefix-Stable 上下文架构对齐）：
+ *  kind = system（静态系统前缀）| continuation（历史压缩交接）| turn（历史对话轮次）| reminder（动态上下文提醒） */
+export type RawContextSegmentKind = 'system' | 'continuation' | 'turn' | 'reminder'
+
+export type RawContextSegment = {
+  from: number
+  to: number
+  kind: RawContextSegmentKind | string
+  sources: string[]
+  replyMessageId: number | null
+}
+
+/** 会话的原始上下文预览：body=请求体本身；turns=各 Turn 的切片（保持向后兼容）；
+ *  segments=全部消息按 Prefix-Stable 架构对齐的语义分段切片（复制 JSON 时只取 body） */
 export type RawContext = {
   body: RawContextBody
   turns: RawContextTurn[]
+  segments?: RawContextSegment[]
 }
 
 /** 查看某会话的原始上下文：此刻在该会话发消息时系统发给大模型接口的内容 */

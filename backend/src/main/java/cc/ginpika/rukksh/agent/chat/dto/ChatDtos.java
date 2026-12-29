@@ -172,10 +172,19 @@ public final class ChatDtos {
     public record TurnSpan(int from, int to, String source, Long replyMessageId) {
     }
 
+    /** 请求体 messages 中的一段语义切片（与 Prefix-Stable 上下文架构对齐）：
+     *  kind = system（静态系统前缀）| continuation（历史压缩交接）| turn（历史对话轮次）| reminder（动态上下文提醒）；
+     *  sources = 落入该区间的全部来源名（去重保序）；replyMessageId 仅 kind=turn 且已有落定回答时非空。 */
+    public record ContextSegment(int from, int to, String kind, List<String> sources, Long replyMessageId) {
+    }
+
     /** 原始上下文预览：body 为按当前会话配置组装的请求体（model + messages + tools）；
-     *  turns=各 Turn 在 messages 中的切片（仅用于前端按 Turn 对齐、并回看某 Turn 的调用留痕，
-     *  不属于请求体本身——复制 JSON 时只取 body） */
-    public record RawContext(ObjectNode body, List<TurnSpan> turns) {
+     *  turns=各 Turn 在 messages 中的切片（仅用于按 Turn 对齐与回看，保持兼容）；
+     *  segments=全部消息按 Prefix-Stable 架构对齐的语义分段切片（仅用于前端展示，复制 JSON 时只取 body） */
+    public record RawContext(ObjectNode body, List<TurnSpan> turns, List<ContextSegment> segments) {
+        public RawContext(ObjectNode body, List<TurnSpan> turns) {
+            this(body, turns, List.of());
+        }
     }
 
     /** 当前会话的只读输入预估，输出与安全预留单列。 */

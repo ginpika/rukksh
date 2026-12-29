@@ -27,16 +27,6 @@ I started Rukksh because I wanted to build and maintain my own version of Codex.
 
 Rukksh is where I explore these questions, build things, break things, and learn by doing.
 
-## Clients
-
-| Platform | Distribution | How to use |
-| --- | --- | --- |
-| **macOS** | [GitHub Releases](https://github.com/ginpika/rukksh/releases/latest) (`arm64` / `x64` `.dmg`) | Drag `Rukksh.app` into `Applications`. Supports both built-in local server mode and remote mode. |
-| **Windows** | [GitHub Releases](https://github.com/ginpika/rukksh/releases/latest) (`x64` portable `.zip`) | **No installer required** — unzip anywhere and double-click `Rukksh.exe`. |
-| **Android** | Web PWA (no APK required) | Open your Rukksh Web instance in Chrome / Edge and tap **Add to Home screen / Install app**, or install from **Settings → Instance Site**. |
-
-See [docs/release-pipeline.md](./docs/release-pipeline.md) for local packaging, code signing secrets, and release automation details.
-
 ## Quick start
 
 With Docker installed, run the prebuilt image.

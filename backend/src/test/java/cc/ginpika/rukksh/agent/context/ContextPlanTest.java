@@ -211,6 +211,30 @@ class ContextPlanTest {
         assertEquals(4096, ToolOutput.estimateTokens(image));
     }
 
+    @Test
+    void continuationStaysSeparateFromTrailingRemindersWhenHistoryIsEmpty() {
+        var system = ContextFragment.system(Layer.INSTRUCTION, "system_base", Trust.INSTRUCTION, "static prompt");
+        var continuation = ContextFragment.reminder(Layer.TASK, ContextPlan.CONTINUATION_SOURCE,
+                Trust.DATA, "历史压缩摘要");
+        var memory = ContextFragment.reminder(Layer.EVIDENCE, "memory", Trust.DATA, "记忆摘录");
+        var evolution = ContextFragment.reminder(Layer.EVIDENCE, "cognitive_evolution", Trust.DATA, "演化经验");
+        var plan = plan(20_000, system, continuation, memory, evolution);
+
+        var fitted = plan.fit(plan.body());
+        var messages = fitted.body().path("messages");
+        assertEquals(3, messages.size());
+        assertEquals("system", messages.get(0).path("role").asText());
+        assertTrue(messages.get(1).path("content").asText().contains("source=\"context_continuation\""));
+        assertFalse(messages.get(1).path("content").asText().contains("记忆摘录"));
+        assertTrue(messages.get(2).path("content").asText().contains("记忆摘录"));
+        assertTrue(messages.get(2).path("content").asText().contains("演化经验"));
+        var selected = fitted.selection().selected();
+        assertEquals(List.of("system_base", "context_continuation", "memory", "cognitive_evolution"),
+                selected.stream().map(ContextPlan.Entry::source).toList());
+        assertEquals(List.of(0, 1, 2, 2), selected.stream().map(ContextPlan.Entry::from).toList());
+        assertEquals(List.of(1, 2, 3, 3), selected.stream().map(ContextPlan.Entry::to).toList());
+    }
+
     private static int requiredWindow(ContextFragment... fragments) {
         var baseline = plan(20_000, fragments);
         return Math.toIntExact(baseline.fit(baseline.body()).selection().estimatedInputTokens()) + RESERVE + SAFETY;

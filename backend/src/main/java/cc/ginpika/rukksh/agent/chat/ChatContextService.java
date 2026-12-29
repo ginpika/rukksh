@@ -264,11 +264,12 @@ public class ChatContextService {
                     .map(entry -> new ChatDtos.TurnSpan(entry.from(), entry.to(),
                             entry.source().substring("history/".length()), replyId(entry)))
                     .toList();
-            return new ChatDtos.RawContext(preview.body(), spans);
+            List<ChatDtos.ContextSegment> segments = contextSegments(preview.body(), preview.selection().selected());
+            return new ChatDtos.RawContext(preview.body(), spans, segments);
         }
         ContextRequest req = contextRequest(row, target, row.promptId(), window, null, true);
         ObjectNode body = context.build(req);
-        return new ChatDtos.RawContext(body, turnSpans(body, req));
+        return legacyRawContext(body, req);
     }
 
     public ChatDtos.TurnCalls turnCalls(String hubId, long replyMessageId) {
@@ -277,24 +278,109 @@ public class ChatContextService {
         return new ChatDtos.TurnCalls(replyMessageId, calls == null ? List.of() : calls);
     }
 
-    private List<ChatDtos.TurnSpan> turnSpans(ObjectNode body, ContextRequest req) {
-        ArrayNode msgs = (ArrayNode) body.get("messages");
-        List<ChatHistoryProvider.TurnMessages> groups = history.turnMessages(req);
-        int total = 0;
-        for (ChatHistoryProvider.TurnMessages g : groups) {
-            total += g.messages().size();
+    private static List<ChatDtos.ContextSegment> contextSegments(ObjectNode body, List<ContextPlan.Entry> selected) {
+        ArrayNode messages = body.path("messages") instanceof ArrayNode array ? array : null;
+        int total = messages == null ? 0 : messages.size();
+        record SpanKey(int from, int to) {}
+        final class Acc {
+            String kind;
+            final java.util.LinkedHashSet<String> sources = new java.util.LinkedHashSet<>();
+            Long replyMessageId;
         }
-        int cursor = msgs.size() - total; // 跳过前置的 system（由 ContextBuilder 首条挂上）
-        List<ChatDtos.TurnSpan> spans = new ArrayList<>();
+        var grouped = new java.util.LinkedHashMap<SpanKey, Acc>();
+        for (ContextPlan.Entry entry : selected) {
+            if (entry.from() == null || entry.to() == null) continue;
+            int from = entry.from();
+            int to = entry.to();
+            if (from < 0 || to <= from || to > total) continue;
+            Acc acc = grouped.computeIfAbsent(new SpanKey(from, to), ignored -> new Acc());
+            String source = entry.source() == null ? "" : entry.source();
+            if (source.startsWith("history/")) {
+                acc.kind = "turn";
+                acc.sources.add(source.substring("history/".length()));
+                if (acc.replyMessageId == null) {
+                    acc.replyMessageId = replyId(entry);
+                }
+            } else if (ContextPlan.CONTINUATION_SOURCE.equals(source) || "group_compaction".equals(source)) {
+                if (!"turn".equals(acc.kind)) acc.kind = "continuation";
+                acc.sources.add(source);
+            } else if (isSystemSpan(messages, from, to)) {
+                if (acc.kind == null) acc.kind = "system";
+                if (!source.isBlank()) acc.sources.add(source);
+            } else {
+                if (acc.kind == null) acc.kind = "reminder";
+                if (!source.isBlank()) acc.sources.add(source);
+            }
+        }
+        List<ChatDtos.ContextSegment> out = new ArrayList<>(grouped.size());
+        grouped.forEach((span, acc) -> out.add(new ChatDtos.ContextSegment(
+                span.from(), span.to(), acc.kind == null ? "reminder" : acc.kind,
+                List.copyOf(acc.sources), acc.replyMessageId)));
+        return List.copyOf(out);
+    }
+
+    private static boolean isSystemSpan(ArrayNode messages, int from, int to) {
+        if (messages == null || from < 0 || to <= from || to > messages.size()) return false;
+        for (int i = from; i < to; i++) {
+            if (!"system".equals(messages.get(i).path("role").asText())) return false;
+        }
+        return true;
+    }
+
+    private ChatDtos.RawContext legacyRawContext(ObjectNode body, ContextRequest req) {
+        ArrayNode msgs = body.get("messages") instanceof ArrayNode array ? array : null;
+        int totalMsgs = msgs == null ? 0 : msgs.size();
+        List<ChatHistoryProvider.TurnMessages> groups = history.turnMessages(req);
+        int historyTotal = 0;
         for (ChatHistoryProvider.TurnMessages g : groups) {
-            int from = cursor;
-            int to = from + g.messages().size();
+            historyTotal += g.messages().size();
+        }
+        List<ChatDtos.TurnSpan> spans = new ArrayList<>();
+        List<ChatDtos.ContextSegment> segments = new ArrayList<>();
+        int cursor = 0;
+        if (msgs != null && cursor < totalMsgs && "system".equals(msgs.get(cursor).path("role").asText())) {
+            segments.add(new ChatDtos.ContextSegment(0, 1, "system", List.of("system_base"), null));
+            cursor = 1;
+        }
+        int reminderIndex = -1;
+        if (msgs != null && totalMsgs > cursor + historyTotal) {
+            int candidate = cursor + historyTotal;
+            if (historyTotal > 0 && candidate - 1 < totalMsgs && isReminderMessage(msgs.get(candidate - 1))) {
+                reminderIndex = candidate - 1;
+            } else if (candidate < totalMsgs && isReminderMessage(msgs.get(candidate))) {
+                reminderIndex = candidate;
+            }
+        }
+        int msgIndex = cursor;
+        for (ChatHistoryProvider.TurnMessages g : groups) {
+            if (msgIndex == reminderIndex) {
+                segments.add(new ChatDtos.ContextSegment(msgIndex, msgIndex + 1, "reminder",
+                        List.of("dynamic_context"), null));
+                msgIndex++;
+            }
+            int size = g.messages().size();
+            int from = msgIndex;
+            int to = reminderIndex > from && reminderIndex < from + size
+                    ? Math.min(totalMsgs, from + size + 1)
+                    : Math.min(totalMsgs, from + size);
             Turn.Reply reply = g.turn().reply();
             Long replyId = reply == null ? null : reply.messageId();
-            spans.add(new ChatDtos.TurnSpan(from, to, g.turn().trigger().source().name(), replyId));
-            cursor = to;
+            String source = g.turn().trigger().source().name();
+            spans.add(new ChatDtos.TurnSpan(from, to, source, replyId));
+            segments.add(new ChatDtos.ContextSegment(from, to, "turn", List.of(source), replyId));
+            msgIndex = to;
         }
-        return spans;
+        if (msgIndex == reminderIndex && msgIndex < totalMsgs) {
+            segments.add(new ChatDtos.ContextSegment(msgIndex, msgIndex + 1, "reminder",
+                    List.of("dynamic_context"), null));
+        }
+        return new ChatDtos.RawContext(body, spans, segments);
+    }
+
+    private static boolean isReminderMessage(com.fasterxml.jackson.databind.JsonNode message) {
+        return message != null
+                && "user".equals(message.path("role").asText())
+                && message.path("content").asText("").startsWith("<context-reminder");
     }
 
     public ObjectNode requestBody(HubRow row, ModelTarget target, String promptId,
