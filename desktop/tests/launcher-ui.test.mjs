@@ -340,6 +340,7 @@ function runLauncherSandbox({
     doc: documentMock,
     storage,
     invokes,
+    emitWindow: name => windowListeners.get(name)?.forEach(fn => fn()),
     emitTauri: (name, payload) => tauriListeners.get(name)?.({ payload }),
   }
 }
@@ -442,6 +443,31 @@ test('shell UI uses Rukksh minimalist v2 structure, tokens, icons, and assets', 
     assert.equal(indexHtml.includes(legacyColor), false, `index.html should not draw fake traffic light ${legacyColor}`)
   }
   assert.match(indexHtml, /body\.is-mac\s+#rz[\s\S]*body\.is-mac\s+\.win-controls\s*\{[\s\S]*display:\s*none/)
+})
+
+test('macOS launcher restores the traffic light inset even if a resize reply arrives late', async () => {
+  const replies = []
+  const sandbox = runLauncherSandbox({
+    invokeHandler: cmd => {
+      if (cmd === 'plugin:window|is_fullscreen') return new Promise(resolve => replies.push(resolve))
+      if (cmd === 'desktop_users') return { current: 'local', local: { name: '本地用户', avatar: '' } }
+      if (cmd === 'desktop_state') return { mode: 'local', phase: 'idle' }
+      return null
+    },
+  })
+  const fullscreen = () => sandbox.doc.body.classList.contains('is-fullscreen')
+  replies.shift()(true)
+  await flushMicrotasks()
+  assert.equal(fullscreen(), true)
+  sandbox.emitWindow('resize')
+  sandbox.emitWindow('rukksh:fullscreenchange')
+  assert.equal(replies.length, 2)
+  replies[1](false)
+  await flushMicrotasks()
+  assert.equal(fullscreen(), false)
+  replies[0](true)
+  await flushMicrotasks()
+  assert.equal(fullscreen(), false)
 })
 
 test('launcher v2 UI handles remote expand/collapse, account popover, identity switch, and theme cycling', async () => {

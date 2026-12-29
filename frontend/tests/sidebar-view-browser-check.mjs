@@ -16,6 +16,7 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true })
 const variants = [
   { name: 'desktop-light', scheme: 'light', viewport: { width: 1440, height: 920 } },
   { name: 'desktop-dark', scheme: 'dark', viewport: { width: 1440, height: 920 } },
+  { name: 'mac-window', scheme: 'light', viewport: { width: 1280, height: 754 }, mac: true },
   { name: 'narrow-light', scheme: 'light', viewport: { width: 390, height: 844 } },
 ]
 
@@ -23,6 +24,15 @@ try {
   for (const variant of variants) {
     const narrow = variant.viewport.width <= 760
     const context = await browser.newContext({ viewport: variant.viewport, deviceScaleFactor: 2 })
+    if (variant.mac) {
+      await context.addInitScript(() => {
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
+        window.__TAURI_INTERNALS__ = {}
+        window.__TAURI__ = { core: { invoke: async cmd =>
+          cmd === 'plugin:window|is_fullscreen' && Boolean(window.testFullscreen),
+        } }
+      })
+    }
     await context.addInitScript(mode => {
       window.__RUKKSH_LOCAL_TOKEN__ = 'fixture-token'
       localStorage.setItem('rukksh.appearance', mode)
@@ -310,6 +320,33 @@ try {
     const railBox = await side.boundingBox()
     assert.ok(railBox && railBox.width <= 100, `${variant.name}: minimal rail must stay narrow (got ${railBox?.width})`)
     await side.locator('.sl-rail__primary').waitFor({ state: 'visible' })
+    const checkRail = async (width, top) => {
+      await settleSidebar()
+      const rail = await side.boundingBox()
+      const card = await side.locator('.sl-rail__primary').boundingBox()
+      assert.equal(rail.width, width)
+      assert.equal(card.y - rail.y, top)
+      assert.ok(Math.abs(card.x + card.width / 2 - rail.x - width / 2) <= 1)
+    }
+    if (variant.mac) {
+      await checkRail(98, 48)
+      await page.evaluate(() => {
+        window.testFullscreen = true
+        window.dispatchEvent(new Event('resize'))
+      })
+      await page.locator('.df--fullscreen').waitFor()
+      await checkRail(84, 14)
+      // WebKit sends its final resize while the native window still reports fullscreen.
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('resize'))
+        window.testFullscreen = false
+        window.dispatchEvent(new Event('rukksh:fullscreenchange'))
+      })
+      await page.locator('.df--mac:not(.df--fullscreen)').waitFor()
+      await checkRail(98, 48)
+    } else {
+      await checkRail(84, 14)
+    }
     await side.locator('.sl-rail__divider').waitFor({ state: 'visible' })
     await side.getByRole('button', { name: '撰稿人', exact: true }).waitFor({ state: 'visible' })
 

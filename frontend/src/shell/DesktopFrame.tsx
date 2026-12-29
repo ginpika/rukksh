@@ -54,25 +54,25 @@ export function DesktopFrame({ children }: { children: ReactNode }) {
     if (mac) setWindowTheme(scheme)
   }, [mac, scheme])
 
-  /* 最大化 / macOS 全屏状态可能被系统拖拽 / 双击 / 贴边 / 原生绿灯改变，靠 resize 事件回读 */
+  /* macOS 退出全屏的 resize 可能仍读到全屏状态，动画完成后由原生窗口通知复核。 */
   useEffect(() => {
-    let alive = true
+    let revision = 0
     const sync = () => {
-      if (!mac) {
-        isWindowMaximized().then((next) => {
-          if (alive) setMaximized(next)
-        })
-        return
-      }
-      isWindowFullscreen().then((next) => {
-        if (alive) setFullscreen(next)
+      const current = ++revision
+      const state = mac ? isWindowFullscreen() : isWindowMaximized()
+      state.then((next) => {
+        if (current !== revision) return
+        if (mac) setFullscreen(next)
+        else setMaximized(next)
       })
     }
     sync()
     window.addEventListener('resize', sync)
+    if (mac) window.addEventListener('rukksh:fullscreenchange', sync)
     return () => {
-      alive = false
+      revision++
       window.removeEventListener('resize', sync)
+      if (mac) window.removeEventListener('rukksh:fullscreenchange', sync)
     }
   }, [mac])
 

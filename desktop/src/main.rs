@@ -314,9 +314,14 @@ fn current_instance_session(app: &AppHandle) -> Option<InstanceSession> {
 /// 窗口阴影与边缘缩放。
 #[cfg(target_os = "macos")]
 mod mac_window {
+    use block2::RcBlock;
     use objc2::{msg_send, sel, MainThreadOnly};
-    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowToolbarStyle};
-    use objc2_foundation::{ns_string, MainThreadMarker};
+    use objc2_app_kit::{
+        NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowDidEnterFullScreenNotification,
+        NSWindowDidExitFullScreenNotification, NSWindowToolbarStyle,
+    };
+    use objc2_foundation::{ns_string, MainThreadMarker, NSNotification, NSNotificationCenter};
+    use std::ptr::NonNull;
     use tauri::WebviewWindow;
 
     pub fn configure_titlebar(window: &WebviewWindow) {
@@ -347,6 +352,25 @@ mod mac_window {
                 msg_send![ns_window, respondsToSelector: sel!(setTitlebarSeparatorStyle:)];
             if supports_separator_style {
                 ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+            }
+
+            // 退出全屏时 WebKit 的最后一次 resize 可能早于 Tao 清除全屏状态。
+            // 主窗口仅创建一次，通知中心持有回调直到应用退出。只监听该窗口。
+            let center = NSNotificationCenter::defaultCenter();
+            let main = window.clone();
+            let sync = RcBlock::new(move |_: NonNull<NSNotification>| {
+                let _ = main.eval("window.dispatchEvent(new Event('rukksh:fullscreenchange'))");
+            });
+            for name in [
+                NSWindowDidEnterFullScreenNotification,
+                NSWindowDidExitFullScreenNotification,
+            ] {
+                let _ = center.addObserverForName_object_queue_usingBlock(
+                    Some(name),
+                    Some(ns_window),
+                    None,
+                    &sync,
+                );
             }
         }
     }

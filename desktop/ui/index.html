@@ -1490,6 +1490,7 @@
         document.getElementById('win-close').addEventListener('click', () => winCmd('close'))
       }
 
+      let fullscreenRevision = 0
       const syncWindowState = () => {
         if (!isMac) {
           invoke('plugin:window|is_maximized')
@@ -1497,12 +1498,16 @@
             .catch(() => {})
           return
         }
+        const current = ++fullscreenRevision
         invoke('plugin:window|is_fullscreen')
-          .then((fs) => document.body.classList.toggle('is-fullscreen', Boolean(fs)))
+          .then((fs) => {
+            if (current === fullscreenRevision) document.body.classList.toggle('is-fullscreen', Boolean(fs))
+          })
           .catch(() => {})
       }
       syncWindowState()
       window.addEventListener('resize', syncWindowState)
+      if (isMac) window.addEventListener('rukksh:fullscreenchange', syncWindowState)
 
       if (!isMac) {
         document.querySelectorAll('#rz i').forEach((handle) => {
