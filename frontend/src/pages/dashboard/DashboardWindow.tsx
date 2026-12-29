@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRightToLine, Ellipsis, ListX, Plus, X } from 'lucide-react'
+import { ArrowRightToLine, ListX, Plus, X } from 'lucide-react'
 import { interactLiveBrowser } from '../../api/webSnapshots'
 import { AppIcon } from '../../components/AppIcon'
 import { removeLiveBrowser, useLiveBrowsers } from '../../components/browserLive'
@@ -30,10 +30,7 @@ import ContextDebug from '../ContextDebug'
 import BrowserTabPane from './BrowserTabPane'
 import { DashboardWindowProvider } from './dashboardContext'
 import {
-  DASHBOARD_GROUPS,
   DASHBOARD_HOME_ID,
-  DASHBOARD_QUICK_LINKS,
-  DASHBOARD_TOOLS,
   bindDraftBrowserTab,
   browserIdFromRoute,
   browserTabHref,
@@ -141,197 +138,6 @@ function renderDashboardPage(
   }
 
   return null
-}
-
-function QuickTabMenu({
-  anchorRef,
-  openRoutes,
-  activeId,
-  dynamicCount,
-  onNewBrowserTab,
-  onSelectTool,
-  onSelectHome,
-  onCloseOther,
-  onCloseAll,
-  onClose,
-}: {
-  anchorRef: RefObject<HTMLButtonElement | null>
-  openRoutes: ReadonlySet<string>
-  activeId: string
-  dynamicCount: number
-  onNewBrowserTab: () => void
-  onSelectTool: (path: string, href: string) => void
-  onSelectHome: () => void
-  onCloseOther: () => void
-  onCloseAll: () => void
-  onClose: () => void
-}) {
-  const menuRef = useRef<HTMLDivElement>(null)
-  const [query, setQuery] = useState('')
-  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
-
-  useLayoutEffect(() => {
-    const place = () => {
-      const anchor = anchorRef.current
-      if (!anchor) return
-      const rect = anchor.getBoundingClientRect()
-      const width = Math.min(280, window.innerWidth - 16)
-      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
-      const top = Math.min(rect.bottom + 6, window.innerHeight - 160)
-      const maxHeight = Math.max(180, window.innerHeight - top - 12)
-      setPos({ left, top, maxHeight })
-    }
-    place()
-    window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
-  }, [anchorRef])
-
-  useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node
-      if (menuRef.current?.contains(target) || anchorRef.current?.contains(target)) return
-      onClose()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      onClose()
-      anchorRef.current?.focus({ preventScroll: true })
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [anchorRef, onClose])
-
-  if (!pos) return null
-
-  const filter = query.trim().toLowerCase()
-  const groups = filter
-    ? [{
-        title: '搜索结果',
-        items: [...DASHBOARD_TOOLS, ...DASHBOARD_QUICK_LINKS].filter(item =>
-          [item.label, item.path, 'description' in item ? item.description : item.parent, ...item.keywords]
-            .some(field => field.toLowerCase().includes(filter))),
-      }]
-    : DASHBOARD_GROUPS.map(group => ({
-        title: group.title,
-        items: DASHBOARD_TOOLS.filter(tool => tool.group === group.id),
-      }))
-
-  return createPortal(
-    <div
-      ref={menuRef}
-      className="rukksh-surface dash-quickmenu scrollbar-slim"
-      role="menu"
-      aria-label="打开标签页"
-      style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
-    >
-      <div className="dash-quickmenu__head">
-        <form
-          className="dash-quickmenu__search"
-          role="search"
-          onSubmit={event => {
-            event.preventDefault()
-            const first = groups[0]?.items[0]
-            if (!filter || !first) return
-            onSelectTool(first.path, first.href)
-            onClose()
-          }}
-        >
-          <input type="search" aria-label="筛选 Dashboard 模块" placeholder="搜索模块或页面"
-            value={query} onChange={event => setQuery(event.target.value)} autoComplete="off" />
-          {query && (
-            <button type="button" aria-label="清空筛选" onClick={() => setQuery('')}>
-              <X size={14} aria-hidden="true" />
-            </button>
-          )}
-        </form>
-        <button
-          type="button"
-          className="dash-quickmenu__home"
-          role="menuitem"
-          onClick={() => {
-            onSelectHome()
-            onClose()
-          }}
-        >
-          Dashboard 总览
-        </button>
-      </div>
-      {!filter && (
-        <div className="dash-quickmenu__group">
-          <button
-            type="button"
-            role="menuitem"
-            className="dash-quickmenu__item is-open"
-            onClick={() => {
-              onNewBrowserTab()
-              onClose()
-            }}
-          >
-            <AppIcon name="globe" size={15} />
-            <span>新建 AI 随行网页</span>
-          </button>
-        </div>
-      )}
-      {groups.map(({ title, items }) => (
-        <div key={title} className="dash-quickmenu__group">
-          <p className="dash-quickmenu__label">{items.length ? title : '未找到匹配的页面'}</p>
-          {items.map(tool => {
-            const isOpen = openRoutes.has(tool.path)
-            return (
-              <button
-                key={tool.path}
-                type="button"
-                role="menuitem"
-                className={`dash-quickmenu__item${isOpen ? ' is-open' : ''}`}
-                onClick={() => {
-                  onSelectTool(tool.path, tool.href)
-                  onClose()
-                }}
-              >
-                <AppIcon name={tool.icon} size={15} />
-                <span>{tool.label}</span>
-                {isOpen && <i className="dash-quickmenu__dot" aria-label="已打开" />}
-              </button>
-            )
-          })}
-        </div>
-      ))}
-      {dynamicCount > 0 && (
-        <div className="dash-quickmenu__footer">
-          {dynamicCount > 1 && activeId !== DASHBOARD_HOME_ID && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onCloseOther()
-                onClose()
-              }}
-            >
-              关闭其他标签
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            className="is-danger"
-            onClick={() => {
-              onCloseAll()
-              onClose()
-            }}
-          >
-            关闭全部标签 ({dynamicCount})
-          </button>
-        </div>
-      )}
-    </div>,
-    document.body,
-  )
 }
 
 function TabContextMenu({
@@ -453,14 +259,12 @@ function TabContextMenu({
 
 export default function DashboardWindow({ tabState, setTabState, onClose }: Props) {
   const [maximized, setMaximized] = useState(false)
-  const [quickOpen, setQuickOpen] = useState(false)
   const [tabContextMenu, setTabContextMenu] = useState<{
     tabId: string
     x: number
     y: number
     stripScrollLeft: number
   } | null>(null)
-  const menuButtonRef = useRef<HTMLButtonElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
   const paneRef = useRef<HTMLDivElement>(null)
   const scrollByTabRef = useRef(new Map<string, number>())
@@ -478,7 +282,6 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
   const { route } = activeTab
   const homeTab = tabs.find(tab => tab.pinned) ?? tabs[0]
   const dynamicTabs = useMemo(() => tabs.filter(tab => !tab.pinned), [tabs])
-  const openRoutes = useMemo(() => new Set(dynamicTabs.map(tab => tab.route)), [dynamicTabs])
   const contextTabIndex = tabContextMenu
     ? dynamicTabs.findIndex(tab => tab.id === tabContextMenu.tabId)
     : -1
@@ -503,19 +306,12 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
     setTabState(current => openOrActivateDashboardTab(current, href))
   }, [setTabState])
 
-  const openToolHref = useCallback((path: string, fallbackHref: string) => {
-    const existing = tabStateRef.current.tabs.find(tab => tab.route === path)
-    openHref(existing?.href ?? fallbackHref)
-  }, [openHref])
-
   const activateTab = useCallback((tab: DashboardTab) => {
-    setQuickOpen(false)
     setTabContextMenu(null)
     openHref(tab.href)
   }, [openHref])
 
   const openNewBrowserTab = useCallback(() => {
-    setQuickOpen(false)
     setTabContextMenu(null)
     draftBrowserSeq += 1
     openHref(browserTabHref(`new-${draftBrowserSeq}`))
@@ -642,8 +438,7 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
               className={`dash-tab${isActive ? ' is-active' : ''}${isAgentLive ? ' is-ai-live' : ''}${isContextTarget ? ' is-menu-open' : ''}`}
               onContextMenu={event => {
                 event.preventDefault()
-                setQuickOpen(false)
-                setTabContextMenu({
+                            setTabContextMenu({
                   tabId: tab.id,
                   x: event.clientX,
                   y: event.clientY,
@@ -695,37 +490,6 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
       >
         <Plus size={15} aria-hidden="true" />
       </button>
-
-      <button
-        ref={menuButtonRef}
-        type="button"
-        className={`dash-tabs__action dash-tabs__more${quickOpen ? ' is-open' : ''}`}
-        aria-label="更多标签页操作"
-        aria-haspopup="menu"
-        aria-expanded={quickOpen}
-        title="快捷打开模块或管理标签"
-        onClick={() => {
-          setTabContextMenu(null)
-          setQuickOpen(open => !open)
-        }}
-      >
-        <Ellipsis size={15} aria-hidden="true" />
-      </button>
-
-      {quickOpen && (
-        <QuickTabMenu
-          anchorRef={menuButtonRef}
-          openRoutes={openRoutes}
-          activeId={activeTab.id}
-          dynamicCount={dynamicTabs.length}
-          onNewBrowserTab={openNewBrowserTab}
-          onSelectTool={openToolHref}
-          onSelectHome={() => activateTab(homeTab)}
-          onCloseOther={() => handleCloseOther(activeTab.id)}
-          onCloseAll={handleCloseAll}
-          onClose={() => setQuickOpen(false)}
-        />
-      )}
 
       {activeContextMenu && (
         <TabContextMenu

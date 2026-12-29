@@ -1401,7 +1401,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   }
 
   return (
-    <div className={`rukksh-surface sl-chat${sidebarOpen ? ' is-sidebar-open' : ''}${activeMode === 'agent' && empty ? ' is-welcome' : ''}`}>
+    <div className={`rukksh-surface sl-chat${sidebarOpen ? ' is-sidebar-open' : ''}${sidebarView === 'agent-minimal' ? ' is-sidebar-minimal' : ''}${activeMode === 'agent' && empty ? ' is-welcome' : ''}`}>
       {narrow && sidebarOpen && <button type="button" className="sl-chat__scrim" tabIndex={-1} aria-label="关闭会话列表" onClick={closeSidebar} />}
       <aside className="sl-chat__side" id="rukksh-history" ref={sideRef} inert={!sidebarOpen || reader !== null} aria-label="会话导航" role={narrow && sidebarOpen ? 'dialog' : undefined} aria-modal={narrow && sidebarOpen ? true : undefined}>
         <AgentSidebar
@@ -1524,7 +1524,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
                 const checked = e.target.checked
                 setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: checked, project: '', advanced: draftAdvanced, autoCompact: draftAutoCompact } }))
               }} /><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></label> : title?.memoryOff && <span className="sl-memory-switch is-active is-readonly"><span className="sl-memory-switch__dot" aria-hidden="true" /><span>临时</span></span>}
-            {sidebarView === 'agent' && (
+            {sidebarView !== 'project' && (
               <button ref={historyButtonRef} type="button" className="sl-chat__icon" title="历史对话" aria-label="历史对话" aria-expanded={historyOpen} aria-controls="rukksh-agent-history" onClick={() => { setHistoryOpen(!historyOpen); setQuery('') }}><History size={18} /></button>
             )}
             <button type="button" className="sl-chat__icon" title="新对话" aria-label="新对话" disabled={creating} onClick={newChat}><PenLine size={18} /></button>
@@ -1562,7 +1562,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
             setSessions(sessionsRef.current)
             reloadSessions()
           }} />}
-        {sidebarView === 'agent' && historyOpen && <div ref={historyRef} className="sl-chat__historypanel" id="rukksh-agent-history" role="dialog" aria-label={`${agentName} 的历史对话`}>
+        {sidebarView !== 'project' && historyOpen && <div ref={historyRef} className="sl-chat__historypanel" id="rukksh-agent-history" role="dialog" aria-label={`${agentName} 的历史对话`}>
           <div className="sl-chat__historypanel-head">
             <span>与 {agentName} 的对话</span>
             <div className="sl-chat__historypanel-actions">

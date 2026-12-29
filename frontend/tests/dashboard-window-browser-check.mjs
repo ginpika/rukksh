@@ -520,15 +520,15 @@ try {
   const restoredWidth = await liveImg.evaluate(img => img instanceof HTMLImageElement ? img.naturalWidth : 0)
   assert.ok(restoredWidth < 900, `restored Playwright screenshot must shrink back to normal window width, got ${restoredWidth}`)
 
-  // 5. Also verify multi-tab Dashboard modules & quick menu ("更多标签页操作") still work cleanly.
-  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
-  const quickMenu = page.getByRole('menu', { name: '打开标签页' })
-  await quickMenu.waitFor()
-  await quickMenu.getByRole('menuitem', { name: '系统设置' }).click()
+  // 5. Also verify multi-tab Dashboard modules open from the overview launcher; the tab strip has no ellipsis menu.
+  assert.equal(await tabRegion.getByRole('button', { name: '更多标签页操作' }).count(), 0)
+  const openQuickTool = async label => {
+    await dashboardHome.click()
+    await win.getByRole('navigation', { name: '工具入口' }).getByRole('link', { name: label, exact: true }).click()
+  }
+  await openQuickTool('系统设置')
   await win.getByRole('tabpanel', { name: '大模型' }).waitFor()
-  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
-  await quickMenu.waitFor()
-  await quickMenu.getByRole('menuitem', { name: 'IDE' }).click()
+  await openQuickTool('IDE')
   await win.locator('[data-page="coding"]').waitFor()
   const tabGeometry = () => tabRegion.locator('.dash-tab, .dash-tab__select > svg, .dash-tab__title, .dash-tab__close, .dash-tabs__action')
     .evaluateAll(nodes => nodes.map(node => {
@@ -742,26 +742,15 @@ try {
   await tabRegion.getByRole('button', { name: '智能体', exact: true }).click()
   await grid.waitFor()
   await dashboardHome.press('Enter')
-  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
-  const filter = quickMenu.getByRole('searchbox', { name: '筛选 Dashboard 模块' })
-  await filter.fill('no such module')
-  await quickMenu.getByText('未找到匹配的页面').waitFor()
-  await quickMenu.getByRole('button', { name: '清空筛选' }).click()
-  await quickMenu.getByRole('menuitem', { name: 'IDE' }).waitFor()
-  await filter.fill('观测台')
-  await quickMenu.getByRole('menuitem', { name: /^系统设置/ }).waitFor()
-  await filter.fill('项目列表')
-  await filter.press('Enter')
+  await openQuickTool('项目与待办')
+  await win.getByRole('link', { name: '项目', exact: true }).click()
   await win.locator('.work-projects__row').click()
   assert.equal(await win.locator('.dash-win__crumbbar').count(), 0)
   const projectLink = win.locator('a[href="#/?groupProject=proj1"]')
   await projectLink.waitFor()
   await dashboardHome.click()
-  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
-  await filter.fill('观测台')
-  await quickMenu.getByRole('menuitem', { name: /^系统设置/ }).waitFor()
-  await filter.fill('项目列表')
-  await quickMenu.getByRole('menuitem', { name: /项目列表/ }).click()
+  await openQuickTool('项目与待办')
+  await win.getByRole('link', { name: '项目', exact: true }).click()
   await projectLink.waitFor()
   await win.locator('a[href="#/todos/tasks?project=proj1"]').click()
   const quickInput = win.locator('#todo-quick-input')
@@ -867,11 +856,6 @@ try {
   await tabRegion.getByRole('button', { name: '文档', exact: true }).waitFor()
 
   // Verify tab right-click context menu: close tabs to the right & close other tabs.
-  const openQuickTool = async label => {
-    await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
-    await quickMenu.waitFor()
-    await quickMenu.getByRole('menuitem', { name: label, exact: true }).click()
-  }
   await openQuickTool('系统设置')
   await openQuickTool('IDE')
   const tabTitles = () => tabRegion.locator('.dash-tab__title').allTextContents()
@@ -936,8 +920,9 @@ try {
   await win.locator('.dash-win__pane').click({ position: { x: 40, y: 40 } })
   await tabMenu.waitFor({ state: 'detached' })
 
-  await tabRegion.getByRole('button', { name: '更多标签页操作' }).click()
-  await quickMenu.getByRole('menuitem', { name: /关闭全部标签/ }).click()
+  while (await tabRegion.locator('.dash-tab__close').count()) {
+    await tabRegion.locator('.dash-tab__close').first().click()
+  }
   await win.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor()
   assert.equal(await tabRegion.locator('.dash-tab__select').count(), 0)
   await page.keyboard.press('Escape')

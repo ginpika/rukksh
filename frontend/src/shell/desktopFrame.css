@@ -151,6 +151,12 @@ body[data-df] {
   padding-top: 8px;
   padding-bottom: 16px;
 }
+.df.df--mac:not(.df--fullscreen) .sl-chat.is-sidebar-minimal {
+  --sl-rail-width: 98px;
+}
+.df.df--mac:not(.df--fullscreen) .sl-rail__top {
+  padding-top: 48px;
+}
 .df.df--mac .sl-agents__close {
   margin-left: 78px;
 }

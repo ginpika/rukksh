@@ -27,7 +27,7 @@ const {
   sessionsByProject,
 } = await import('data:text/javascript;base64,' + Buffer.from(sidebarSource).toString('base64'))
 
-test('readSidebarView and writeSidebarView default to agent and persist project cleanly', () => {
+test('readSidebarView and writeSidebarView default to agent and persist agent-minimal and project cleanly', () => {
   const map = new Map()
   const storage = {
     getItem: key => map.get(key) ?? null,
@@ -35,6 +35,10 @@ test('readSidebarView and writeSidebarView default to agent and persist project 
   }
 
   assert.equal(readSidebarView(storage), 'agent')
+  writeSidebarView('agent-minimal', storage)
+  assert.equal(map.get(SIDEBAR_VIEW_KEY), 'agent-minimal')
+  assert.equal(readSidebarView(storage), 'agent-minimal')
+
   writeSidebarView('project', storage)
   assert.equal(map.get(SIDEBAR_VIEW_KEY), 'project')
   assert.equal(readSidebarView(storage), 'project')
@@ -48,6 +52,7 @@ test('readSidebarView and writeSidebarView default to agent and persist project 
     setItem() { throw new Error('blocked') },
   }
   assert.equal(readSidebarView(broken), 'agent')
+  assert.doesNotThrow(() => writeSidebarView('agent-minimal', broken))
   assert.doesNotThrow(() => writeSidebarView('project', broken))
 })
 

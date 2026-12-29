@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
 import {
   Archive,
   Bot,
@@ -6,11 +6,14 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Grid2x2Plus,
   LayoutGrid,
   LayoutList,
   LoaderCircle,
+  PanelLeft,
   Pin,
   Plus,
+  RefreshCw,
   Search,
   SquarePen,
   Star,
@@ -92,19 +95,35 @@ type Props = {
   onClose: () => void
 }
 
+const VIEW_OPTIONS: ReadonlyArray<{ value: SidebarView; label: string; icon: typeof Bot }> = [
+  { value: 'agent', label: 'Agent 视图', icon: Bot },
+  { value: 'agent-minimal', label: 'Agent 极简视图', icon: PanelLeft },
+  { value: 'project', label: '项目视图', icon: Folder },
+]
+
+function viewLabel(view: SidebarView): string {
+  return VIEW_OPTIONS.find(option => option.value === view)?.label ?? 'Agent 视图'
+}
+
 function ViewMenu({
   sidebarView,
+  variant = 'head',
+  triggerRef,
   onChange,
 }: {
   sidebarView: SidebarView
-  onChange: (view: SidebarView) => void
+  variant?: 'head' | 'rail'
+  triggerRef: RefObject<HTMLButtonElement | null>
+  onChange: (view: SidebarView, fromKeyboard: boolean) => void
 }) {
   const [initialItem, setInitialItem] = useState<SidebarView | null>(null)
   const open = initialItem !== null
   const root = useRef<HTMLDivElement>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const agent = useRef<HTMLButtonElement>(null)
-  const project = useRef<HTMLButtonElement>(null)
+  const itemRefs = useRef<Record<SidebarView, HTMLButtonElement | null>>({
+    agent: null,
+    'agent-minimal': null,
+    project: null,
+  })
 
   useEffect(() => {
     if (!open) return
@@ -119,9 +138,9 @@ function ViewMenu({
     }
   }, [open])
 
-  function close() {
+  function close(restoreFocus = true) {
     setInitialItem(null)
-    trigger.current?.focus({ preventScroll: true })
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
   }
 
   return (
@@ -131,9 +150,14 @@ function ViewMenu({
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
-          if (!open) setInitialItem(event.key === 'ArrowUp' ? 'project' : 'agent')
-          else if (event.target === agent.current) project.current?.focus()
-          else agent.current?.focus()
+          if (!open) {
+            setInitialItem(event.key === 'ArrowUp' ? VIEW_OPTIONS[VIEW_OPTIONS.length - 1].value : VIEW_OPTIONS[0].value)
+            return
+          }
+          const currentIndex = VIEW_OPTIONS.findIndex(option => itemRefs.current[option.value] === event.target)
+          const delta = event.key === 'ArrowDown' ? 1 : -1
+          const nextIndex = currentIndex < 0 ? 0 : (currentIndex + delta + VIEW_OPTIONS.length) % VIEW_OPTIONS.length
+          itemRefs.current[VIEW_OPTIONS[nextIndex].value]?.focus()
         } else if (open && (event.key === 'Escape' || event.key === 'Tab')) {
           if (event.key === 'Escape') event.preventDefault()
           close()
@@ -141,48 +165,46 @@ function ViewMenu({
       }}
     >
       <button
-        ref={trigger}
+        ref={triggerRef}
         type="button"
-        className="sl-agents__round"
+        className={variant === 'rail' ? 'sl-rail__tool' : 'sl-agents__round'}
         aria-label="切换视图"
-        title={sidebarView === 'agent' ? '切换视图（当前：Agent 视图）' : '切换视图（当前：项目视图）'}
+        title={`切换视图（当前：${viewLabel(sidebarView)}）`}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? 'sl-view-menu' : undefined}
         onClick={() => setInitialItem(open ? null : sidebarView)}
       >
-        <LayoutList size={17} />
+        {variant === 'rail' ? <PanelLeft size={18} strokeWidth={1.7} /> : <LayoutList size={17} />}
       </button>
       {open && (
-        <div id="sl-view-menu" role="menu" aria-label="侧边栏视图" className="sl-agents__view-menu">
-          <button
-            ref={agent}
-            type="button"
-            role="menuitemradio"
-            aria-checked={sidebarView === 'agent'}
-            tabIndex={-1}
-            autoFocus={initialItem === 'agent'}
-            className={sidebarView === 'agent' ? 'is-selected' : undefined}
-            onClick={() => { close(); onChange('agent') }}
-          >
-            <Bot size={16} aria-hidden="true" />
-            <span>Agent 视图</span>
-            {sidebarView === 'agent' && <Check size={14} className="sl-agents__menu-check" aria-hidden="true" />}
-          </button>
-          <button
-            ref={project}
-            type="button"
-            role="menuitemradio"
-            aria-checked={sidebarView === 'project'}
-            tabIndex={-1}
-            autoFocus={initialItem === 'project'}
-            className={sidebarView === 'project' ? 'is-selected' : undefined}
-            onClick={() => { close(); onChange('project') }}
-          >
-            <Folder size={16} aria-hidden="true" />
-            <span>项目视图</span>
-            {sidebarView === 'project' && <Check size={14} className="sl-agents__menu-check" aria-hidden="true" />}
-          </button>
+        <div
+          id="sl-view-menu"
+          role="menu"
+          aria-label="侧边栏视图"
+          className={`sl-agents__view-menu${variant === 'rail' ? ' sl-agents__view-menu--rail' : ''}`}
+        >
+          {VIEW_OPTIONS.map(({ value, label, icon: Icon }) => (
+            <button
+              key={value}
+              ref={el => { itemRefs.current[value] = el }}
+              type="button"
+              role="menuitemradio"
+              aria-checked={sidebarView === value}
+              tabIndex={-1}
+              autoFocus={initialItem === value}
+              className={sidebarView === value ? 'is-selected' : undefined}
+              onClick={event => {
+                const fromKeyboard = event.detail === 0
+                close(fromKeyboard)
+                onChange(value, fromKeyboard)
+              }}
+            >
+              <Icon size={16} aria-hidden="true" />
+              <span>{label}</span>
+              {sidebarView === value && <Check size={14} className="sl-agents__menu-check" aria-hidden="true" />}
+            </button>
+          ))}
         </div>
       )}
     </div>
@@ -192,10 +214,12 @@ function ViewMenu({
 function CreateMenu({
   includeProject,
   disableGroup,
+  variant = 'head',
   onCreate,
 }: {
   includeProject: boolean
   disableGroup: boolean
+  variant?: 'head' | 'rail'
   onCreate: (kind: CreateKind) => void
 }) {
   const [initialItem, setInitialItem] = useState<CreateKind | null>(null)
@@ -245,13 +269,26 @@ function CreateMenu({
         close()
       }
     }}>
-      <button ref={trigger} type="button" className="sl-agents__round"
-        aria-label="新建" title="新建" aria-haspopup="menu" aria-expanded={open}
-        aria-controls={open ? 'sl-create-menu' : undefined} onClick={() => setInitialItem(open ? null : enabledOrder[0] ?? 'agent')}>
-        <Plus size={21} />
+      <button
+        ref={trigger}
+        type="button"
+        className={variant === 'rail' ? 'sl-rail__tool' : 'sl-agents__round'}
+        aria-label="新建"
+        title="新建"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? 'sl-create-menu' : undefined}
+        onClick={() => setInitialItem(open ? null : enabledOrder[0] ?? 'agent')}
+      >
+        <Plus size={variant === 'rail' ? 19 : 21} strokeWidth={variant === 'rail' ? 1.7 : 2} />
       </button>
       {open && (
-        <div id="sl-create-menu" role="menu" aria-label="新建" className="sl-agents__create-menu">
+        <div
+          id="sl-create-menu"
+          role="menu"
+          aria-label="新建"
+          className={`sl-agents__create-menu${variant === 'rail' ? ' sl-agents__create-menu--rail' : ''}`}
+        >
           {includeProject && (
             <button ref={project} type="button" role="menuitem" tabIndex={-1} autoFocus={initialItem === 'project'}
               onClick={() => { close(); onCreate('project') }}>
@@ -431,6 +468,23 @@ export default function AgentSidebar({
   const site = useSiteSettings()
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set())
   const [contextMenu, setContextMenu] = useState<{ sessionId: string; rowKey: string; x: number; y: number } | null>(null)
+  const viewTriggerRef = useRef<HTMLButtonElement>(null)
+  const restoreViewFocusRef = useRef(false)
+  const isRail = sidebarView === 'agent-minimal'
+
+  useEffect(() => {
+    if (!restoreViewFocusRef.current) return
+    restoreViewFocusRef.current = false
+    viewTriggerRef.current?.focus({ preventScroll: true })
+  }, [isRail])
+
+  function handleViewChange(next: SidebarView, fromKeyboard: boolean) {
+    if ((next === 'agent-minimal') !== isRail && fromKeyboard) {
+      restoreViewFocusRef.current = true
+    }
+    onChangeSidebarView(next)
+  }
+
   const mainName = mainAgent?.name || site.name
   const mainPreview = previews[CORE_AGENT_ID]
   const mainSelected = activeMode === 'agent' && selectedAgentId === null
@@ -490,6 +544,166 @@ export default function AgentSidebar({
     onMoveSessionToProject(session, projectId)
   }
 
+  if (isRail) {
+    const mainTitle = mainPreview?.running
+      ? `${mainName} · 正在回复`
+      : mainPreview?.unread
+        ? `${mainName} · 有新消息`
+        : mainName
+    return (
+      <div className="sl-rail">
+        <div className="sl-rail__top" data-tauri-drag-region>
+          <button
+            type="button"
+            className={`sl-rail__primary${mainSelected ? ' is-active' : ''}`}
+            disabled={disabled}
+            aria-pressed={mainSelected}
+            aria-label={`与主 Agent ${mainName} 对话`}
+            aria-description={mainPreview?.running ? '正在回复' : mainPreview?.unread ? '有新消息' : undefined}
+            title={mainTitle}
+            onClick={() => onSelectAgent(null)}
+          >
+            <span className="sl-rail__primary-picture">
+              <LiveAgentAvatar agentId={CORE_AGENT_ID} avatar={mainAgent?.avatar} size={38} {...motion(mainSelected, mainPreview)} />
+              <span className="sl-rail__primary-badge" aria-hidden="true">
+                {mainPreview?.running
+                  ? <LoaderCircle size={10} strokeWidth={3} className="motion-safe:animate-spin" />
+                  : <Star size={9} fill="currentColor" />}
+              </span>
+              {mainPreview?.unread && !mainPreview.running && (
+                <span className="sl-rail__unread" aria-hidden="true" />
+              )}
+            </span>
+          </button>
+        </div>
+
+        <hr className="sl-rail__divider" aria-hidden="true" />
+
+        <nav className="sl-rail__list scrollbar-slim" aria-label="智能体与群聊">
+          {error && (
+            <button
+              type="button"
+              className="sl-rail__status"
+              role="status"
+              aria-label="暂时无法更新 Agent 列表，点击重试"
+              title="暂时无法更新 Agent 列表，点击重试"
+              onClick={onReload}
+            >
+              <RefreshCw size={15} aria-hidden="true" />
+            </button>
+          )}
+          {groupsError && (
+            <button
+              type="button"
+              className="sl-rail__status"
+              role="status"
+              aria-label="暂时无法更新群聊列表，点击重试"
+              title="暂时无法更新群聊列表，点击重试"
+              onClick={onReloadGroups}
+            >
+              <RefreshCw size={15} aria-hidden="true" />
+            </button>
+          )}
+          {(loading || groupsLoading) && conversations.length === 0 && (
+            <span className="sl-rail__status" role="status" aria-label="正在加载会话">
+              <LoaderCircle size={16} className="motion-safe:animate-spin" aria-hidden="true" />
+            </span>
+          )}
+          {conversations.map(item => {
+            if ('agent' in item) {
+              const { agent } = item
+              const preview = previews[agent.id]
+              const text = previewText(preview, agent)
+              const selected = activeMode === 'agent' && selectedAgentId === agent.id
+              return (
+                <button
+                  key={`agent:${agent.id}`}
+                  type="button"
+                  disabled={disabled}
+                  className={`sl-rail__peer${selected ? ' is-active' : ''}`}
+                  aria-current={selected ? 'page' : undefined}
+                  aria-label={agent.name}
+                  aria-description={preview?.running ? '正在回复' : preview?.unread ? '有未读消息' : undefined}
+                  title={`${agent.name} · ${text}`}
+                  onClick={() => onSelectAgent(agent.id)}
+                >
+                  <span className="sl-agents__peer-picture">
+                    <LiveAgentAvatar agentId={agent.id} avatar={agent.avatar} size={36} className="sl-agents__peer-avatar" {...motion(selected, preview)} />
+                    {preview?.unread && !preview.running && <span className="sl-agents__unread" aria-hidden="true" />}
+                    {preview?.running && <i className="sl-rail__running" aria-hidden="true" />}
+                  </span>
+                </button>
+              )
+            }
+            const { group } = item
+            const selected = activeMode === 'group' && selectedGroupId === group.id
+            const running = isGroupRunning(group)
+            const projectName = group.projectId ? projectById.get(group.projectId) : undefined
+            const title = group.title || '未命名群聊'
+            const text = groupPreviewText(group, running, projectName)
+            return (
+              <button
+                key={`group:${group.id}`}
+                type="button"
+                disabled={disabled}
+                className={`sl-rail__peer${selected ? ' is-active' : ''}`}
+                aria-current={selected ? 'page' : undefined}
+                aria-label={title}
+                aria-description={running ? '正在讨论' : undefined}
+                title={`${title} · ${text}`}
+                onClick={() => onSelectGroup(group.id)}
+              >
+                <span className="sl-agents__peer-picture">
+                  <GroupAvatar members={group.members} size="md" direction="right" />
+                  {running && <i className="sl-rail__running" aria-hidden="true" />}
+                </span>
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="sl-rail__footer">
+          <ViewMenu
+            key={`view-${narrow ? 'drawer' : 'sidebar'}-rail`}
+            sidebarView={sidebarView}
+            variant="rail"
+            triggerRef={viewTriggerRef}
+            onChange={handleViewChange}
+          />
+          <CreateMenu
+            key={`create-${narrow ? 'drawer' : 'sidebar'}-rail`}
+            includeProject={false}
+            disableGroup={disableGroup}
+            variant="rail"
+            onCreate={onCreate}
+          />
+          <button
+            type="button"
+            className="sl-rail__tool"
+            aria-label="搜索"
+            title="搜索"
+            aria-haspopup="dialog"
+            aria-expanded={searchOpen}
+            aria-controls={searchOpen ? 'rukksh-home-search' : undefined}
+            onClick={event => { event.currentTarget.focus({ preventScroll: true }); onOpenSearch() }}
+          >
+            <Search size={18} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            className="sl-rail__tool"
+            aria-label="Dashboard"
+            title="Dashboard"
+            onClick={() => { if (narrow) onClose(); onOpenDashboard() }}
+          >
+            <Grid2x2Plus size={18} strokeWidth={1.7} />
+          </button>
+          <div className="sl-agents__account sl-rail__account">{userSlot}</div>
+        </div>
+      </div>
+    )
+  }
+
   return <>
     <div className="sl-agents__head" data-tauri-drag-region>
       {narrow && (
@@ -498,7 +712,12 @@ export default function AgentSidebar({
         </button>
       )}
       <div className="sl-agents__head-actions">
-        <ViewMenu key={`view-${narrow ? 'drawer' : 'sidebar'}`} sidebarView={sidebarView} onChange={onChangeSidebarView} />
+        <ViewMenu
+          key={`view-${narrow ? 'drawer' : 'sidebar'}-full`}
+          sidebarView={sidebarView}
+          triggerRef={viewTriggerRef}
+          onChange={handleViewChange}
+        />
         <button
           type="button"
           className="sl-agents__round"
@@ -681,7 +900,6 @@ export default function AgentSidebar({
             {shownProjects.length === 0 ? (
               <div className="sl-projnav__empty">
                 <span>暂无项目</span>
-                <button type="button" disabled={disabled} onClick={() => onCreate('project')}>新建项目</button>
               </div>
             ) : shownProjects.map(project => {
               const expanded = expandedProjects.has(project.id)

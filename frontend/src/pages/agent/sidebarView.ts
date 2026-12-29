@@ -1,7 +1,7 @@
 import type { Project, SessionItem } from '../../api/client'
 import { interactionTime } from './homeSearchModel'
 
-export type SidebarView = 'agent' | 'project'
+export type SidebarView = 'agent' | 'agent-minimal' | 'project'
 
 export const SIDEBAR_VIEW_KEY = 'rukksh.sidebar.view'
 
@@ -17,7 +17,9 @@ function defaultStorage(): StorageLike | null {
 
 export function readSidebarView(storage: StorageLike | null = defaultStorage()): SidebarView {
   try {
-    return storage?.getItem(SIDEBAR_VIEW_KEY) === 'project' ? 'project' : 'agent'
+    const raw = storage?.getItem(SIDEBAR_VIEW_KEY)
+    if (raw === 'project' || raw === 'agent-minimal') return raw
+    return 'agent'
   } catch {
     return 'agent'
   }

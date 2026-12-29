@@ -9,6 +9,7 @@
   line-height: 1.5;
   letter-spacing: 0;
   --sl-sidebar-width: 280px;
+  --sl-rail-width: 84px;
   /* 宽屏下消息列与底部输入框共用宽度上限。 */
   --sl-composer-width: 1120px;
   --sl-chat-header-height: 68px;
@@ -43,6 +44,11 @@
   visibility: hidden;
 }
 .is-sidebar-open .sl-chat__side { flex-basis: var(--sl-sidebar-width); width: var(--sl-sidebar-width); border-right-width: 1px; visibility: visible; }
+.is-sidebar-open.is-sidebar-minimal .sl-chat__side,
+.is-sidebar-open .sl-chat__side:has(.sl-agents__view-menu),
+.is-sidebar-open .sl-chat__side:has(.sl-agents__create-menu),
+.is-sidebar-open .sl-chat__side:has(.sl-agents__account-panel) { overflow: visible; }
+.is-sidebar-open.is-sidebar-minimal .sl-chat__side { flex-basis: var(--sl-rail-width); width: var(--sl-rail-width); }
 .sl-chat__brandrow { display: flex; align-items: center; justify-content: space-between; min-width: 257px; height: 78px; padding: 0 17px 0 22px; }
 .sl-chat__brand { display: inline-flex; align-items: center; gap: 10px; color: var(--sl-fg); text-decoration: none; }
 .sl-chat__brand img { object-fit: contain; }
@@ -328,6 +334,8 @@
   .sl-chat { --sl-chat-header-height: max(62px, calc(env(safe-area-inset-top, 0px) + 49px)); }
   .sl-chat__side { position: absolute; inset: 0 auto 0 0; width: min(var(--sl-sidebar-width), calc(100vw - 32px)); border-right-width: 1px; transform: translateX(-100%); transition: transform 190ms ease, visibility 190ms; }
   .is-sidebar-open .sl-chat__side { width: min(var(--sl-sidebar-width), calc(100vw - 32px)); transform: translateX(0); }
+  .is-sidebar-minimal .sl-chat__side,
+  .is-sidebar-open.is-sidebar-minimal .sl-chat__side { width: var(--sl-rail-width); }
   .sl-chat__brandrow, .sl-chat__navtop, .sl-chat__history, .sl-chat__sidefoot { min-width: 0; }
   .sl-chat__brandrow { height: 76px; }
   .sl-chat__scrim { position: absolute; z-index: 19; display: block; inset: 0; padding: 0; border: 0; background: #00000060; }

@@ -255,22 +255,23 @@ try {
     )
     assert.ok(Math.abs(viewBox.y - searchBox.y) <= 1, `${variant.name}: view and search buttons must align vertically`)
 
-    // Open minimal view dropdown and verify exact two items, geometry inside sidebar, and keyboard navigation.
+    // Open minimal view dropdown and verify exact three items, left-edge alignment, viewport bounds, and keyboard navigation.
     await viewBtn.click()
     const viewMenu = side.getByRole('menu', { name: '侧边栏视图' })
     await viewMenu.waitFor({ state: 'visible' })
     const menuBox = await viewMenu.boundingBox()
     assert.ok(menuBox, `${variant.name}: view menu must have bounding box`)
     assert.ok(
-      menuBox.x >= sideBox.x - 1 && menuBox.x + menuBox.width <= sideBox.x + sideBox.width + 1,
-      `${variant.name}: view menu must stay cleanly inside sidebar without clipping (${menuBox.x}..${menuBox.x + menuBox.width} vs ${sideBox.x}..${sideBox.x + sideBox.width})`,
+      Math.abs(menuBox.x - viewBox.x) <= 1 && menuBox.x + menuBox.width <= variant.viewport.width - 4,
+      `${variant.name}: view menu must open from trigger top-left and stay inside viewport (${JSON.stringify(menuBox)} vs trigger ${JSON.stringify(viewBox)})`,
     )
     assert.ok(menuBox.y >= viewBox.y + viewBox.height, `${variant.name}: view menu must open below trigger`)
     assert.deepEqual(
       await viewMenu.getByRole('menuitemradio').allTextContents(),
-      ['Agent 视图', '项目视图'],
+      ['Agent 视图', 'Agent 极简视图', '项目视图'],
     )
     assert.equal(await viewMenu.getByRole('menuitemradio', { name: 'Agent 视图' }).getAttribute('aria-checked'), 'true')
+    assert.equal(await viewMenu.getByRole('menuitemradio', { name: 'Agent 极简视图' }).getAttribute('aria-checked'), 'false')
     assert.equal(await viewMenu.getByRole('menuitemradio', { name: '项目视图' }).getAttribute('aria-checked'), 'false')
 
     if (!narrow) {
@@ -282,12 +283,61 @@ try {
     await viewMenu.waitFor({ state: 'hidden' })
     assert.equal(await viewBtn.evaluate(el => el === document.activeElement), true)
 
-    // Switch to Project View via ArrowDown + Enter.
+    // Switch to Agent Minimal Rail View via ArrowDown + Enter and verify rail layout & popovers.
     await viewBtn.click()
     await viewMenu.waitFor({ state: 'visible' })
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
     await viewMenu.waitFor({ state: 'hidden' })
+    assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.sidebar.view')), 'agent-minimal')
+    await side.locator('.sl-rail').waitFor({ state: 'visible' })
+    await settleSidebar()
+
+    const railBox = await side.boundingBox()
+    assert.ok(railBox && railBox.width <= 100, `${variant.name}: minimal rail must stay narrow (got ${railBox?.width})`)
+    await side.locator('.sl-rail__primary').waitFor({ state: 'visible' })
+    await side.locator('.sl-rail__divider').waitFor({ state: 'visible' })
+    await side.getByRole('button', { name: '撰稿人', exact: true }).waitFor({ state: 'visible' })
+
+    const railViewBtn = side.getByRole('button', { name: '切换视图', exact: true })
+    const railCreateBtn = side.getByRole('button', { name: '新建', exact: true })
+    const railSearchBtn = side.getByRole('button', { name: '搜索', exact: true })
+    const railDashBtn = side.getByRole('button', { name: 'Dashboard', exact: true })
+    const railUserBtn = side.getByRole('button', { name: '用户', exact: true })
+    const railFooterBoxes = await Promise.all([
+      railViewBtn.boundingBox(),
+      railCreateBtn.boundingBox(),
+      railSearchBtn.boundingBox(),
+      railDashBtn.boundingBox(),
+      railUserBtn.boundingBox(),
+    ])
+    for (let i = 0; i < railFooterBoxes.length - 1; i++) {
+      assert.ok(
+        railFooterBoxes[i] && railFooterBoxes[i + 1] && railFooterBoxes[i].y < railFooterBoxes[i + 1].y,
+        `${variant.name}: minimal rail footer icons must stack vertically`,
+      )
+    }
+    // Right chat header remains in Agent mode with 历史对话 preserved.
+    await headTools.locator('button[aria-label="历史对话"]').waitFor({ state: 'attached' })
+    await main.locator('.sl-chat__agent-heading strong', { hasText: '小R' }).waitFor({ state: 'attached' })
+    await page.screenshot({ path: path.join(output, `${variant.name}-01b-agent-minimal-rail.png`) })
+
+    // Minimal rail ViewMenu opens to the right of the rail without clipping inside viewport.
+    await railViewBtn.click()
+    const railMenu = side.getByRole('menu', { name: '侧边栏视图' })
+    await railMenu.waitFor({ state: 'visible' })
+    const railMenuBox = await railMenu.boundingBox()
+    assert.ok(
+      railMenuBox && railMenuBox.x >= railBox.x + railBox.width - 2 && railMenuBox.x + railMenuBox.width <= variant.viewport.width - 4,
+      `${variant.name}: rail view menu must open outside rail inside viewport (${JSON.stringify(railMenuBox)} vs rail ${JSON.stringify(railBox)})`,
+    )
+    assert.equal(await railMenu.getByRole('menuitemradio', { name: 'Agent 极简视图' }).getAttribute('aria-checked'), 'true')
+    await page.screenshot({ path: path.join(output, `${variant.name}-01c-agent-minimal-menu.png`) })
+
+    // Switch to Project View via ArrowDown + Enter from the rail menu.
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await railMenu.waitFor({ state: 'hidden' })
 
     assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.sidebar.view')), 'project')
 
