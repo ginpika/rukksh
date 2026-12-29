@@ -54,8 +54,9 @@ test('completed reply receives its persisted ID immediately without leaving the 
   const messages = history()
   assert.equal(messages[1].id, undefined)
   const trace = [{ type: 'reasoning', text: 'thought' }]
-  const result = backfillSettledReply(messages, live, [row(10, 'user', 'question'), row(11, 'assistant', 'answer', { trace })])
+  const result = backfillSettledReply(messages, live, [row(10, 'user', 'question'), row(11, 'assistant', 'answer', { trace, agentId: 'writer' })])
   assert.equal(result[1].id, 11)
+  assert.equal(result[1].agentId, 'writer')
   assert.equal(result[1].streaming, false)
   assert.deepEqual(result[1].trace, trace)
   assert.equal(result.length, 2)

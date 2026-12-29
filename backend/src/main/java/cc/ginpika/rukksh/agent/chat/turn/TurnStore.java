@@ -5,8 +5,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Repository;
@@ -134,14 +135,22 @@ public class TurnStore {
                 TurnStore::map, sessionId);
     }
 
-    /** 以任务终态标记停止位置，没有部分回答时落在提问上，不写入虚构的助手消息。 */
-    public Set<Long> cancelledMessageIds(String sessionId) {
-        return Set.copyOf(jdbc.queryForList("""
-                SELECT COALESCE(t.reply_message_id, t.trigger_message_id)
+    public record MessageExecution(String agentId, boolean stopped) {}
+
+    /** 执行者取自当轮任务，不能用会话当前绑定的成员。没有部分回答时，停止标记落在提问上。 */
+    public Map<Long, MessageExecution> messageExecutions(String sessionId) {
+        Map<Long, MessageExecution> executions = new HashMap<>();
+        jdbc.query("""
+                SELECT COALESCE(t.reply_message_id, t.trigger_message_id) AS message_id,
+                       CASE WHEN t.reply_message_id IS NOT NULL THEN k.agent_id END AS agent_id,
+                       k.status = 'cancelled' AS stopped
                 FROM chat_turn t JOIN task k ON k.id = t.task_id AND k.session_id = t.session_id
                 WHERE t.session_id = ? AND t.trigger_source = ? AND t.trigger_message_id IS NOT NULL
-                  AND k.kind = 'session' AND k.status = 'cancelled'
-                """, Long.class, sessionId, TurnTrigger.Source.USER_INPUT.name()));
+                  AND k.kind = 'session' AND (t.reply_message_id IS NOT NULL OR k.status = 'cancelled')
+                """, rs -> {
+            executions.put(rs.getLong("message_id"), new MessageExecution(rs.getString("agent_id"), rs.getBoolean("stopped")));
+        }, sessionId, TurnTrigger.Source.USER_INPUT.name());
+        return executions;
     }
 
     public void deleteBySession(String sessionId) {

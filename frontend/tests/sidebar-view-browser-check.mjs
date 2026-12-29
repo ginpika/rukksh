@@ -38,6 +38,9 @@ try {
     const peers = [
       { id: 'builtin', name: '小R', role: '主助手', builtin: true, enabled: true, terminals: [], executionKind: 'CHAT' },
       { id: 'writer', name: '撰稿人', role: '文案策划', builtin: false, enabled: true, terminals: [], executionKind: 'CHAT' },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: 'helper-' + i, name: '助手 ' + i, role: '协作', builtin: false, enabled: true, terminals: [], executionKind: 'CHAT',
+      })),
     ]
     const projects = [
       { id: 'p-zen', name: '禅境 ZenZone', kind: 'software', status: 'active', createdAt: now - 600_000, updatedAt: now - 60_000 },
@@ -73,6 +76,8 @@ try {
     const pinCalls = []
     const archiveCalls = []
     const projectBindCalls = []
+    const agentChanges = []
+    let rejectChange = true
     const deletedIds = []
 
     const page = await context.newPage()
@@ -96,6 +101,8 @@ try {
       if (p === '/api/web/browser/live') return json([])
       if (p === '/api/settings') return json({ models: [], defaultModelId: 'env', embedding: { mode: 'llm' }, rerank: { mode: 'off' } })
       if (p === '/api/agents/peers') return json(peers)
+      if (p === '/api/chat/stream') return route.fulfill({ contentType: 'text/event-stream',
+        body: 'event: done\ndata: {"success":true,"message":"收到"}\n\n' })
       if (p === '/api/groups') return json([])
       if (p === '/api/projects' && req.method() === 'POST') {
         const body = req.postDataJSON()
@@ -190,7 +197,14 @@ try {
       if (p.endsWith('/live')) return json({ running: false, content: '', trace: [] })
       if (p.endsWith('/config')) {
         const id = p.split('/')[3]
-        return json(sessions.find(s => s.id === id) || sessions[0])
+        const target = sessions.find(s => s.id === id)
+        if (req.method() === 'PUT') {
+          const { agentId } = req.postDataJSON()
+          if (rejectChange) return route.fulfill({ status: 409, json: { message: '正在生成' } })
+          agentChanges.push({ id, agentId })
+          if (agentId != null) target.agentId = agentId || null
+        }
+        return json(target)
       }
       return json([])
     })
@@ -580,18 +594,59 @@ try {
       await page.screenshot({ path: path.join(output, `${variant.name}-03-project-expanded-bound.png`) })
     }
 
-    // 6. Click right header Project button -> opens 对话管理 (SessionPanel), switch project binding -> heading updates live.
+    // Changing the recipient keeps the same project, messages and draft, even on a conflict.
+    const composer = main.locator('.sl-chat__composer textarea')
+    await composer.fill('待发送的项目草稿')
     await projectHeadingBtn.click()
-    const sessionDialog = page.locator('dialog.session-panel')
-    await sessionDialog.waitFor({ state: 'visible' })
-    await sessionDialog.getByText('所属项目', { exact: true }).waitFor()
-    await sessionDialog.getByRole('combobox', { name: '所属项目' }).click()
-    await page.getByRole('option', { name: 'hostid', exact: true }).click()
-    await sessionDialog.getByRole('button', { name: '应用', exact: true }).click()
-    await sessionDialog.getByText('项目已更新', { exact: true }).waitFor()
+    const sessionDialog = page.getByRole('dialog', { name: '切换 Agent' })
+    const agent = sessionDialog.getByRole('combobox', { name: 'Agent' })
+    await agent.waitFor()
+    assert.equal(await sessionDialog.getByRole('combobox').count(), 1)
+    assert.doesNotMatch(await sessionDialog.innerText(), /所属项目|会话待办|最近动作|压缩上下文/)
+    await agent.click()
+    const writer = page.getByRole('option', { name: /撰稿人/ })
+    await writer.waitFor()
+    await page.screenshot({ path: path.join(output, variant.name + '-agent-picker.png'), animations: 'disabled' })
+    const search = sessionDialog.getByPlaceholder('搜索 Agent…')
+    const iconGap = await search.evaluate(input => {
+      const style = getComputedStyle(input)
+      const start = input.getBoundingClientRect().left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
+      return start - input.parentElement.querySelector('.sl-select__search-icon').getBoundingClientRect().right
+    })
+    assert.ok(iconGap >= 4, `Agent search text must clear the icon, gap = ${iconGap}px`)
+    await search.fill('撰稿')
+    assert.equal(await sessionDialog.getByRole('option').count(), 1)
+    const clear = sessionDialog.getByRole('button', { name: '清空搜索' })
+    const clearGap = await search.evaluate(input => {
+      const style = getComputedStyle(input)
+      const end = input.getBoundingClientRect().right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)
+      return input.parentElement.querySelector('.sl-select__search-clear').getBoundingClientRect().left - end
+    })
+    assert.ok(clearGap >= 3, `Agent search text must clear the reset button, gap = ${clearGap}px`)
+    await clear.click()
+    assert.equal(await search.inputValue(), '')
+    assert.equal(await sessionDialog.getByRole('option').count(), peers.length)
+    await writer.click()
+    await sessionDialog.getByText(/正在回复/).waitFor()
+    assert.match(await agent.innerText(), /小R/)
+    rejectChange = false
+    await agent.click()
+    await writer.click()
+    await agent.getByText('撰稿人').waitFor()
     await page.keyboard.press('Escape')
     await sessionDialog.waitFor({ state: 'hidden' })
-    assert.equal(await projectHeadingBtn.locator('strong').textContent(), 'hostid')
+    assert.deepEqual(agentChanges, [{ id: 's2', agentId: 'writer' }])
+    assert.equal(await projectHeadingBtn.locator('strong').textContent(), 'rukksh')
+    assert.equal(await composer.inputValue(), '待发送的项目草稿')
+    assert.match(await composer.getAttribute('placeholder'), /撰稿人/)
+    assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.agent.lastSession')), 's2')
+    await main.getByText('这是「完善简历中的 rukksh 项目」的回复内容。', { exact: true }).waitFor()
+    await projectHeadingBtn.click()
+    await agent.click()
+    await page.getByRole('option', { name: /小R/ }).click()
+    await agent.getByText('小R').waitFor()
+    assert.deepEqual(agentChanges.at(-1), { id: 's2', agentId: '' })
+    await page.keyboard.press('Escape')
 
     // 7. Hover action: start a new session directly inside project 'astro-bear' -> right header shows 'astro-bear' / '新对话'.
     await ensureSidebarOpen()
@@ -601,6 +656,22 @@ try {
     assert.equal(await projectHeadingBtn.locator('strong').textContent(), 'astro-bear')
     assert.equal(await projectHeadingBtn.locator('small').textContent(), '新对话')
     await main.locator('.sl-chat__welcome').waitFor({ state: 'visible' })
+
+    await composer.fill('项目中的首轮提问')
+    await projectHeadingBtn.click()
+    await agent.click()
+    await writer.click()
+    await agent.getByText('撰稿人').waitFor()
+    await page.keyboard.press('Escape')
+    assert.equal(await composer.inputValue(), '项目中的首轮提问')
+    assert.equal(await projectHeadingBtn.locator('strong').textContent(), 'astro-bear')
+    assert.equal(agentChanges.length, 2)
+    const sent = page.waitForRequest('**/api/chat/stream')
+    await main.getByRole('button', { name: '发送消息', exact: true }).click()
+    await sent
+    assert.deepEqual(createdSessions.at(-1), { projectId: 'p-astro', memoryOff: false })
+    assert.equal(agentChanges.at(-1).agentId, 'writer')
+    await main.getByText('收到', { exact: true }).waitFor()
 
     // Click top sidebar '新会话' button -> resets to unbound new conversation ('未绑定项目').
     await ensureSidebarOpen()

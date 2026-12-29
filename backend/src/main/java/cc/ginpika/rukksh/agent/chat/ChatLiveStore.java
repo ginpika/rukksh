@@ -71,7 +71,7 @@ public class ChatLiveStore {
             var last = result.getLast();
             result.set(result.size() - 1, new ChatDtos.TraceSegment(last.type(), last.text(), last.name(),
                     last.args(), last.round(), progressMs == null ? elapsedMs() : progressMs,
-                    last.callId(), last.result()));
+                    last.callId(), last.result(), last.outcome()));
             return List.copyOf(result);
         }
     }
@@ -144,7 +144,7 @@ public class ChatLiveStore {
     public ChatDtos.TraceSegment tool(Run run, String callId, String name, String args) {
         synchronized (run) {
             run.progressMs = null;
-            var step = new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, run.round, null, callId, null);
+            var step = new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, run.round, null, callId, null, null);
             run.trace.add(step);
             broadcast(run, "tool", step);
             return step;
@@ -156,8 +156,7 @@ public class ChatLiveStore {
             for (int i = run.trace.size() - 1; i >= 0; i--) {
                 var step = run.trace.get(i);
                 if (result.callId().equals(step.callId())) {
-                    run.trace.set(i, new ChatDtos.TraceSegment(step.type(), null, step.name(), step.args(),
-                            step.round(), null, step.callId(), result.result()));
+                    run.trace.set(i, step.withOutcome(result.outcome(), result.result()));
                     broadcast(run, "tool_result", result);
                     return;
                 }

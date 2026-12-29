@@ -34,6 +34,7 @@ import { chatAttachmentInfo } from './chatAttachments'
 
 /** 一条会话消息（与页面渲染态一致）：reasoning 为思维链、trace 为结构化分段 */
 export type ChatMsg = {
+  agentId?: string | null
   replyTo?: number
   progressMs?: number
   estimatedMs?: number
@@ -53,6 +54,7 @@ export type ChatMsg = {
 
 /** 一个会话当前（或刚结束）的生成快照 */
 export type LiveChat = {
+  agentId?: string
   progressMs?: number
   sessionId: string
   /** 本次提问的原文与落库行 id（id 供「回退到这条提问之前」定位删除区间） */
@@ -243,10 +245,10 @@ function createStreamBuffer(sessionId: string) {
           trace: [...cur.trace, { type: 'tool', text: null, ...tool, round: tool.round ?? round }],
         }))
       },
-      onToolResult({ callId, result }: ChatToolResult) {
+      onToolResult({ callId, result, outcome }: ChatToolResult) {
         patch(sessionId, cur => ({
           ...cur,
-          trace: cur.trace.map(step => step.callId === callId ? { ...step, result } : step),
+          trace: cur.trace.map(step => step.callId === callId ? { ...step, result, outcome } : step),
         }))
       },
       onActivity({ callId, name, target, running }: ChatToolActivityEvent) {
@@ -304,6 +306,7 @@ export function startChat(o: StartArgs): void {
   starts.add(o.sessionId)
   clearExpressions(chatScope(o.sessionId))
   live.set(o.sessionId, {
+    agentId: o.agentId,
     sessionId: o.sessionId,
     userText: o.text,
     userMessageId: null,

@@ -502,10 +502,10 @@ public class ChatTurnRunner implements ChatExecution {
             }
 
             @Override
-            public void toolResult(JsonNode call, String text) {
+            public void toolResult(JsonNode call, String text, String outcome) {
                 String id = activityIds.remove(call);
                 if (id != null && exec == ChatTurnRunner.this) {
-                    sink.toolResult(id, ChatTraceCodec.visibleResult(call, text));
+                    sink.toolResult(id, ChatTraceCodec.visibleResult(call, text), outcome);
                 }
             }
 
@@ -551,6 +551,7 @@ public class ChatTurnRunner implements ChatExecution {
                             for (JsonNode item : batch) {
                                 String itemName = item.path("function").path("name").asText();
                                 if (RequestUserInputTool.NAME.equals(itemName)) {
+                                    state.track(call, ToolResult.Status.DENIED);
                                     return itemName + " 必须单独调用；本批工具均未执行，请分开重试。";
                                 }
                             }
@@ -568,6 +569,12 @@ public class ChatTurnRunner implements ChatExecution {
                         } finally {
                             sink.toolActivity(callId, name, activityTarget, false);
                         }
+                    }
+
+                    private String recorded(JsonNode call, Supplier<ToolResult> action) {
+                        String taskRef = taskId > 0 ? Long.toString(taskId) : null;
+                        return toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call, action,
+                                status -> state.track(call, status));
                     }
 
                     private String execute(JsonNode call, String name) {
@@ -595,7 +602,7 @@ public class ChatTurnRunner implements ChatExecution {
                                         return true;
                                     });
                             return ExpressTool.NAME.equals(name) ? send.get().content()
-                                    : toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call, send);
+                                    : recorded(call, send);
                         }
                         if (ClientEnvironmentTool.NAME.equals(name)) {
                             return toolExecs.record(row.id(), taskRef, subagentBatch[0], call, environment::json);
@@ -609,11 +616,11 @@ public class ChatTurnRunner implements ChatExecution {
                         }
                         if (sessions.memoryOff(row.id()) && (ChatToolPolicy.requiresMemory(name)
                                 || tools.find(name).filter(ChatToolPolicy::requiresMemory).isPresent())) {
+                            state.track(call, ToolResult.Status.DENIED);
                             return "当前会话已开启「本次不记入记忆」，已阻止记忆或跨任务操作。";
                         }
                         if (contextRun != null && ConversationTools.handles(name)) {
-                            return contextRun.runHistory(call, () -> toolExecs.recordResult(row.id(),taskRef,subagentBatch[0],call,
-                                    () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id())));
+                            return contextRun.runHistory(call, () -> recorded(call, () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id())));
                         }
                         if (contextRun != null && ChatContextSources.TOOL_NAME.equals(name)) {
                             return contextRun.readSource(call);
@@ -625,15 +632,13 @@ public class ChatTurnRunner implements ChatExecution {
                                             () -> toolDispatcher.runTool(call, subagentBatch[0], row.id(), true, actorId)));
                         }
                         if (exec == ChatTurnRunner.this && ChatToolDispatcher.handlesWorkTool(name)) {
-                            return toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call,
-                                    () -> toolDispatcher.workResult(call, actorId, environment.zone(),
+                            return recorded(call, () -> toolDispatcher.workResult(call, actorId, environment.zone(),
                                             basis -> (stopFlag == null || !stopFlag.get())
                                                     && (steering == null ? input.contains(basis)
                                                     : steering.matchesAppliedUserInput(basis))));
                         }
                         if (exec == ChatTurnRunner.this) {
-                            return toolExecs.recordResult(row.id(),taskRef,subagentBatch[0],call,
-                                    () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id()));
+                            return recorded(call, () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id()));
                         }
                         return toolExecs.record(row.id(), taskRef, subagentBatch[0], call,
                                 () -> exec.runTool(call, subagentBatch[0], row.id()));

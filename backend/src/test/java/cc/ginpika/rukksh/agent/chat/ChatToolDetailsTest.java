@@ -58,7 +58,7 @@ class ChatToolDetailsTest {
         var run = live.start("s", 42, "question");
         live.tool(run, "a", "read_file", "{\"path\":\"a\"}");
         live.tool(run, "b", "read_file", "{\"path\":\"b\"}");
-        live.toolResult(run, new ChatDtos.ToolResult("b", "second"));
+        live.toolResult(run, new ChatDtos.ToolResult("b", "second", "denied"));
         var received = new ArrayList<ChatDtos.ToolResult>();
         assertTrue(live.attach("s", (name, data) -> {
             if ("snapshot".equals(name)) {
@@ -77,6 +77,7 @@ class ChatToolDetailsTest {
         var trace = live.finish(run, "answer").trace();
         assertEquals("first", trace.getFirst().result());
         assertEquals("second", trace.getLast().result());
+        assertEquals("denied", trace.getLast().outcome());
         assertNotNull(trace.getLast().progressMs());
     }
 

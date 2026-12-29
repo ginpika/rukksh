@@ -19,7 +19,6 @@ const now = Date.now()
 groups[0].updatedAt = now + 1000
 groups[0].lastInteractionAt = now - 3000
 groups[1].updatedAt = now - 1000
-const approvals = []
 const sessions = [
   { id:'home', title:'原会话', generating:false, updatedAt:new Date(now-2000).toISOString() },
   { id:'old', title:'改过设置的旧会话', agentId:'writer', lastInteractionAt:now-5000, updatedAt:new Date(now+2000).toISOString() },
@@ -28,13 +27,12 @@ const sessions = [
 const transcript = [{ id: 10, role:'user', content:'问题原文' }, { id: 11, role:'assistant', content:'原始回复' }]
 const errors = [], actions = [], changes = []
 const sharedTasks = [{ id:'shared', version:3, state:'doing', projectId:'p', title:'待办事项一' }]
-const linked = new Set(['shared'])
+let todoReads = 0
 const projects = [{ id: 'p', name: '测试项目', status: 'active' }, { id: 'other', name: '空项目', status: 'active' }]
 Object.assign(groups[1], { projectId: 'p', modelId: 'env' })
-const scenes = { active: null, resumable: [], forkOverride: null }
 const memory = { id: 9, owner: 'USER', domain: 'USER_PROFILE', status: 'active', layer: 'L1',
   title: '全局规则', body: '测试规则原文', active: true, version: 2, createdAt: Date.now() }
-let deleteConflict = true, previewMismatch = true
+let previewMismatch = true
 let stale, stream, hold = true
 const page = await browser.newPage({ viewport: { width: 1400, height: 950 } })
 page.setDefaultTimeout(6500)
@@ -81,62 +79,12 @@ await page.route('**/*', async route => {
     return json(groups[1])
   }
   if (p === '/api/groups/b/stream') return route.fulfill({ status:409, json:{ message:'已有发言' } })
-  if (p.endsWith('/scenes') && req.method() === 'POST') {
-    scenes.active = { id: 7, ...req.postDataJSON() }
-    return json(scenes.active)
+  if (p.endsWith('/todos')) {
+    todoReads++
+    return json(sharedTasks)
   }
-  if (p.endsWith('/scenes/7/end')) {
-    scenes.resumable = [scenes.active]
-    scenes.active = null
-    return json(scenes.resumable[0])
-  }
-  if (p.endsWith('/scenes/7/resume')) {
-    scenes.active = scenes.resumable.pop()
-    return json(scenes.active)
-  }
-  if (p.endsWith('/scenes')) return json(scenes)
-  if (p.endsWith('/todos') && req.method() === 'POST') {
-    const task = { id:'added', version:0, state:'idea', ...req.postDataJSON() }
-    sharedTasks.push(task)
-    linked.add(task.id)
-    return json(task)
-  }
-  if (p.endsWith('/todos')) return json(sharedTasks.filter(t => linked.has(t.id)))
-  if (p === '/api/todos/overview') return json({ items:sharedTasks, projects, todayFocus:[], today:'2026-12-15' })
-  if (p === '/api/sessions/home/todos/added') {
-    if (req.method() === 'DELETE') linked.delete('added')
-    if (req.method() === 'PUT') linked.add('added')
-    return json({ deleted:true })
-  }
-  if (p === '/api/todos/added/state') {
-    const body = req.postDataJSON(), task = sharedTasks.at(-1)
-    assert.equal(task.version,body.version)
-    task.state = body.action === 'complete' ? 'done' : 'idea'
-    task.version++
-    return json(task)
-  }
-  if (p.endsWith('/steps')) return json([{id:71, content:'检索参考文件',status:'pending'}])
-  if (p.endsWith('/compact')) { changes.push(req.postDataJSON()); return json({ compacted:true, compactedCount:4 }) }
-  if (p === '/api/projects/sessions/home/organize') {
-    const created = { id:'organized', status:'active', ...req.postDataJSON() }
-    projects.push(created)
-    sessions[0].projectId = created.id
-    return json(created)
-  }
-  if (p === '/api/projects/sessions/home/continuation') {
-    approvals.push(req.method() === 'POST' ? req.postDataJSON() : req.method())
-    return json({ confirmed: true, revoked: true })
-  }
-  if (p === '/api/sessions/home/project') {
-    const { projectId } = req.postDataJSON()
-    sessions[0].projectId = projectId
-    return json({ id:'home', projectId })
-  }
-  if (p === '/api/sessions/home' && req.method() === 'DELETE') {
-    if (deleteConflict) return route.fulfill({ status:409, json:{ message:'正在生成' } })
-    sessions.shift()
-    return json({ sessionId:'home', removed:2 })
-  }
+  if (p.endsWith('/steps')) return json([{id:71, content:'检索参考文件',status:'pending'},
+    {id:72, content:'已关联的重复步骤',status:'done',todoId:'shared'}])
   if (p === '/api/memory/items') return json([memory, { ...memory, id:10, agentId:'builtin', owner:'AGENT', layer:'L2', title:'私有经验' }])
   if (p === '/api/memory/items/10/promote') { changes.push(req.postDataJSON()); return json({ id:5 }) }
   if (p === '/api/memory/purge/preview') return json({ matched:1, active:1, userProfile:1, items:[previewMismatch ? { ...memory, version:3 } : memory] })
@@ -235,7 +183,7 @@ try {
     await settleSidebar()
     const anchor = await plus.boundingBox()
     const box = await menu.boundingBox()
-    assert.ok(box.y > anchor.y + anchor.height && box.x >= 0 && Math.abs(box.x + box.width - anchor.x - anchor.width) < 1)
+    assert.ok(box.y > anchor.y + anchor.height && box.x >= 0 && Math.abs(box.x - anchor.x) < 1)
     assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), ['新建 Agent', '新建群聊'])
     assert.equal(await menu.locator('button > svg').count(), 2)
     assert.ok((await agentItem.boundingBox()).y < (await groupItem.boundingBox()).y)
@@ -756,117 +704,91 @@ try {
   assert.ok(await page.locator('.sl-group').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
   await shot('s2-group')
   await page.evaluate(() => { localStorage.removeItem('rukksh.agent.lastGroup'); localStorage.setItem('rukksh.agent.lastSession', 'home') })
-  sessions.push({ id:'allowed', title:'来源对话样例', generating:false },
-    { id:'private', title:'临时来源', memoryOff:true }, { id:'cross', title:'异项目来源', projectId:'p' })
-  await page.goto('http://conversation.test/?manage#/')
-  await button('对话管理').click()
-  const panel = page.getByRole('dialog',{name:'对话管理'})
-  await panel.getByText('1 项未完成').waitFor()
-  assert.ok(await panel.evaluate(el => getComputedStyle(el).boxShadow.includes('6px 22px') &&
-    getComputedStyle(el, '::backdrop').backgroundColor === 'rgba(0, 0, 0, 0)' &&
-    getComputedStyle(el, '::backdrop').backdropFilter === 'none'))
-  assert.ok(await panel.getByText('待办事项一').isHidden())
-  await shot('session-default')
-  await panel.getByText('续接对话', { exact:true }).click()
-  await panel.getByRole('combobox',{ name:'来源对话' }).click()
-  const sourceOptions = page.getByRole('listbox',{ name:'来源对话' })
-  assert.doesNotMatch(await sourceOptions.innerText(),/临时来源|异项目来源|最近互动|原会话/)
-  await sourceOptions.getByRole('option',{name:/来源对话样例/}).click()
-  await button('授权续接').click()
-  await confirm.getByRole('button',{name:'取消'}).click()
-  assert.deepEqual(approvals,[])
-  await button('授权续接').click()
-  await confirm.getByRole('button',{name:'确认授权'}).click()
-  await panel.getByText(/已授权所选来源/).waitFor()
-  assert.deepEqual(approvals,[{sourceSessionId:'allowed',agentId:'builtin',projectId:null}])
-  await button('停止接收续接').click()
-  await panel.getByText(/已停止从其他会话/).waitFor()
-  assert.equal(approvals.at(-1),'DELETE')
-  assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+  actions.length = 0
+  const updateA = '我先核对会话切换的实现，再检查草稿是怎么保存的。'
+  const updateB = '已找到草稿的存储位置，接下来验证切换后的行为。'
+  const announce = (text, purpose) => ({ type:'tool', name:'speak', args:JSON.stringify({text, purpose}), outcome:'done' })
+  transcript.splice(0, transcript.length,
+    { id:8, role:'assistant', agentId:'writer', content:'其他成员的回复', trace:[{ type:'tool', name:'run_command' }] },
+    { id:9, role:'user', content:'确认切换 Agent 后是否会保留草稿' },
+    { id:10, role:'assistant', kind:'progress', content:updateA },
+    { id:11, role:'assistant', kind:'progress', content:updateB },
+    { id:12, role:'assistant', agentId:'builtin', content:'验证完成，切换后原草稿仍在。', trace:[
+      announce(updateA, '检查会话切换与草稿存储'),
+      { type:'tool', name:'run_command', args:'{"command":"git status --short 私人参数"}', result:'内部结果', round:0, outcome:'done' },
+      { type:'reasoning', text:'内部推理' },
+      { type:'tool', name:'read_file', args:'{"path":"/private/AgentHome.tsx"}', round:1, outcome:'done' },
+      { type:'tool', name:'read_file', args:'{"path":"src/AgentSidebar.tsx"}', round:2, outcome:'done' },
+      announce(updateB, '验证不同成员间的草稿切换'),
+      { type:'tool', name:'run_command', args:'{"command":"npm test"}', round:3, outcome:'failed' },
+      { type:'tool', name:'run_command', args:'{"command":"npm run build"}', round:4, outcome:'done' },
+    ] })
+  await page.goto('http://conversation.test/?activity#/')
+  const activityButton = page.locator('.sl-chat__agent-heading')
+  const stages = page.locator('.sl-actions__phase')
+  const labels = ['已完成 · 检查会话切换与草稿存储', '有步骤失败 · 验证不同成员间的草稿切换']
+  const firstPhase = button(labels[0])
+  await firstPhase.waitFor()
+  assert.equal(await firstPhase.getAttribute('aria-expanded'), 'false')
+  await firstPhase.focus()
+  await page.keyboard.press('Enter')
+  await button(labels[1]).click()
+  assert.deepEqual(await stages.nth(1).locator('.sl-actions__step').allTextContents(),
+    ['已执行命令git status', '已读取文件AgentHome.tsx', '已读取文件AgentSidebar.tsx'])
+  assert.match(await stages.last().innerText(), /失败.*npm test/)
+  const thread = page.locator('.sl-chat__thread')
+  const visible = await thread.innerText()
+  assert.doesNotMatch(visible, /内部推理|私人参数|内部结果|private|speak/)
+  const order = [updateA, labels[0], updateB, labels[1], '验证完成，切换后原草稿仍在。'].map(text => visible.indexOf(text))
+  assert.ok(order.every((pos, i) => pos >= 0 && (!i || pos > order[i-1])))
+  assert.ok(await thread.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  await shot('phases-mobile')
+  await page.setViewportSize({width:1440, height:950})
+  await page.emulateMedia({colorScheme:'light'})
+  await shot('phases-wide')
+  await page.setViewportSize({width:375, height:812})
+  await activityButton.click()
+  const panel = page.getByRole('dialog', { name:'Agent 动态' })
+  await panel.getByText('待办事项一').waitFor()
+  await panel.getByText('检索参考文件').waitFor()
+  assert.deepEqual(await panel.locator('ol li').allTextContents(), labels.toReversed())
+  assert.equal(await panel.locator('ol li[data-state=done] span').evaluate(el => getComputedStyle(el).textDecorationLine), 'none')
+  assert.doesNotMatch(await panel.innerText(), /内部推理|私人参数|内部结果|重复步骤|任务段|压缩上下文/)
+  assert.equal(await panel.locator('button').count(), 1)
+  assert.equal(await panel.locator('input, textarea, a, summary, [role=combobox]').count(), 0)
+  assert.equal(await panel.locator('h2').textContent(), '小助手')
+  assert.ok(await panel.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    const avatar = el.querySelector('.live-avatar').getBoundingClientRect()
+    const name = el.querySelector('h2').getBoundingClientRect()
+    return Math.abs(avatar.x + avatar.width / 2 - box.x - box.width / 2) < 1
+      && name.top >= avatar.bottom && el.scrollWidth <= el.clientWidth + 1
+  }))
   await shot('session-mobile')
   await page.setViewportSize({ width:1516, height:982 })
   await shot('session-wide')
-  await page.keyboard.press('Escape')
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await button('对话管理').click()
-  await panel.getByText('1 项未完成').waitFor()
-  await shot('session-dark')
-  await page.emulateMedia({ colorScheme: 'light' })
-  await page.setViewportSize({ width:375, height:812 })
-  await panel.getByText('将对话整理为项目').click()
-  await panel.getByLabel('项目名称').fill('文档整理')
-  await chooseIn(panel, '项目类型', '研究与学习')
-  await button('创建或绑定项目').click()
-  await panel.getByText('已绑定项目「文档整理」').waitFor()
-  assert.equal(projects.at(-1).kind,'research')
-  assert.match(await panel.getByRole('combobox', { name: '所属项目', exact: true }).innerText(), /文档整理/)
-  await chooseIn(panel, '所属项目', '测试项目')
-  await button('应用').click()
-  await panel.getByText('项目已更新').waitFor()
-  assert.equal(sessions[0].projectId,'p')
-  await panel.locator('summary').filter({hasText:'会话待办'}).click()
-  const newTodo = panel.getByLabel('新建会话待办')
-  await newTodo.fill('共用任务')
-  await newTodo.press('Enter')
-  const added = panel.locator('.session-task').filter({hasText:'共用任务'})
-  await added.getByRole('button',{name:'完成',exact:true}).click()
-  await added.getByRole('button',{name:'重新打开'}).click()
-  await added.getByRole('button',{name:'解除关联：共用任务'}).click()
-  await added.waitFor({state:'detached'})
-  assert.equal(sharedTasks.length,2)
-  await panel.getByRole('button',{name:'关联已有待办'}).click()
-  await chooseIn(panel,'选择已有待办','共用任务')
-  await added.waitFor()
-  assert.equal(await added.getByRole('link').getAttribute('href'),'#/todos/tasks?project=p&todo=added')
-  assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
-  await panel.getByText(/执行步骤 · 1/).click()
-  await panel.getByText('检索参考文件').waitFor()
-  await shot('shared-task-mobile')
-  await panel.locator('.session-task').filter({hasText:'待办事项一'}).getByRole('button', { name:'委托项目推进' }).click()
-  const transfer = page.waitForRequest('**/api/project-work')
-  await page.getByRole('alertdialog').getByRole('button', { name:'委托推进' }).click()
-  assert.deepEqual((await transfer).postDataJSON(), {
-    projectId:'p', agentId:'builtin', mode:'A', objective:'待办事项一', sessionId:'home', todoId:'shared', todoVersion:3,
-  })
-  await panel.getByText(/已委托项目推进/).waitFor()
-  await panel.locator('summary').filter({hasText:'任务段'}).click()
-  await panel.getByLabel('任务名称').fill('校对')
-  // Navigating to a Dashboard tab must release the top-layer dialog without losing its draft.
   await page.locator('.sl-agents__dashboard').evaluate(button => button.click())
   await page.getByRole('heading', {name:'Dashboard',exact:true}).waitFor()
   assert.equal(await page.locator('.session-panel[open]').count(),0)
+  sharedTasks[0].state = 'done'
   await button('关闭 Dashboard 窗口').click()
-  await panel.waitFor()
-  assert.equal(await panel.getByLabel('任务名称').inputValue(),'校对')
-  await button('开始任务段').click()
-  await button('结束任务段').click()
-  await button('恢复').click()
-  await button('结束任务段').waitFor()
-  assert.equal(scenes.active.name,'校对')
-  await button('压缩上下文').click()
-  await panel.getByText('已压缩 4 条早期消息').waitFor()
-  assert.equal(changes.at(-1).keepTurns,2)
-  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
-  await shot('s2-session')
-  await button('删除对话').click()
-  await button('确认删除对话').click()
-  await panel.getByText(/对话状态已变化/).waitFor()
-  assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.agent.lastSession')), 'home')
-  deleteConflict = false
-  await button('删除对话').click()
-  await button('确认删除对话').click()
-  await panel.waitFor({state:'hidden'})
-  assert.equal(await page.evaluate(() => localStorage.getItem('rukksh.agent.lastSession')), null)
-  await button('对话管理').click()
-  await chooseIn(panel, '所属项目', '测试项目')
-  await button('应用').click()
-  await panel.getByText('项目已更新').waitFor()
-  await shot('session-new')
+  await panel.getByText('已完成', { exact:true }).waitFor()
   await page.keyboard.press('Escape')
-  await input.fill('项目中的首轮提问')
-  const createRequest = page.waitForRequest(r => r.url().endsWith('/api/sessions') && r.method() === 'POST')
-  await button('发送消息').click()
-  assert.deepEqual((await createRequest).postDataJSON(), {projectId:'p',memoryOff:false})
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await activityButton.click()
+  await panel.getByText('待办事项一').waitFor()
+  await shot('session-dark')
+  await button('关闭Agent 动态').click()
+  await page.emulateMedia({ colorScheme: 'light' })
+  const reads = todoReads
+  sessions[0].memoryOff = true
+  await page.reload()
+  await activityButton.click()
+  await panel.getByText('检索参考文件').waitFor()
+  assert.equal(todoReads, reads)
+  assert.doesNotMatch(await panel.innerText(), /待办事项一/)
+  await page.keyboard.press('Escape')
+  sessions[0].memoryOff = false
 
   await page.setViewportSize({width:1200,height:860})
   await openTab(page, 'http://conversation.test/?memory#/memory')

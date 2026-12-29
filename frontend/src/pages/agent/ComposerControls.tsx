@@ -45,7 +45,7 @@ export default function ComposerControls({ advanced, autoCompact, disabled, onCh
         <span>高级模式</span>
         <Switch checked={advanced} disabled={disabled} onChange={enabled => onChange('showCot', enabled)} ariaLabel="高级模式" asSwitchRole />
       </label>
-      <p>在当前对话中实时显示模型返回的推理过程和工具调用。</p>
+      <p>显示模型返回的推理过程，可展开单个动作查看参数和结果。</p>
       <label>
         <span>自动压缩上下文</span>
         <Switch checked={autoCompact} disabled={disabled} onChange={enabled => onChange('autoCompact', enabled)}

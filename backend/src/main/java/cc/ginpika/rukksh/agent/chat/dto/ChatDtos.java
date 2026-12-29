@@ -135,13 +135,20 @@ public final class ChatDtos {
     public record TraceSegment(String type, String text, String name, String args, Integer round,
                                @JsonInclude(JsonInclude.Include.NON_NULL) Long progressMs,
                                @JsonInclude(JsonInclude.Include.NON_NULL) String callId,
-                               @JsonInclude(JsonInclude.Include.NON_NULL) String result) {
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String result,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String outcome) {
         public TraceSegment(String type, String text, String name, String args, Integer round) {
-            this(type, text, name, args, round, null, null, null);
+            this(type, text, name, args, round, null, null, null, null);
+        }
+
+        public TraceSegment withOutcome(String status, String visibleResult) {
+            return new TraceSegment(type, text, name, args, round, progressMs, callId, visibleResult, status);
         }
     }
 
-    public record ToolResult(String callId, String result) {}
+    public record ToolResult(String callId, String result, String outcome) {
+        public ToolResult(String callId, String result) { this(callId, result, null); }
+    }
 
     /** 子代理结论气泡的元信息（kind=subagent 时才有）：title=标题、summary=摘要
      *  （二者由模型把长报告压缩而来，失败时本地截取兜底）、status=done|failed、
@@ -157,7 +164,7 @@ public final class ChatDtos {
      *  （子代理气泡的完整结论也在此，前端点开弹窗看它），subagent 为气泡元信息（普通对话为 null） */
     public record MessageRow(Long id, String role, String content, String reasoning,
                              List<TraceSegment> trace, String kind, SubagentBrief subagent,
-                             String createdAt, List<AttachmentInfo> attachments, boolean stopped) {
+                             String createdAt, List<AttachmentInfo> attachments, boolean stopped, String agentId) {
     }
 
     /** POST /api/sessions 返回（v6：带上项目绑定，前端据此显示项目标签） */

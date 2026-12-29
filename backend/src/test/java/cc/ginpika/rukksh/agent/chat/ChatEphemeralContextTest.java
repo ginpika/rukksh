@@ -350,7 +350,7 @@ class ChatEphemeralContextTest {
     }
 
     @Test
-    void speakPublishesInOrderWithoutSteeringOrEndingTheToolBatch() {
+    void speakPublishesInOrderWithoutSteeringOrEndingTheToolBatch() throws Exception {
         props.setDeferredTools(true);
         var store = new ChatLiveStore();
         var events = new ArrayList<String>();
@@ -376,7 +376,8 @@ class ChatEphemeralContextTest {
             assertTrue(ToolRegistry.exposed(body, "speak"));
             assertTrue(body.path("messages").toString().contains("自主调用 speak"));
             assertTrue(ToolRegistry.exposed(body, "express"));
-            var response = toolCall("a", "speak", om.createObjectNode().put("text", "先看日志").put("expression", "curious"));
+            var response = toolCall("a", "speak", om.createObjectNode().put("text", "先看日志")
+                    .put("purpose", "排查设备连接问题").put("expression", "curious"));
             var batch = (com.fasterxml.jackson.databind.node.ArrayNode) response.message().path("tool_calls");
             batch.add(toolCall("face", "express", om.createObjectNode().put("expression", "happy")).message().path("tool_calls").get(0));
             batch.add(toolCall("b", ClientEnvironmentTool.NAME, om.createObjectNode()).message().path("tool_calls").get(0));
@@ -397,6 +398,10 @@ class ChatEphemeralContextTest {
         var rows = messages.listBySession(SESSION);
         assertEquals(4, rows.size());
         assertEquals("progress", rows.get(1).kind());
+        var trace = ChatTraceCodec.readTrace(om, rows.getLast().trace());
+        assertEquals("排查设备连接问题", om.readTree(trace.getFirst().args()).path("purpose").asText());
+        assertEquals("done", trace.getFirst().outcome());
+        assertNull(trace.get(1).result());
         assertFalse(rows.getLast().toolRounds().contains("express"));
         assertFalse(rows.getLast().toolRounds().contains("curious"));
         assertFalse(rows.getLast().toolRounds().contains("happy"));
@@ -431,7 +436,7 @@ class ChatEphemeralContextTest {
         var rows = messages.listBySession(SESSION);
         assertEquals(2, rows.size());
         assertEquals("progress", rows.getLast().kind());
-        assertTrue(new TurnStore(jdbc).cancelledMessageIds(SESSION).contains(stream.trigger));
+        assertTrue(new TurnStore(jdbc).messageExecutions(SESSION).get(stream.trigger).stopped());
         assertNull(jdbc.queryForObject("SELECT reply_message_id FROM chat_turn", Long.class));
     }
 
@@ -459,6 +464,16 @@ class ChatEphemeralContextTest {
     }
 
     @Test
+    void invalidPurposesCannotBecomePublicActivityTitles() {
+        for (String purpose : List.of(" ", "命令\n参数", "长".repeat(49))) {
+            var args = om.createObjectNode().put("text", "进展").put("purpose", purpose);
+            var call = toolCall("a", "speak", args).message().path("tool_calls").get(0);
+            assertEquals(ToolResult.Status.FAILED, SpeakTool.send(om, call,
+                    (text, face) -> fail("unexpected delivery")).status());
+        }
+    }
+
+    @Test
     void malformedProgressDoesNotGenerateAMessage() {
         when(client.chatRaw(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
             recordOutbound(inv.getArgument(1), inv.getArgument(5));
@@ -470,6 +485,7 @@ class ChatEphemeralContextTest {
         });
         assertEquals("完成", chat("核对"));
         assertEquals(2, messages.listBySession(SESSION).size());
+        assertEquals("failed", ChatTraceCodec.readTrace(om, messages.listBySession(SESSION).getLast().trace()).getFirst().outcome());
     }
 
     private String chat(String input) {

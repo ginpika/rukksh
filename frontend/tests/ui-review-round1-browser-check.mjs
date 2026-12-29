@@ -165,19 +165,13 @@ try {
     await page.screenshot({ path: path.join(output, `01-home-temp-${scheme}.png`), animations: 'disabled' })
     await tempToggle.uncheck()
 
-    // Open SessionPanel dialog and open custom Select inside top-layer dialog
-    await page.getByRole('button', { name: '对话管理' }).click()
-    const sessionDlg = page.getByRole('dialog', { name: '对话管理' })
-    await sessionDlg.waitFor()
-    assert.equal(await sessionDlg.locator('select').count(), 0, 'SessionPanel must have 0 native selects')
-    await sessionDlg.getByRole('combobox', { name: '所属项目', exact: true }).click()
-    const projListbox = page.getByRole('listbox', { name: '所属项目', exact: true })
-    await projListbox.waitFor()
-    assert.equal(await projListbox.isVisible(), true)
-    if (scheme === 'dark') {
-      await page.screenshot({ path: path.join(output, '02-session-select-dark.png'), animations: 'disabled' })
-    }
-    await page.keyboard.press('Escape')
+    // New chats have a read-only activity view with no management actions.
+    await page.locator('.sl-chat__agent-heading').click()
+    const activity = page.getByRole('dialog', { name: 'Agent 动态' })
+    await activity.getByText('暂无会话待办').waitFor()
+    assert.equal(await activity.locator('select, input, [role=combobox], a').count(), 0)
+    assert.equal(await activity.getByRole('button').count(), 1)
+    await page.screenshot({ path: path.join(output, '02-activity-' + scheme + '.png'), animations: 'disabled' })
     await page.keyboard.press('Escape')
 
     // 2. Group Chat + custom routing Select with hints open

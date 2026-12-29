@@ -171,6 +171,7 @@ export type SessionItem = {
  *  tool（工具调用，name=工具名，args=调用参数 JSON）；前端按段渲染折叠块。
  *  round=本段属于第几轮工具往返（0 基）；早于该字段的旧数据为 null（前端按序回推） */
 export type TraceSegment = {
+  outcome?: 'done' | 'failed' | 'denied' | 'uncertain' | 'cancelled'
   callId?: string
   result?: string
   /** 本轮开始到最终正文首段的耗时，仅末段有值。 */
@@ -201,6 +202,8 @@ export async function getChatAttachment(sessionId: string, messageId: number, in
 }
 
 export type SessionMessage = {
+  /** 当轮执行者，切换会话成员后仍保留原身份。 */
+  agentId?: string | null
   stopped?: boolean
   id: number
   role: string
@@ -254,7 +257,7 @@ export type SteerMessage = { messageId: number; input: string }
 export type InterimReply = { messageId: number; content: string; kind?: 'steer_reply' | 'progress' }
 export type ChatStreamReset = { reasoning: string; trace: TraceSegment[] }
 export type ChatToolCall = { name: string; args: string; round?: number; callId?: string }
-export type ChatToolResult = { callId: string; result: string }
+export type ChatToolResult = { callId: string; result: string; outcome?: TraceSegment['outcome'] }
 export type ChatToolActivity = { callId: string; name: string; target: string | null }
 export type ChatToolActivityEvent = ChatToolActivity & { running: boolean }
 

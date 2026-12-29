@@ -34,7 +34,7 @@ function mergeById(history: ChatMsg[], messages: ChatMsg[]): ChatMsg[] {
 
 function backgroundRow(row: SessionMessage): ChatMsg {
   return {
-    id: row.id, role: 'assistant', content: row.content, kind: row.kind ?? undefined,
+    id: row.id, agentId: row.agentId, role: 'assistant', content: row.content, kind: row.kind ?? undefined,
     reasoning: row.reasoning ?? undefined, trace: row.trace ?? undefined, subagent: row.subagent ?? undefined,
   }
 }
@@ -64,7 +64,7 @@ export function mergeLiveChat(history: ChatMsg[], live: LiveChat): ChatMsg[] {
   }
   return [...merged, {
     replyTo: live.userMessageId ?? undefined, progressMs: live.progressMs,
-    role: 'assistant', content: live.content, reasoning: live.reasoning || undefined,
+    role: 'assistant', agentId: live.agentId, content: live.content, reasoning: live.reasoning || undefined,
     trace: live.trace.length ? live.trace : undefined, streaming: live.running, stopped: live.stopped,
   }]
 }
@@ -114,7 +114,7 @@ export function backfillSettledReply(history: ChatMsg[], live: LiveChat, rows: S
     return mergeById(history, deliveries)
   }
   const patched = history.map((msg, index) => index !== localReplyIndex ? msg : {
-    ...msg, id: reply.id, content: reply.content, reasoning: reply.reasoning ?? undefined,
+    ...msg, id: reply.id, agentId: reply.agentId ?? msg.agentId, content: reply.content, reasoning: reply.reasoning ?? undefined,
     trace: reply.trace ?? undefined, kind: reply.kind ?? undefined, subagent: reply.subagent ?? undefined,
     streaming: false, stopped: reply.stopped ?? msg.stopped,
   })

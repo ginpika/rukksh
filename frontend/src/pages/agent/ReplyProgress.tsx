@@ -1,11 +1,12 @@
 import { memo, useEffect, useState, type ReactNode } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { sessionToolResult, type ChatToolActivity, type TraceSegment } from '../../api/client'
 import type { ChatMsg } from '../../components/chatLive'
 import ChatMarkdown from '../../components/ChatMarkdown'
-import { ToolStep } from './ComposerActivity'
+import { describeTool } from './toolActivity'
+import { actionLabel, type ActionGroup, type ActionStep } from './actionGroups'
 
-type Props = { sessionId: string | null; message: ChatMsg; activeTools?: ChatToolActivity[] }
+type Props = { message: ChatMsg; activeTools?: ChatToolActivity[] }
 
 function durationLabel(message: ChatMsg) {
   const measured = message.streaming ? message.progressMs : message.trace?.at(-1)?.progressMs ?? message.progressMs
@@ -17,39 +18,66 @@ function durationLabel(message: ChatMsg) {
   return `用时${measured == null ? '约' : ''} ${minutes ? minutes + ' 分钟 ' : ''}${seconds % 60} 秒`
 }
 
-export default memo(function ReplyProgress({ sessionId, message, activeTools }: Props) {
+export default memo(function ReplyProgress({ message, activeTools }: Props) {
   const { streaming, trace, reasoning, content } = message
   // Some providers return only reasoning, which the server then promotes to the answer.
   const matchesAnswer = (text?: string | null) => !streaming && !!content && text?.trim() === content.trim()
-  // Keep the original tool ordinals for the detail endpoint even when speak has its own bubble.
-  const tools = trace?.filter(step => step.type === 'tool') ?? []
-  const ordinals = new Map(tools.map((step, index) => [step, index]))
-  const segments = trace?.filter(step => step.type === 'tool' ? step.name !== 'speak' : step.text?.trim() && !matchesAnswer(step.text)) ?? []
-  const activeByStep = new Map(activeTools?.map(tool => [
-    tools.findLast(step => step.callId ? step.callId === tool.callId : step.name === tool.name), tool,
-  ]))
+  const segments = trace?.filter(step => step.type === 'reasoning' && step.text?.trim() && !matchesAnswer(step.text)) ?? []
   const legacy = !trace?.some(step => step.type === 'reasoning') && !matchesAnswer(reasoning) && reasoning?.trim()
   const hasSteps = !!(segments.length || legacy)
   if (!hasSteps) {
-    return streaming && !content ? <span className="sl-progress__waiting">正在准备回复…</span> : null
+    return streaming && !content && !trace?.length ? <span className="sl-progress__waiting">正在准备回复…</span> : null
   }
 
   const working = !!streaming && (!content.trim() || !!activeTools?.length)
   const label = working ? activeTools?.length ? '正在使用工具' : '正在思考' : durationLabel(message)
   return <Disclosure key={working ? 'working' : 'answer'} initialOpen={working} label={label}>
     {legacy && <Reasoning text={legacy} live={streaming} />}
-    {segments.map((step, index) => {
-      if (step.type === 'reasoning') return <Reasoning key={index} text={step.text ?? ''}
-        live={streaming && !content && index === segments.length - 1} />
-      const ordinal = ordinals.get(step)!
-      const active = activeByStep.get(step)
-      return <ToolStep key={`tool-${ordinal}`} name={step.name} active={active}>
-        <ToolDetails step={step} sessionId={sessionId} messageId={message.id} index={ordinal}
-          pending={!!streaming} running={!!active} />
-      </ToolStep>
-    })}
+    {segments.map((step, index) => <Reasoning key={index} text={step.text ?? ''}
+      live={streaming && !content && step === trace?.at(-1)} />)}
   </Disclosure>
 })
+
+type GroupProps = { sessionId: string | null; advanced: boolean }
+
+export function ActionGroups({ groups, ...props }: GroupProps & { groups: ActionGroup[] }) {
+  return <div className="sl-actions">{groups.map(group =>
+    <ActionPhase key={group.steps[0].ordinal} group={group} {...props} />)}</div>
+}
+
+function ActionPhase({ group, ...props }: GroupProps & { group: ActionGroup }) {
+  const [choice, setChoice] = useState<boolean>()
+  const open = choice ?? group.status === 'running'
+  const { Icon } = describeTool(group.steps[0].trace.name)
+  return <div className="sl-actions__phase" data-state={group.status}>
+    <button type="button" aria-expanded={open} onClick={() => setChoice(!open)}>
+      <Icon size={16} aria-hidden="true" />
+      <span>{actionLabel(group)}</span>
+      <ChevronDown size={14} aria-hidden="true" />
+    </button>
+    {open && <div className="sl-actions__steps">{group.steps.map(step =>
+      <ToolStep key={step.ordinal} step={step} reply={group.reply} {...props} />)}</div>}
+  </div>
+}
+
+const problemLabels = { failed: '失败', denied: '未获授权', uncertain: '结果待确认', cancelled: '已停止' }
+
+function ToolStep({ step, reply, sessionId, advanced }: GroupProps & { step: ActionStep; reply: ChatMsg }) {
+  const [open, setOpen] = useState(false)
+  const { trace, ordinal, active, target } = step
+  const { Icon, label } = describeTool(trace.name)
+  const outcome = trace.outcome
+  const problem = outcome && outcome !== 'done' ? problemLabels[outcome] : ''
+  const text = active ? '正在' + label : problem ? label + ' · ' + problem : outcome === 'done' ? '已' + label : label
+  const row = <><Icon size={15} aria-hidden="true" /><span>{text}{target && <em>{target}</em>}</span></>
+  return <div className={'sl-progress__tool' + (active ? ' is-active' : '') + (problem ? ' is-problem' : '')}>
+    {advanced ? <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {row}<ChevronRight size={13} aria-hidden="true" />
+    </button> : <div className="sl-actions__step">{row}</div>}
+    {advanced && open && <ToolDetails step={trace} sessionId={sessionId} messageId={reply.id} index={ordinal}
+      pending={!!reply.streaming} running={!!active} />}
+  </div>
+}
 
 function Disclosure({ initialOpen, label, children }: { initialOpen: boolean; label: string; children: ReactNode }) {
   const [open, setOpen] = useState(initialOpen)

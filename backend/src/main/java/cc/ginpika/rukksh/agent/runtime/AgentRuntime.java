@@ -4,6 +4,7 @@ import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
 
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
+import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.agent.chat.ChatTrace;
 import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
 import cc.ginpika.rukksh.agent.context.ChatProtocol;
@@ -128,7 +129,7 @@ public class AgentRuntime {
             tool(name, args);
         }
 
-        default void toolResult(JsonNode call, String text) {
+        default void toolResult(JsonNode call, String text, String outcome) {
         }
 
         default void tool(String name, String args) {
@@ -158,6 +159,19 @@ public class AgentRuntime {
     public static final class RunState {
         private final StringBuilder reasoningChain = new StringBuilder();
         private final List<ChatDtos.TraceSegment> trace = new ArrayList<>();
+        // Provider IDs may repeat. Parallel workers report by call identity, then the loop commits in order.
+        private final java.util.IdentityHashMap<JsonNode, ToolResult.Status> outcomes = new java.util.IdentityHashMap<>();
+
+        public synchronized void track(JsonNode call, ToolResult.Status status) {
+            if (status != ToolResult.Status.LEGACY) outcomes.put(call, status);
+        }
+
+        private synchronized String outcome(JsonNode call, String text) {
+            var status = outcomes.remove(call);
+            if (status == null) status = ToolExecutionRecorder.legacyStatus(text);
+            return status.name().toLowerCase(java.util.Locale.ROOT);
+        }
+
         private final List<JsonNode> toolRounds = new ArrayList<>();
         /** 本 Turn 每一次 LLM 调用的完整留痕（请求体 + 响应体），按轮次升序 */
         private final List<ChatDtos.LlmCall> llmCalls = new ArrayList<>();
@@ -253,6 +267,7 @@ public class AgentRuntime {
                 : (contextProps != null ? Math.max(0, contextProps.getMaxToolRounds()) : 0);
         int resolvedRetries = contextProps != null ? Math.max(0, contextProps.getMaxModelRetries()) : DEFAULT_MAX_RETRIES;
         var hooks = new ModelLoop.Hooks() {
+            private final java.util.IdentityHashMap<JsonNode, Integer> traceIndices = new java.util.IdentityHashMap<>();
             private final java.util.Map<String,String> privateCalls = new java.util.HashMap<>();
 
             // Keep live tool results in the model loop only. Both chat modes persist these traces.
@@ -325,12 +340,18 @@ public class AgentRuntime {
                 if (ClientEnvironmentTool.NAME.equals(name)) privateCalls.put(call.path("id").asText(""),ClientEnvironmentTool.REDACTED);
                 if (ConversationTools.handles(name) || "manage_project".equals(name))
                     privateCalls.put(call.path("id").asText(""),ConversationTools.REDACTED);
+                traceIndices.put(call, spec.runState().trace.size());
                 spec.runState().trace.add(new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, round));
                 if (spec.listener() != null) { spec.listener().tool(call, name, args); }
             }
             @Override public void toolResult(JsonNode call, String text) {
+                Integer index = traceIndices.remove(call);
+                if (index == null) return;
+                String outcome = spec.runState().outcome(call, text);
+                var trace = spec.runState().trace;
+                trace.set(index, trace.get(index).withOutcome(outcome, null));
                 if (spec.listener() != null) {
-                    spec.listener().toolResult(call, privateCalls.getOrDefault(call.path("id").asText(""),text));
+                    spec.listener().toolResult(call, privateCalls.getOrDefault(call.path("id").asText(""), text), outcome);
                 }
             }
             @Override public void message(JsonNode message) { spec.runState().toolRounds.add(forTrace(message)); }
@@ -354,6 +375,7 @@ public class AgentRuntime {
                                 ? spec.runState().control.accept(calls)
                                 : ToolBatch.run(calls, spec.dispatch()::parallelizable, call -> {
                             if (spec.steering() != null && spec.steering().hasPending()) {
+                                spec.runState().track(call, ToolResult.Status.CANCELLED);
                                 return "收到用户的新消息，本次工具调用尚未执行。请先处理新消息，再判断是否仍需调用。";
                             }
                             return spec.dispatch().run(call);

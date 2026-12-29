@@ -9,6 +9,7 @@ import cc.ginpika.rukksh.agent.runtime.event.RuntimeEventType;
 import com.fasterxml.jackson.databind.JsonNode;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 
@@ -64,6 +65,11 @@ public class ToolExecutionRecorder {
 
     public String recordResult(String sessionId, String taskId, String batchRunId, JsonNode call,
                                Supplier<ToolResult> action) {
+        return recordResult(sessionId, taskId, batchRunId, call, action, status -> {});
+    }
+
+    public String recordResult(String sessionId, String taskId, String batchRunId, JsonNode call,
+                               Supplier<ToolResult> action, Consumer<ToolResult.Status> onOutcome) {
         String name = call.path("function").path("name").asText("");
         String args = call.path("function").path("arguments").asText("");
         String callId = call.path("id").asText("");
@@ -77,6 +83,7 @@ public class ToolExecutionRecorder {
             id = store.start(sessionId, taskId, name, args, idemKey, false);
         } catch (org.springframework.dao.DuplicateKeyException duplicate) {
             var prior = store.byIdemKey(idemKey).orElseThrow(() -> duplicate);
+            onOutcome.accept(ToolResult.Status.DENIED);
             return "操作已登记，禁止自动重投。请核对工具记录 #" + prior.id() + "，状态 " + prior.status();
         }
         publish(sessionId, RuntimeEventType.TOOL_STARTED, name, idemKey, null);
@@ -85,6 +92,7 @@ public class ToolExecutionRecorder {
             String result = output.content();
             ToolResult.Status status = output.status() == ToolResult.Status.LEGACY
                     ? legacyStatus(result) : output.status();
+            onOutcome.accept(status);
             if (status != ToolResult.Status.DONE) {
                 String softError = summarize(result);
                 store.finish(id, status.name().toLowerCase(java.util.Locale.ROOT), softError, softError);

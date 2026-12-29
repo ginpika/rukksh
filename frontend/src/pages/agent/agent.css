@@ -602,3 +602,30 @@
 }
 .sl-code-progress:hover { background: var(--sl-hover); }
 .sl-chat__main > .coding-page { height: 100%; container: home-code / inline-size; }
+
+/* Public progress notes and the actions between them form a single reading flow. */
+.sl-chat__turn.is-progress .sl-chat__update {
+  padding: 0; border: 0; background: transparent; color: var(--sl-fg); font-size: 15px; line-height: 1.85;
+}
+.sl-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; width: 100%; margin-bottom: 18px; }
+.sl-actions__phase > button, .sl-actions__step {
+  display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0; border: 0;
+  color: var(--sl-muted); background: transparent; text-align: left; font-size: 14px; line-height: 1.65;
+}
+.sl-actions__phase > button { min-height: 26px; font-weight: 500; }
+.sl-actions__phase > button span { overflow-wrap: anywhere; }
+.sl-actions__phase > button svg { flex: none; }
+.sl-actions__phase > button svg:last-child { margin-left: -4px; transform: rotate(-90deg); }
+.sl-actions__phase > button[aria-expanded=true] svg:last-child { transform: none; }
+.sl-actions__phase > button:is(:hover, :focus-visible) { color: var(--sl-fg); }
+.sl-actions__phase[data-state=running] > button svg:first-child { color: var(--sl-accent); }
+.sl-actions__phase:is([data-state=failed], [data-state=denied], [data-state=uncertain]) > button svg:first-child,
+.sl-progress__tool.is-problem svg:first-child { color: var(--sl-danger); }
+.sl-actions__steps {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 9px 0 2px 8px;
+  padding-left: 16px; border-left: 1px solid var(--sl-line-strong);
+}
+.sl-actions__step { min-height: 24px; font-size: 13px; }
+.sl-actions__step span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sl-progress__tool em { margin-left: 6px; font-style: normal; }
+.sl-progress__tool button em { text-decoration: underline; text-underline-offset: 3px; }

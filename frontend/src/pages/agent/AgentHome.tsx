@@ -27,14 +27,16 @@ import ChatChangeCard from './ChatChangeCard'
 import { codingStatus } from '../coding/state'
 import ProjectNotice from './ProjectNotice'
 import { useProjectNotices } from './useProjectNotices'
-import SessionPanel from './SessionPanel'
+import AgentActivityDialog from './AgentActivityDialog'
+import ProjectAgentDialog from './ProjectAgentDialog'
 import ConversationHistoryDialog from './ConversationHistoryDialog'
 import { DASHBOARD_HOME_HREF } from '../dashboard/dashboardTabs'
 import AgentSidebar, { type AgentPreview } from './AgentSidebar'
 import ChatAttachmentPreviews, { AttachmentLabel } from './ChatAttachmentPreviews'
 import ComposerActivity from './ComposerActivity'
 import ComposerControls from './ComposerControls'
-import ReplyProgress from './ReplyProgress'
+import ReplyProgress, { ActionGroups } from './ReplyProgress'
+import { actionTimeline } from './actionGroups'
 import ComposerEmojiPicker from './ComposerEmojiPicker'
 import ComposerContext from './ComposerContext'
 import ComposerModelPicker from './ComposerModelPicker'
@@ -115,7 +117,7 @@ function toViewMsg(row: SessionMessage, index: number, rows: SessionMessage[]): 
   const estimatedMs = row.role === 'assistant' && !row.kind && previous?.role === 'user' && !previous.kind
     && row.createdAt && previous.createdAt && row.trace?.at(-1)?.progressMs == null
     ? Date.parse(row.createdAt) - Date.parse(previous.createdAt) : undefined
-  return { id: row.id, role: row.role === 'user' ? 'user' : 'assistant', content: row.content,
+  return { id: row.id, agentId: row.agentId, role: row.role === 'user' ? 'user' : 'assistant', content: row.content,
     estimatedMs: estimatedMs != null && estimatedMs > 0 ? estimatedMs : undefined,
     attachments: row.attachments, stopped: row.stopped,
     reasoning: row.reasoning ?? undefined, trace: row.trace ?? undefined, kind: row.kind ?? undefined,
@@ -195,7 +197,9 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const [lookup, setLookup] = useState<{ key: string; query: string }>()
   const [original, setOriginal] = useState<{ id: string; message: number }>()
   const [newOptions, setNewOptions] = useRememberedState<Record<string, { temporary: boolean; project: string; advanced?: boolean; autoCompact?: boolean }>>('agent:new-options', {})
-  const optionsKey = newDraftKey(selectedAgentId)
+  // Switching the recipient of an unsent message should keep this draft and leave the other Agent's draft alone.
+  const [draftSlot, setDraftSlot] = useRememberedState<string | null>('agent:active-draft-slot', null)
+  const optionsKey = draftSlot ?? newDraftKey(selectedAgentId)
   const { temporary = false, project = '', advanced: draftAdvanced = false, autoCompact: draftAutoCompact = true } = newOptions[optionsKey] ?? {}
   const [savingMode, setSavingMode] = useState<{ id: string; showCot?: boolean; autoCompact?: boolean } | null>(null)
   const initialProject = temporary ? '' : project
@@ -206,7 +210,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const [creating, setCreating] = useState(false)
   const [drafts, setDrafts] = useRememberedState<ComposerDrafts>('agent:composer-drafts', {})
   const [attachmentDrafts, setAttachmentDrafts] = useState<AttachmentDrafts>({})
-  const draftKey = sessionId ? sessionDraftKey(sessionId) : newDraftKey(selectedAgentId)
+  const draftKey = sessionId ? sessionDraftKey(sessionId) : optionsKey
   const text = drafts[draftKey] ?? ''
   const files = attachmentDrafts[draftKey] ?? NO_FILES
   const setText = useCallback((action: SetStateAction<string>) => {
@@ -279,10 +283,12 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const historyButtonRef = useRef<HTMLButtonElement>(null)
   const clearHistoryButtonRef = useRef<HTMLButtonElement>(null)
   const composerPreferences = useRef(new Map<string, ComposerPreference>())
+  const optionsKeyRef = useRef(optionsKey)
   const preferenceRef = useRef<ComposerPreference>({ modelId: '' })
   useLayoutEffect(() => {
+    optionsKeyRef.current = optionsKey
     preferenceRef.current = { modelId, effort: reasoningEffort }
-  }, [modelId, reasoningEffort])
+  }, [modelId, reasoningEffort, optionsKey])
   const fileRef = useRef<HTMLInputElement>(null)
   const dictationOwner = useRef<string | null>(null)
   const dictation = useDictation({
@@ -309,7 +315,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   useEffect(() => { stopDictation() }, [sessionId, selectedAgentId, stopDictation])
 
   const rememberPreferences = useCallback(() => {
-    composerPreferences.current.set(currentRef.current ?? `new:${selectedAgentRef.current ?? CORE_AGENT_ID}`, preferenceRef.current)
+    composerPreferences.current.set(currentRef.current ?? optionsKeyRef.current, preferenceRef.current)
   }, [])
   const restorePreferences = useCallback((key: string, fallbackModelId = '') => {
     const preference = composerPreferences.current.get(key) ?? { modelId: fallbackModelId }
@@ -322,10 +328,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   }, [])
   useEffect(reloadSettings, [reloadSettings])
 
-  const selectIdentity = useCallback((id: string | null) => {
+  const selectIdentity = useCallback((id: string | null, slot: string | null = null) => {
+    setDraftSlot(slot)
     selectedAgentRef.current = id
     setSelectedAgentId(id)
-  }, [setSelectedAgentId])
+  }, [setSelectedAgentId, setDraftSlot])
   const peersVersion = useRef(0)
   const reloadPeers = useCallback((quiet = false) => {
     const version = ++peersVersion.current
@@ -560,7 +567,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     setProjectGroupTarget(null)
     window.localStorage.removeItem(LAST_GROUP_KEY)
     clearHomeHashQuery()
-    if (active) selectIdentity(agentOf(active))
+    selectIdentity(active ? agentOf(active) : selectedAgentRef.current)
     currentRef.current = null; requests.current.history++
     composerPreferences.current.set(`new:${selectedAgentRef.current ?? CORE_AGENT_ID}`, preferenceRef.current)
     randomizeSlogan()
@@ -891,6 +898,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
 
   const history = useMemo(() => positionStopNotices(msgs), [msgs])
   const view = useMemo(() => live ? mergeLiveChat(history, live) : history, [history, live])
+  const actions = useMemo(() => actionTimeline(view, live?.activeTools), [view, live?.activeTools])
   const title = sessions.find(s => s.id === sessionId)
   const pending = savingMode?.id === sessionId ? savingMode : null
   const advanced = !sessionId ? draftAdvanced : pending?.showCot ?? !!title?.showCot
@@ -910,6 +918,23 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
     } catch {
       if (currentRef.current === sessionId) setToast((key === 'showCot' ? '高级模式' : '自动压缩') + '保存失败，请重试')
     } finally { setSavingMode(null) }
+  }
+  const changeSessionAgent = async (id: string) => {
+    const next = id === CORE_AGENT_ID ? null : id
+    if (!sessionId) {
+      selectIdentity(next, optionsKey)
+      return
+    }
+    await updateSessionConfig(sessionId, {
+      agentId: next ?? '', modelId: null, promptId: null, showCot: null, showRounds: null,
+    })
+    sessionsRef.current = sessionsRef.current.map(s => s.id === sessionId ? { ...s, agentId: next } : s)
+    setSessions(sessionsRef.current)
+    if (currentRef.current === sessionId) {
+      selectIdentity(next)
+      setEvidence(null)
+    }
+    reloadSessions()
   }
   const changes = useChatCoding(selectedAgentId || CORE_AGENT_ID,
     activeMode === 'agent' && !title?.memoryOff && !coding && !occluded ? title?.id : undefined,
@@ -1492,8 +1517,8 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
             <button
               type="button"
               className="sl-chat__heading sl-chat__agent-heading sl-chat__project-heading"
-              title={projectName ? `项目：${projectName} · 对话管理` : '对话管理'}
-              aria-label={projectName ? `项目：${projectName}，对话管理` : temporaryActive ? '临时对话，对话管理' : '未绑定项目，对话管理'}
+              title="切换 Agent"
+              aria-label={`${projectName || (temporaryActive ? '临时对话' : '未绑定项目')}，切换 Agent，当前为${agentName}`}
               aria-haspopup="dialog"
               disabled={creating || loading || (!!sessionId && !title)}
               onClick={() => { setHistoryOpen(false); setPanelOpen(true) }}
@@ -1509,7 +1534,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
               <ChevronDown size={14} />
             </button>
           ) : (
-            <button type="button" className="sl-chat__heading sl-chat__agent-heading" title="对话管理" aria-label="对话管理"
+            <button type="button" className="sl-chat__heading sl-chat__agent-heading" title="Agent 动态" aria-label={`${agentName} 的 Agent 动态`}
               aria-haspopup="dialog" disabled={creating || loading || (!!sessionId && !title)}
               onClick={() => { setHistoryOpen(false); setPanelOpen(true) }}>
               {avatarBadge}
@@ -1537,31 +1562,15 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
             (s.projectId ? projects.find(p => p.id === s.projectId)?.name ?? s.projectId : '未绑定项目')}
           onClose={() => setLookup(undefined)}
           onOpen={(id, message) => { setLookup(undefined); openSession(id); setOriginal({ id, message }) }} />}
-        {panelOpen && <SessionPanel occluded={occluded} key={draftKey} confirmAction={confirmAction} session={title} projectId={sessionId ? title?.projectId ?? '' : initialProject}
-          temporary={temporaryActive} running={busy || !!title?.generating}
-          onClose={() => setPanelOpen(false)}
-          onLookup={() => { setPanelOpen(false); setLookup({ key: draftKey, query: '' }) }}
-          onProject={(next, created) => {
-            if (created) setProjects(prev => [...prev.filter(p => p.id !== created.id), created])
-            if (!sessionId) setNewOptions(prev => ({ ...prev, [optionsKey]: { temporary: false, project: next, advanced: draftAdvanced, autoCompact: draftAutoCompact } }))
-            else if (currentRef.current === sessionId) {
-              sessionsRef.current = sessionsRef.current.map(s => s.id === sessionId ? { ...s, projectId: next || null } : s)
-              setSessions(sessionsRef.current)
-              reloadSessions()
-            }
-          }}
-          onOpen={id => { if (currentRef.current === sessionId) { reloadSessions(); openSession(id) } }}
-          onDeleted={() => {
-            if (!sessionId) return
-            clearLive(sessionId)
-            composerPreferences.current.delete(sessionId)
-            setDrafts(prev => writeComposerDraft(prev, draftKey, ''))
-            setAttachmentDrafts(prev => writeAttachmentDraft(prev, draftKey, NO_FILES))
-            if (currentRef.current === sessionId) newChat()
-            sessionsRef.current = sessionsRef.current.filter(s => s.id !== sessionId)
-            setSessions(sessionsRef.current)
-            reloadSessions()
-          }} />}
+        {panelOpen && !occluded && (sidebarView === 'project'
+          ? <ProjectAgentDialog key={draftKey} projectName={projectName || (temporaryActive ? '临时对话' : '未绑定项目')}
+              peers={peers} loading={peersLoading} failed={peersError} agentId={selectedAgentId ?? CORE_AGENT_ID}
+              agentName={agentName} existing={!!sessionId} running={busy || !!title?.generating}
+              onChange={changeSessionAgent} onClose={() => setPanelOpen(false)} />
+          : <AgentActivityDialog key={draftKey} sessionId={sessionId} temporary={temporaryActive}
+              agentId={selectedAgentId ?? CORE_AGENT_ID} agentName={agentName} avatar={currentAgent?.avatar}
+              activity={avatarActivity} groups={actions.groups} onClose={() => setPanelOpen(false)} />
+        )}
         {sidebarView !== 'project' && historyOpen && <div ref={historyRef} className="sl-chat__historypanel" id="rukksh-agent-history" role="dialog" aria-label={`${agentName} 的历史对话`}>
           <div className="sl-chat__historypanel-head">
             <span>与 {agentName} 的对话</span>
@@ -1623,8 +1632,11 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
                   if (message.kind === AGENT_MESSAGE_SENT) {
                     return sessionId ? <AgentMessageReceipt key={message.id} sessionId={sessionId} content={message.content} peers={peersById} /> : null
                   }
+                  const groups = actions.before.get(message)
+                  const activity = groups && <ActionGroups groups={groups} sessionId={sessionId} advanced={advanced} />
                   if (message.kind === 'progress') {
                     return <article key={message.id} data-message-id={message.id} className="sl-chat__turn sl-chat__turn--assistant is-progress" aria-label={`${agentName} 的进展`}>
+                      {activity}
                       <div className="sl-chat__update">{message.content}</div>
                       {message.stopped && <span className="sl-chat__stopped" role="status"><CircleStop size={15} aria-hidden="true" />你已停止生成</span>}
                     </article>
@@ -1640,14 +1652,15 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
                     : undefined
                   const messageKey = message.replyTo != null ? `reply-${message.replyTo}` : message.id ?? `live-${index}`
                   return <article key={messageKey} data-message-id={message.id} className={`sl-chat__turn sl-chat__turn--${message.role}${original && original.id === sessionId && message.id === original.message ? ' is-history-target' : ''}`} aria-label={message.role === 'user' ? '你的消息' : `${agentName} 的回复`}>
-                    {advanced && message.role === 'assistant' && <ReplyProgress message={message} sessionId={sessionId}
+                    {activity}
+                    {advanced && message.role === 'assistant' && <ReplyProgress message={message}
                       activeTools={message.streaming ? live?.activeTools : undefined} />}
                     {message.role === 'user' ? <div className={`sl-chat__bubble${expandable ? ' is-expandable' : ''}`} onClick={expand} title={expandable ? '点按全屏查看' : undefined} tabIndex={expandable ? -1 : undefined}>
                       <ChatAttachmentPreviews attachments={message.attachments} sessionId={sessionId} messageId={message.id} />{message.content}
                     </div> :
                       <div className={`sl-chat__answer${expandable ? ' is-expandable' : ''}`} onClick={expand} title={expandable ? '点按全屏查看' : undefined} tabIndex={expandable ? -1 : undefined}>
                         {turn ? <>{turn.before && <ChatMarkdown content={turn.before} />}<UserQuestionCard key={JSON.stringify(turn.question)} question={turn.question} active={!busy && !creating && !loading && !live?.error && index === latestTurn} onAnswer={sendText} />{turn.after && <ChatMarkdown content={turn.after} />}</>
-                          : message.streaming ? message.content ? <div className="sl-chat__stream">{message.content}</div> : advanced ? null : <span className="sl-chat__thinking" aria-hidden="true"><i /><i /><i /></span>
+                          : message.streaming ? message.content ? <div className="sl-chat__stream">{message.content}</div> : advanced || groups ? null : <span className="sl-chat__thinking" aria-hidden="true"><i /><i /><i /></span>
                           : <ChatMarkdown content={message.content} />}
                       </div>}
                     {message.role === 'assistant' && message.id && !message.streaming &&

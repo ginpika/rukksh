@@ -59,7 +59,7 @@ class ChatUserInputTest {
         });
         var recorder = mock(ToolExecutionRecorder.class);
         when(recorder.record(any(), any(), any(), any(), any())).thenAnswer(inv -> inv.<Supplier<String>>getArgument(4).get());
-        when(recorder.recordResult(any(), any(), any(), any(), any())).thenAnswer(inv ->
+        when(recorder.recordResult(any(), any(), any(), any(), any(), any())).thenAnswer(inv ->
                 inv.<Supplier<cc.ginpika.rukksh.ai.core.tool.ToolResult>>getArgument(4).get().content());
         return new ChatTurnRunner(new AgentRuntime(client), recorder, settings, sessions, messages, om, tools,
                 mock(SubagentToolPort.class), mock(MemoryWriter.class), mock(ProjectStore.class), mock(ChatTaskRunner.class),
@@ -120,6 +120,11 @@ class ChatUserInputTest {
         verify(dispatcher, times(1)).runTool(any(), any(), eq("s"));
         assertEquals(2, requests.size());
         assertTrue(requests.get(1).path("messages").toString().contains("本批工具均未执行"));
+        var trace = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(messages).insert(eq("s"), eq("assistant"), any(), isNull(), trace.capture(), any(), isNull(), isNull());
+        var steps = ChatTraceCodec.readTrace(om, trace.getValue());
+        assertEquals("denied", steps.get(0).outcome());
+        assertEquals("denied", steps.get(1).outcome());
     }
     @Test void parametersAreBoundedAndToolIsOnlyExposedToHomeChat() {
         assertEquals(1, tools.toolsOf(ToolSurface.CHAT).size());

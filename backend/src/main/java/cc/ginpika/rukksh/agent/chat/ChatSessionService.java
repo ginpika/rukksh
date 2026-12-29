@@ -315,15 +315,19 @@ public class ChatSessionService {
         sessions.findById(hubId)
                 .orElseThrow(() -> new DomainException(DomainException.ErrorKind.NOT_FOUND, "会话不存在: " + hubId));
         sessions.clearUnread(hubId);
-        Set<Long> stopped = turns.cancelledMessageIds(hubId);
+        var executions = turns.messageExecutions(hubId);
+        var unknown = new TurnStore.MessageExecution(null, false);
         return messages.listBySession(hubId).stream()
                 .filter(m -> "user".equals(m.role()) || "assistant".equals(m.role())
                         || ChatMessageStore.KIND_AGENT_MESSAGE_SENT.equals(m.kind()))
-                .map(m -> new ChatDtos.MessageRow(m.id(), m.role(), m.content(), m.reasoning(),
-                        ChatTraceCodec.readTrace(om, m.trace()), m.kind(),
-                        ChatProtocol.readSubagentBrief(om, m.kind(), m.meta()),
-                        iso(m.createdAt()), ChatAttachments.info(ChatAttachments.read(om, m.attachments())),
-                        stopped.contains(m.id())))
+                .map(m -> {
+                    var execution = executions.getOrDefault(m.id(), unknown);
+                    return new ChatDtos.MessageRow(m.id(), m.role(), m.content(), m.reasoning(),
+                            ChatTraceCodec.readTrace(om, m.trace()), m.kind(),
+                            ChatProtocol.readSubagentBrief(om, m.kind(), m.meta()),
+                            iso(m.createdAt()), ChatAttachments.info(ChatAttachments.read(om, m.attachments())),
+                            execution.stopped(), execution.agentId());
+                })
                 .toList();
     }
 

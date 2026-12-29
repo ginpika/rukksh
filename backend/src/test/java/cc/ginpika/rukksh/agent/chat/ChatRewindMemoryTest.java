@@ -101,6 +101,19 @@ class ChatRewindMemoryTest {
         public void close() { ds.destroy(); }
     }
 
+    @Test void switchingAgentsKeepsTheOriginalPerReplyIdentity() throws Exception {
+        try (var f = new Fixture()) {
+            f.pair("s", "第一轮");
+            f.sessions.updateConfig("s", null, null, "writer", null, null, null, null);
+            long task = f.task(f.pair("s", "第二轮"));
+            f.jdbc.update("UPDATE task SET agent_id='writer' WHERE id=?", task);
+            var rows = f.service.messages("s");
+            assertNull(rows.getFirst().agentId());
+            assertEquals("builtin", rows.get(1).agentId());
+            assertEquals("writer", rows.getLast().agentId());
+        }
+    }
+
     @Test void stoppedHistoryMarksThePartialReplyOrUnansweredQuestionOnly() throws Exception {
         try (var f = new Fixture()) {
             long task = f.tasks.insert("session", null, "等待", "s", "builtin", "等待");

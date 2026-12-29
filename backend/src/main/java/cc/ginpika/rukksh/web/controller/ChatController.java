@@ -224,8 +224,8 @@ public class ChatController {
         }
 
         @Override
-        public synchronized void toolResult(String callId, String result) {
-            var event = new ChatDtos.ToolResult(callId, result);
+        public synchronized void toolResult(String callId, String result, String outcome) {
+            var event = new ChatDtos.ToolResult(callId, result, outcome);
             live.toolResult(run, event);
             send("tool_result", event);
         }
