@@ -1,5 +1,5 @@
 # 后端默认配置：本地开发无需 .env 即可启动，模型等业务配置在页面维护并保存到 SQLite。
-# 部署参数可用环境变量或 backend/.env 按需覆盖（模板见 .env.example；真实环境变量优先）。
+# 部署参数可用环境变量或 backend/.env 按需覆盖（设置页未开放/只读的启动期参数模板见 .env.example；真实环境变量优先）。
 # LLM / Embedding / Rerank 环境变量保留为旧部署的内置项或兜底配置。
 server:
   port: ${RUKKSH_PORT:18081}
@@ -31,8 +31,6 @@ spring:
 logging:
   file:
     name: ${RUKKSH_LOG_FILE:${RUKKSH_DEFAULT_DATA_DIR:../data}/logs/rukksh.log}
-  level:
-    cc.ginpika.rukksh: INFO
 
 rukksh:
   computer:
@@ -73,7 +71,6 @@ rukksh:
   sso:
     server-url: ${SSO_SERVER_URL:}                    # hostid 生产地址，由使用者填入（§9-3）
     cookie-name: ${SSO_COOKIE_NAME:sso_token}
-    token-ttl: 5m
     # /api/admin/** 白名单（逗号分隔；role=admin 恒放行；空表时仅 SSO 关闭的 dev 可用）
     admin-usernames: ${SSO_ADMIN_USERNAMES:}
     # 单人本地优先伙伴模式：开启 SSO 时默认仅允许 Owner/管理员账号登录，拒绝同 SSO 域其他账号
@@ -88,18 +85,7 @@ rukksh:
     context-window: ${LLM_CONTEXT_WINDOW:262144}      # 内置模型上下文窗口（token 数）；会话页上下文占比用
     embedding-model: ${EMBEDDING_MODEL:}              # 固定供应商+模型；换模型需全库重嵌
     rerank-model: ${RERANK_MODEL:}                    # 精排模型（复用 base-url/api-key）；空则 RAG 保持 RRF 序
-    timeout-ms: 30000                                 # 读超时：embedding/rerank 整次请求（聊天走 chat-timeout-ms）
     chat-timeout-ms: ${LLM_CHAT_TIMEOUT_MS:180000}    # 聊天读超时：流式语义=相邻 chunk 最大间隔（含首包等待），摘要长文需更宽
-  fast:
-    web:
-      enabled: ${FAST_WEB_ENABLED:false}              # 默认关：纯私域
-      top-k: 10
-      cache-ttl: 10m
-    keyword-top-k: 20
-    vector-top-k: 20
-    graph-hops: 2
-    rrf-k: 60
-    rerank-candidate: 20                              # RAG 精排候选池：RRF 后送 rerank 的前 N 条
   context:                                            # 统一 Prefix-Stable 上下文引擎：Epoch 只追加 + 异步水位压缩 + 延迟工具加载
     inject-knowledge: ${CONTEXT_INJECT_KNOWLEDGE:false}  # 每轮按用户输入先召回知识库注入动态提醒块（默认关）
     inject-memory: ${CONTEXT_INJECT_MEMORY:true}         # 每轮按用户输入先召回相关记忆条目注入动态提醒块（默认开）
@@ -151,18 +137,13 @@ rukksh:
         repeated: 1.00
         inferred: 0.90
   heartbeat:                                          # 心跳后台（逐 Agent 各有一套：开关与节拍存在各自那行 heartbeat）
-    enabled: ${SUBCONSCIOUS_ENABLED:false}            # 保留字段（心跳改为逐 Agent 后不再用它作全局开关）
     tick-ms: ${SUBCONSCIOUS_TICK_MS:60000}            # 播种某 Agent 心跳行时的默认节拍（毫秒）
     scan-ms: ${SUBCONSCIOUS_SCAN_MS:5000}             # 调度器扫描周期（毫秒）：逐个 Agent 判是否到点
     max-agents-per-beat: ${SUBCONSCIOUS_MAX_AGENTS_PER_BEAT:8} # 单拍派活上限：主会话一拍最多派出几个子代理
-    initial-delay-ms: 15000                            # 启动后到第一次心跳扫描的延迟
   # 命令行终端（run_command / list_terminals）：让模型直接控制目标环境。
   # 目标清单（docker 容器 / SSH 服务器与凭证）不在这里，而在库表 term_target，由工作空间页维护；
   # 这里只是全局护栏（超时 / 输出上限）。没有总开关：能不能用只看逐目标的 enabled，
   # 所以新增的工作空间默认关，想让模型用哪台就在页面上开哪台。
   terminal:
     default-timeout-ms: ${TERMINAL_TIMEOUT_MS:60000}  # 单条命令默认超时（毫秒）
-    max-timeout-ms: 600000                            # 超时上限（毫秒）：目标自配的值夹取到这里
     max-output-chars: ${TERMINAL_MAX_OUTPUT:20000}    # 回给模型的输出上限（字符，stdout/stderr 各自计）
-    max-output-chars-cap: 200000                      # 输出上限的上限（字符）
-    audit-keep: 1000                                  # term_command 审计保留条数，超出裁掉最旧的

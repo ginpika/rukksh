@@ -110,3 +110,16 @@ node scripts/release/verify-android-pwa.mjs --jar desktop/runtime/rukksh-backend
 # 或针对正在运行的本地/测试站点执行只读验收
 node scripts/release/verify-android-pwa.mjs --url http://127.0.0.1:18081
 ```
+
+---
+
+## 5. 独立 Linux 部署：编译 `rukksh-local-sandbox`
+
+Docker 镜像已内置 `rukksh-local-sandbox`；使用本机工作空间时，按需挂载宿主机项目目录并在工作空间页填写容器内路径。
+
+若在 Linux 宿主机直接部署后端，需要 Landlock ABI >= 3、seccomp 与非 root 服务用户，先安装 C 编译器、Linux UAPI 头文件与 `libseccomp` 开发包，再从仓库根目录编译安装：
+
+```bash
+cc -O2 backend/native/local-sandbox.c -o rukksh-local-sandbox -lseccomp
+sudo install -o root -g root -m 0755 rukksh-local-sandbox /usr/local/bin/rukksh-local-sandbox
+```

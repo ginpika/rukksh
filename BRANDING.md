@@ -102,7 +102,7 @@ node scripts/brand-sync.mjs
 
 ## 5. 已有安装升级到 Rukksh
 
-- 将部署配置中的 `MINIS_*` 环境变量改为 `RUKKSH_*`，Spring 自定义属性前缀改为 `rukksh.*`。前端、后端、桌面壳及 Chrome 扩展使用同一版构建。独立 Linux 部署按 `backend/.env.example` 安装新版沙箱程序。
+- 将部署配置中的 `MINIS_*` 环境变量改为 `RUKKSH_*`，Spring 自定义属性前缀改为 `rukksh.*`。前端、后端、桌面壳及 Chrome 扩展使用同一版构建。独立 Linux 部署按 [docs/release-pipeline.md](docs/release-pipeline.md) 安装新版沙箱程序。
 - 后端从 `backend/` 启动时，默认查找 `../data/rukksh.db`。若只有原来的 `../data/minis.db`，会直接打开该库。自定义路径通过 `RUKKSH_DB_PATH` 指定。应用会在数据库版本迁移前创建 SQLite 备份。
 - Docker Compose 升级前，查出旧后端挂载到 `/data` 的实际卷名。在旧项目中运行 `docker compose down`，保留数据卷。首次启动新版前，在仓库根目录的 `.env` 中设置 `RUKKSH_DATA_VOLUME=<现有卷名>`、`RUKKSH_DATA_VOLUME_EXTERNAL=true` 和 `RUKKSH_DB_PATH=/data/minis.db`。全新安装默认使用 `rukksh-data` 卷和 `/data/rukksh.db`。
 - 桌面端默认使用标识 `cc.ginpika.rukksh` 对应的应用配置及数据目录。若旧版使用 `cc.ginpika.minis`，先退出旧版，再将原目录中的 `config.json` 及业务数据复制到新版的对应目录。在 macOS，配置和数据目录都位于 `~/Library/Application Support/` 下。备份 SQLite 时请使用 SQLite 的备份功能，或在确认旧进程已退出后复制完整数据。新版可在自己的目录中打开旧名 SQLite 文件，HostID 可能需要重新登录。
