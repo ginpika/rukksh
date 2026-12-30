@@ -245,10 +245,12 @@ function createStreamBuffer(sessionId: string) {
           trace: [...cur.trace, { type: 'tool', text: null, ...tool, round: tool.round ?? round }],
         }))
       },
-      onToolResult({ callId, result, outcome }: ChatToolResult) {
+      onToolResult({ callId, result, outcome, durationMs }: ChatToolResult) {
         patch(sessionId, cur => ({
           ...cur,
-          trace: cur.trace.map(step => step.callId === callId ? { ...step, result, outcome } : step),
+          trace: cur.trace.map(step => step.callId === callId
+            ? { ...step, result, outcome, ...(durationMs != null ? { durationMs } : {}) }
+            : step),
         }))
       },
       onActivity({ callId, name, target, running }: ChatToolActivityEvent) {

@@ -58,6 +58,7 @@ class SiteSettingsTest {
 
         Map<String, Object> manifest = service.manifest();
         assertEquals("Rukksh", manifest.get("name"));
+        assertEquals("Rukksh", manifest.get("description"));
         assertEquals("/", manifest.get("start_url"));
         assertEquals("/", manifest.get("scope"));
         assertEquals("standalone", manifest.get("display"));
@@ -82,6 +83,7 @@ class SiteSettingsTest {
         assertEquals("我的星港实例", updated.name());
         assertEquals("我的星港实例", updated.customName());
         assertEquals("我的星港实例", service.manifest().get("name"));
+        assertEquals("我的星港实例", service.manifest().get("description"));
 
         SiteSettingsService.SiteView cleared = service.saveName("   ");
         assertEquals("Rukksh", cleared.name());

@@ -69,9 +69,7 @@ public class ChatLiveStore {
             if (steps.isEmpty() || (progressMs == null && !finished)) return List.copyOf(steps);
             var result = new ArrayList<>(steps);
             var last = result.getLast();
-            result.set(result.size() - 1, new ChatDtos.TraceSegment(last.type(), last.text(), last.name(),
-                    last.args(), last.round(), progressMs == null ? elapsedMs() : progressMs,
-                    last.callId(), last.result(), last.outcome()));
+            result.set(result.size() - 1, last.withProgressMs(progressMs == null ? elapsedMs() : progressMs));
             return List.copyOf(result);
         }
     }
@@ -142,9 +140,15 @@ public class ChatLiveStore {
 
     /** 模型发起一次工具调用：落为一段 tool 分段 */
     public ChatDtos.TraceSegment tool(Run run, String callId, String name, String args) {
+        return tool(run, callId, name, args, null, null);
+    }
+
+    public ChatDtos.TraceSegment tool(Run run, String callId, String name, String args,
+                                      String purpose, Long startedAtMs) {
         synchronized (run) {
             run.progressMs = null;
-            var step = new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, run.round, null, callId, null, null);
+            var step = new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, run.round,
+                    null, callId, null, null, purpose, startedAtMs, null);
             run.trace.add(step);
             broadcast(run, "tool", step);
             return step;
@@ -156,7 +160,7 @@ public class ChatLiveStore {
             for (int i = run.trace.size() - 1; i >= 0; i--) {
                 var step = run.trace.get(i);
                 if (result.callId().equals(step.callId())) {
-                    run.trace.set(i, step.withOutcome(result.outcome(), result.result()));
+                    run.trace.set(i, step.withOutcome(result.outcome(), result.result(), result.durationMs()));
                     broadcast(run, "tool_result", result);
                     return;
                 }

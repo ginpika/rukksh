@@ -136,18 +136,38 @@ public final class ChatDtos {
                                @JsonInclude(JsonInclude.Include.NON_NULL) Long progressMs,
                                @JsonInclude(JsonInclude.Include.NON_NULL) String callId,
                                @JsonInclude(JsonInclude.Include.NON_NULL) String result,
-                               @JsonInclude(JsonInclude.Include.NON_NULL) String outcome) {
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String outcome,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String purpose,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) Long startedAtMs,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) Long durationMs) {
         public TraceSegment(String type, String text, String name, String args, Integer round) {
-            this(type, text, name, args, round, null, null, null, null);
+            this(type, text, name, args, round, null, null, null, null, null, null, null);
+        }
+
+        public TraceSegment(String type, String text, String name, String args, Integer round,
+                            Long progressMs, String callId, String result, String outcome) {
+            this(type, text, name, args, round, progressMs, callId, result, outcome, null, null, null);
+        }
+
+        public TraceSegment withProgressMs(Long ms) {
+            return new TraceSegment(type, text, name, args, round, ms, callId, result, outcome,
+                    purpose, startedAtMs, durationMs);
         }
 
         public TraceSegment withOutcome(String status, String visibleResult) {
-            return new TraceSegment(type, text, name, args, round, progressMs, callId, visibleResult, status);
+            return withOutcome(status, visibleResult, durationMs);
+        }
+
+        public TraceSegment withOutcome(String status, String visibleResult, Long elapsedMs) {
+            return new TraceSegment(type, text, name, args, round, progressMs, callId, visibleResult, status,
+                    purpose, startedAtMs, elapsedMs);
         }
     }
 
-    public record ToolResult(String callId, String result, String outcome) {
-        public ToolResult(String callId, String result) { this(callId, result, null); }
+    public record ToolResult(String callId, String result, String outcome,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) Long durationMs) {
+        public ToolResult(String callId, String result) { this(callId, result, null, null); }
+        public ToolResult(String callId, String result, String outcome) { this(callId, result, outcome, null); }
     }
 
     /** 子代理结论气泡的元信息（kind=subagent 时才有）：title=标题、summary=摘要

@@ -489,6 +489,11 @@ public class ChatTurnRunner implements ChatExecution {
 
             @Override
             public void tool(JsonNode call, String name, String args) {
+                tool(call, name, args, null, null);
+            }
+
+            @Override
+            public void tool(JsonNode call, String name, String args, String purpose, Long startedAtMs) {
                 /* 本次输入派出去的子代理同属一批 run：页面「最近几批」不被逐个调用刷屏，
                    整批跑完也只补一条整体总结。首批出现子代理调用时开批，收批统一在方法末尾的
                    finally（不能一开一收在各轮里做，否则跨轮派活会被拆成多批、总结多次） */
@@ -498,14 +503,19 @@ public class ChatTurnRunner implements ChatExecution {
                 }
                 String id = UUID.randomUUID().toString();
                 activityIds.put(call, id);
-                sink.tool(id, name, args);
+                sink.tool(id, name, args, purpose, startedAtMs);
             }
 
             @Override
             public void toolResult(JsonNode call, String text, String outcome) {
+                toolResult(call, text, outcome, null);
+            }
+
+            @Override
+            public void toolResult(JsonNode call, String text, String outcome, Long durationMs) {
                 String id = activityIds.remove(call);
                 if (id != null && exec == ChatTurnRunner.this) {
-                    sink.toolResult(id, ChatTraceCodec.visibleResult(call, text), outcome);
+                    sink.toolResult(id, ChatTraceCodec.visibleResult(call, text), outcome, durationMs);
                 }
             }
 
@@ -571,13 +581,14 @@ public class ChatTurnRunner implements ChatExecution {
                         }
                     }
 
-                    private String recorded(JsonNode call, Supplier<ToolResult> action) {
+                    private String recorded(JsonNode originalCall, JsonNode call, Supplier<ToolResult> action) {
                         String taskRef = taskId > 0 ? Long.toString(taskId) : null;
                         return toolExecs.recordResult(row.id(), taskRef, subagentBatch[0], call, action,
-                                status -> state.track(call, status));
+                                status -> state.track(originalCall, status));
                     }
 
-                    private String execute(JsonNode call, String name) {
+                    private String execute(JsonNode originalCall, String name) {
+                        JsonNode call = cc.ginpika.rukksh.ai.core.tool.ToolPurpose.strip(originalCall);
                         if (exec == ChatTurnRunner.this && !ToolRegistry.exposed(body, name)) {
                             return ToolResult.denied("工具未加载或不可用，请核对本轮工具目录");
                         }
@@ -602,7 +613,7 @@ public class ChatTurnRunner implements ChatExecution {
                                         return true;
                                     });
                             return ExpressTool.NAME.equals(name) ? send.get().content()
-                                    : recorded(call, send);
+                                    : recorded(originalCall, call, send);
                         }
                         if (ClientEnvironmentTool.NAME.equals(name)) {
                             return toolExecs.record(row.id(), taskRef, subagentBatch[0], call, environment::json);
@@ -616,11 +627,11 @@ public class ChatTurnRunner implements ChatExecution {
                         }
                         if (sessions.memoryOff(row.id()) && (ChatToolPolicy.requiresMemory(name)
                                 || tools.find(name).filter(ChatToolPolicy::requiresMemory).isPresent())) {
-                            state.track(call, ToolResult.Status.DENIED);
+                            state.track(originalCall, ToolResult.Status.DENIED);
                             return "当前会话已开启「本次不记入记忆」，已阻止记忆或跨任务操作。";
                         }
                         if (contextRun != null && ConversationTools.handles(name)) {
-                            return contextRun.runHistory(call, () -> recorded(call, () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id())));
+                            return contextRun.runHistory(call, () -> recorded(originalCall, call, () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id())));
                         }
                         if (contextRun != null && ChatContextSources.TOOL_NAME.equals(name)) {
                             return contextRun.readSource(call);
@@ -632,13 +643,13 @@ public class ChatTurnRunner implements ChatExecution {
                                             () -> toolDispatcher.runTool(call, subagentBatch[0], row.id(), true, actorId)));
                         }
                         if (exec == ChatTurnRunner.this && ChatToolDispatcher.handlesWorkTool(name)) {
-                            return recorded(call, () -> toolDispatcher.workResult(call, actorId, environment.zone(),
+                            return recorded(originalCall, call, () -> toolDispatcher.workResult(call, actorId, environment.zone(),
                                             basis -> (stopFlag == null || !stopFlag.get())
                                                     && (steering == null ? input.contains(basis)
                                                     : steering.matchesAppliedUserInput(basis))));
                         }
                         if (exec == ChatTurnRunner.this) {
-                            return recorded(call, () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id()));
+                            return recorded(originalCall, call, () -> toolDispatcher.dispatch(call,subagentBatch[0],row.id()));
                         }
                         return toolExecs.record(row.id(), taskRef, subagentBatch[0], call,
                                 () -> exec.runTool(call, subagentBatch[0], row.id()));
@@ -958,6 +969,7 @@ public class ChatTurnRunner implements ChatExecution {
                             && (!temporary || !ChatToolPolicy.requiresMemory(tool)) && (hasUser || tool.domain() != cc.ginpika.rukksh.ai.core.tool.ToolDomain.WORK)
                             && (allowSceneTool || !cc.ginpika.rukksh.ai.core.tool.chat.ManageSceneTool.NAME.equals(tool.name())),
                     names, query);
+            cc.ginpika.rukksh.ai.core.tool.ToolPurpose.attach(activeSchemas);
             // 将本次新展开的延迟工具名记为会话粘性，下一轮直接进入初始 tools 前缀，避免每轮重复 load_tools 炸缓存
             if (sessionId != null && activeSchemas.size() > beforeCount) {
                 List<String> added = new java.util.ArrayList<>();

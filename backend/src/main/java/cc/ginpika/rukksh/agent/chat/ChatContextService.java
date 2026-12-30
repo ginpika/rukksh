@@ -554,6 +554,10 @@ public class ChatContextService {
                 toolSchemas.add(ChatContextSources.schema(om));
             }
         }
+        cc.ginpika.rukksh.ai.core.tool.ToolPurpose.attach(toolSchemas);
+        if (toolSchemas != null && !toolSchemas.isEmpty()) {
+            systemBase += "\n\n" + cc.ginpika.rukksh.ai.core.tool.ToolPurpose.GUIDANCE;
+        }
         /* 身份上下文：创作类项目或带临时角色的 Scene 均按 FICTION 处理，避免剧情设定污染真实用户画像 */
         boolean narrative = (row.projectId() != null && !row.projectId().isBlank()
                 && projects.isNarrative(row.projectId())) || isRoleplay(row.id());

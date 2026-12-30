@@ -4,6 +4,7 @@ import cc.ginpika.rukksh.ai.core.tool.chat.ConversationTools;
 import cc.ginpika.rukksh.ai.core.tool.chat.ExpressTool;
 
 import cc.ginpika.rukksh.ai.core.tool.ClientEnvironmentTool;
+import cc.ginpika.rukksh.ai.core.tool.ToolPurpose;
 import cc.ginpika.rukksh.ai.core.tool.ToolResult;
 import cc.ginpika.rukksh.agent.chat.ChatTrace;
 import cc.ginpika.rukksh.agent.chat.dto.ChatDtos;
@@ -129,7 +130,15 @@ public class AgentRuntime {
             tool(name, args);
         }
 
+        default void tool(JsonNode call, String name, String args, String purpose, Long startedAtMs) {
+            tool(call, name, args);
+        }
+
         default void toolResult(JsonNode call, String text, String outcome) {
+        }
+
+        default void toolResult(JsonNode call, String text, String outcome, Long durationMs) {
+            toolResult(call, text, outcome);
         }
 
         default void tool(String name, String args) {
@@ -268,6 +277,7 @@ public class AgentRuntime {
         int resolvedRetries = contextProps != null ? Math.max(0, contextProps.getMaxModelRetries()) : DEFAULT_MAX_RETRIES;
         var hooks = new ModelLoop.Hooks() {
             private final java.util.IdentityHashMap<JsonNode, Integer> traceIndices = new java.util.IdentityHashMap<>();
+            private final java.util.IdentityHashMap<JsonNode, Long> toolStartNanos = new java.util.IdentityHashMap<>();
             private final java.util.Map<String,String> privateCalls = new java.util.HashMap<>();
 
             // Keep live tool results in the model loop only. Both chat modes persist these traces.
@@ -336,22 +346,31 @@ public class AgentRuntime {
             @Override public void requested(int round, JsonNode call) {
                 String name = call.path("function").path("name").asText("");
                 if (ExpressTool.NAME.equals(name)) return; // UI-only, no tool row or activity in chat.
-                String args = call.path("function").path("arguments").asText("");
+                String rawArgs = call.path("function").path("arguments").asText("");
+                String purpose = ToolPurpose.extract(call);
+                String args = ToolPurpose.stripArgs(rawArgs);
+                long startedAtMs = System.currentTimeMillis();
+                toolStartNanos.put(call, System.nanoTime());
                 if (ClientEnvironmentTool.NAME.equals(name)) privateCalls.put(call.path("id").asText(""),ClientEnvironmentTool.REDACTED);
                 if (ConversationTools.handles(name) || "manage_project".equals(name))
                     privateCalls.put(call.path("id").asText(""),ConversationTools.REDACTED);
                 traceIndices.put(call, spec.runState().trace.size());
-                spec.runState().trace.add(new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, round));
-                if (spec.listener() != null) { spec.listener().tool(call, name, args); }
+                spec.runState().trace.add(new ChatDtos.TraceSegment(ChatTrace.SEG_TOOL, null, name, args, round,
+                        null, null, null, null, purpose, startedAtMs, null));
+                if (spec.listener() != null) { spec.listener().tool(call, name, args, purpose, startedAtMs); }
             }
             @Override public void toolResult(JsonNode call, String text) {
                 Integer index = traceIndices.remove(call);
+                Long startedNanos = toolStartNanos.remove(call);
                 if (index == null) return;
+                Long durationMs = startedNanos == null ? null
+                        : Math.max(0L, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos));
                 String outcome = spec.runState().outcome(call, text);
                 var trace = spec.runState().trace;
-                trace.set(index, trace.get(index).withOutcome(outcome, null));
+                trace.set(index, trace.get(index).withOutcome(outcome, null, durationMs));
                 if (spec.listener() != null) {
-                    spec.listener().toolResult(call, privateCalls.getOrDefault(call.path("id").asText(""), text), outcome);
+                    spec.listener().toolResult(call, privateCalls.getOrDefault(call.path("id").asText(""), text),
+                            outcome, durationMs);
                 }
             }
             @Override public void message(JsonNode message) { spec.runState().toolRounds.add(forTrace(message)); }

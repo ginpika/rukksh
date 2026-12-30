@@ -165,14 +165,15 @@ body[data-df] {
 .df.df--mac.df--fullscreen .df__drag {
   left: 12px;
 }
-.df.df--mac:not(.df--fullscreen) .sl-agents__head {
+/* 宽侧栏与极简窄栏在 macOS 窗口态与全屏态保持一致的几何避让，避免切换全屏时按钮、头像与分隔线跳动或二次定位。 */
+.df.df--mac .sl-agents__head {
   padding-top: 8px;
   padding-bottom: 16px;
 }
-.df.df--mac:not(.df--fullscreen) .sl-chat.is-sidebar-minimal {
+.df.df--mac .sl-chat.is-sidebar-minimal {
   --sl-rail-width: 98px;
 }
-.df.df--mac:not(.df--fullscreen) .sl-rail__top {
+.df.df--mac .sl-rail__top {
   padding-top: 48px;
 }
 .df.df--mac .sl-agents__close {

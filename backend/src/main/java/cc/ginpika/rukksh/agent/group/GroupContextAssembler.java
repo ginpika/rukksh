@@ -244,6 +244,7 @@ public class GroupContextAssembler {
         if (tools.find(SpeakTool.NAME).isPresent()) {
             sb.append("\n\n").append(SpeakTool.GUIDANCE).append("群内所有人都能看到进展，发出后仍由你继续处理。");
         }
+        sb.append("\n\n").append(cc.ginpika.rukksh.ai.core.tool.ToolPurpose.GUIDANCE);
         sb.append("\n\n---\n\n【多智能体群聊协作协议】\n");
         sb.append("你正在一个多智能体群聊中，你的身份是「").append(speaker.name()).append("」");
         if (speaker.role() != null && !speaker.role().isBlank()) {
@@ -277,7 +278,7 @@ public class GroupContextAssembler {
 
     private ArrayNode buildTools(Predicate<AiTool> allow) {
         if (contextProps.isDeferredTools()) {
-            return tools.coreToolsOf(ToolSurface.CHAT, allow);
+            return cc.ginpika.rukksh.ai.core.tool.ToolPurpose.attach(tools.coreToolsOf(ToolSurface.CHAT, allow));
         }
         ArrayNode all = tools.toolsOf(ToolSurface.CHAT);
         if (all == null) {
@@ -290,7 +291,7 @@ public class GroupContextAssembler {
                 filtered.add(schema.deepCopy());
             }
         }
-        return filtered;
+        return cc.ginpika.rukksh.ai.core.tool.ToolPurpose.attach(filtered);
     }
 
     private void addReminders(List<ContextFragment> fragments, GroupRow group, MemoryExec exec, String query) {

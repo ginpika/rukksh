@@ -7,9 +7,6 @@ import { defineConfig } from 'vite'
 const branding = JSON.parse(
   readFileSync(fileURLToPath(new URL('../branding.json', import.meta.url)), 'utf-8'),
 )
-const webTitle = branding.webTitleSuffix
-  ? `${branding.displayName} · ${branding.webTitleSuffix}`
-  : branding.displayName
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -18,10 +15,9 @@ export default defineConfig({
   plugins: [
     react(),
     {
-      // 把 index.html 里的占位符替换为 branding.json 派生的标题（改根 branding.json 即生效）
       name: 'branding-title',
       transformIndexHtml(html) {
-        return html.replace(/__BRAND_TITLE__/g, webTitle)
+        return html.replaceAll('__BRAND_TITLE__', () => branding.displayName)
       },
     },
   ],

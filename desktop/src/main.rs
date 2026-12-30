@@ -318,20 +318,137 @@ fn current_instance_session(app: &AppHandle) -> Option<InstanceSession> {
 /// 由 AppKit 按系统窗口圆角自动同心定位原生红绿灯，同时保留原生全屏、绿灯悬停菜单、未聚焦灰态、
 /// 窗口阴影与边缘缩放。
 ///
-/// 全屏期间隐藏该空工具栏：macOS 26 在全屏下仍会保留 66px 高且可见的 `NSToolbarFullScreenWindow`，
-/// 会在顶部黑带下方形成整行空白栏与分隔线并压低可用区域。退出全屏后恢复，保持窗口态红绿灯几何不变。
+/// 全屏期间不手动切换 `toolbar.setVisible(...)`（手动显隐会导致退出/进入时红绿灯在 compact `(9,9)`
+/// 与 unified `(19,19)` 间跳变并触发圆角闪变）。改为通过 delegate 的
+/// `window:willUseFullScreenPresentationOptions:` 声明 `AutoHideMenuBar | AutoHideToolbar`，
+/// 由 AppKit 在原生过渡中自动将 `NSToolbarFullScreenWindow` 收纳至屏外（`safeAreaInsets.top = 0`），
+/// 既避免 U3-146 顶部空白栏与分隔线，又保证圆角与红绿灯平滑过渡、零二次定位。
 #[cfg(target_os = "macos")]
 mod mac_window {
     use block2::RcBlock;
-    use objc2::{msg_send, sel, MainThreadOnly};
+    use objc2::ffi::{
+        class_addMethod, class_getInstanceMethod, class_getSuperclass, method_getImplementation,
+        method_setImplementation, object_getClass,
+    };
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::{msg_send, sel, ClassType, MainThreadOnly};
     use objc2_app_kit::{
         NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowDidEnterFullScreenNotification,
-        NSWindowDidExitFullScreenNotification, NSWindowStyleMask, NSWindowToolbarStyle,
-        NSWindowWillEnterFullScreenNotification,
+        NSWindowDidExitFullScreenNotification, NSWindowToolbarStyle,
     };
     use objc2_foundation::{ns_string, MainThreadMarker, NSNotification, NSNotificationCenter};
+    use std::collections::{HashMap, HashSet};
     use std::ptr::NonNull;
+    use std::sync::{Mutex, OnceLock};
     use tauri::WebviewWindow;
+
+    /// NSApplicationPresentationAutoHideMenuBar (1 << 2)
+    const AUTO_HIDE_MENU_BAR: usize = 1 << 2;
+    /// NSApplicationPresentationAutoHideToolbar (1 << 11)
+    const AUTO_HIDE_TOOLBAR: usize = 1 << 11;
+
+    type FullScreenOptionsFn =
+        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut NSWindow, usize) -> usize;
+
+    static MAIN_WINDOWS: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    static ORIGINAL_IMPS: OnceLock<Mutex<HashMap<usize, Option<Imp>>>> = OnceLock::new();
+
+    fn main_windows() -> &'static Mutex<HashSet<usize>> {
+        MAIN_WINDOWS.get_or_init(|| Mutex::new(HashSet::new()))
+    }
+
+    fn original_imps() -> &'static Mutex<HashMap<usize, Option<Imp>>> {
+        ORIGINAL_IMPS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn apply_fullscreen_presentation_options(proposed: usize) -> usize {
+        proposed | AUTO_HIDE_MENU_BAR | AUTO_HIDE_TOOLBAR
+    }
+
+    unsafe fn find_original_imp(mut cls: *const AnyClass) -> Option<Imp> {
+        let map = original_imps().lock().ok()?;
+        while !cls.is_null() {
+            if let Some(orig) = map.get(&(cls as usize)) {
+                return *orig;
+            }
+            cls = class_getSuperclass(cls);
+        }
+        None
+    }
+
+    unsafe extern "C-unwind" fn will_use_fullscreen_options(
+        this: *mut AnyObject,
+        cmd: Sel,
+        window: *mut NSWindow,
+        proposed_options: usize,
+    ) -> usize {
+        let options = if !this.is_null() {
+            if let Some(imp) = find_original_imp(object_getClass(this)) {
+                let func: FullScreenOptionsFn = std::mem::transmute(imp);
+                func(this, cmd, window, proposed_options)
+            } else {
+                proposed_options
+            }
+        } else {
+            proposed_options
+        };
+        let is_main = main_windows()
+            .lock()
+            .map(|set| set.contains(&(window as usize)))
+            .unwrap_or(false);
+        if is_main {
+            apply_fullscreen_presentation_options(options)
+        } else {
+            options
+        }
+    }
+
+    unsafe fn install_fullscreen_options_hook(ns_window: &NSWindow) {
+        let delegate: *mut AnyObject = msg_send![ns_window, delegate];
+        if delegate.is_null() {
+            return;
+        }
+        let cls = object_getClass(delegate) as *mut AnyClass;
+        if cls.is_null() || cls as *const AnyClass == NSWindow::class() {
+            return;
+        }
+        if let Ok(mut set) = main_windows().lock() {
+            set.insert((ns_window as *const NSWindow) as usize);
+        }
+        let mut map = match original_imps().lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        let key = cls as usize;
+        if map.contains_key(&key) {
+            return;
+        }
+        let sel = sel!(window:willUseFullScreenPresentationOptions:);
+        let new_imp: Imp =
+            std::mem::transmute::<FullScreenOptionsFn, Imp>(will_use_fullscreen_options);
+        let super_cls = class_getSuperclass(cls);
+        let added = class_addMethod(cls, sel, new_imp, c"Q@:@Q".as_ptr());
+        let orig = if added == Bool::YES {
+            if super_cls.is_null() {
+                None
+            } else {
+                let super_method = class_getInstanceMethod(super_cls, sel);
+                if super_method.is_null() {
+                    None
+                } else {
+                    method_getImplementation(super_method)
+                }
+            }
+        } else {
+            let method = class_getInstanceMethod(cls, sel);
+            if method.is_null() {
+                None
+            } else {
+                method_setImplementation(method, new_imp)
+            }
+        };
+        map.insert(key, orig);
+    }
 
     fn apply_toolbar_style(ns_window: &NSWindow) {
         unsafe {
@@ -344,26 +461,6 @@ mod mac_window {
                 msg_send![ns_window, respondsToSelector: sel!(setTitlebarSeparatorStyle:)];
             if supports_separator_style {
                 ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
-            }
-        }
-    }
-
-    fn sync_toolbar_visibility(window: &WebviewWindow, hide_for_fullscreen: bool) {
-        let Ok(ptr) = window.ns_window() else {
-            return;
-        };
-        if ptr.is_null() {
-            return;
-        }
-        unsafe {
-            let ns_window = &*(ptr as *const NSWindow);
-            if let Some(toolbar) = ns_window.toolbar() {
-                let is_fullscreen =
-                    hide_for_fullscreen || ns_window.styleMask().contains(NSWindowStyleMask::FullScreen);
-                toolbar.setVisible(!is_fullscreen);
-                if !is_fullscreen {
-                    apply_toolbar_style(ns_window);
-                }
             }
         }
     }
@@ -388,26 +485,13 @@ mod mac_window {
             toolbar.setAutosavesConfiguration(false);
             ns_window.setToolbar(Some(&toolbar));
             apply_toolbar_style(ns_window);
+            install_fullscreen_options_hook(ns_window);
 
             // 主窗口仅创建一次，通知中心持有回调直到应用退出，仅监听该窗口。
-            // 进入全屏前先隐藏空工具栏，避免动画与稳态顶部出现空白栏和分隔线。
+            // 退出全屏时 WebKit 的最后一次 resize 可能早于 Tao 清除全屏状态，通知前端复核。
             let center = NSNotificationCenter::defaultCenter();
-            let will_enter_window = window.clone();
-            let will_enter = RcBlock::new(move |_: NonNull<NSNotification>| {
-                sync_toolbar_visibility(&will_enter_window, true);
-            });
-            let _ = center.addObserverForName_object_queue_usingBlock(
-                Some(NSWindowWillEnterFullScreenNotification),
-                Some(ns_window),
-                None,
-                &will_enter,
-            );
-
-            // 退出全屏时 WebKit 的最后一次 resize 可能早于 Tao 清除全屏状态。
-            // 同步工具栏可见性后再派发事件，确保页面和原生按钮避让联动更新。
             let sync_window = window.clone();
             let sync = RcBlock::new(move |_: NonNull<NSNotification>| {
-                sync_toolbar_visibility(&sync_window, false);
                 let _ = sync_window.eval("window.dispatchEvent(new Event('rukksh:fullscreenchange'))");
             });
             for name in [
@@ -423,6 +507,20 @@ mod mac_window {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn fullscreen_options_always_auto_hide_menubar_and_toolbar() {
+            let base = 1 << 10; // NSApplicationPresentationFullScreen
+            let result = apply_fullscreen_presentation_options(base);
+            assert_eq!(result & base, base);
+            assert_eq!(result & AUTO_HIDE_MENU_BAR, AUTO_HIDE_MENU_BAR);
+            assert_eq!(result & AUTO_HIDE_TOOLBAR, AUTO_HIDE_TOOLBAR);
+        }
+    }
 }
 
 /// 引导页和实例页共用的品牌信息。
@@ -430,7 +528,6 @@ fn desktop_injection() -> String {
     let brand = serde_json::json!({
         "name": env!("BRAND_NAME"),
         "slug": env!("BRAND_SLUG"),
-        "tagline": env!("BRAND_TAGLINE"),
     });
     format!("window.__BRAND__={brand};")
 }

@@ -11,26 +11,22 @@
 {
   "displayName": "Rukksh",
   "slug": "rukksh",
-  "tagline": "从零开始的构建",
-  "webTitleSuffix": "",
   "identifier": "cc.ginpika.rukksh"
 }
 ```
 
 | 字段 | 含义 | 字符约束 | 用在哪 |
 |---|---|---|---|
-| `displayName` | 面向用户显示的正式名称 | 无限制（可中文、大写、空格） | 网页标题、页脚、关于页、桌面窗口标题、桌面引导页 `h1`、桌面应用名（productName） |
+| `displayName` | 面向用户显示的正式名称 | 无限制（可中文、大写、空格） | 网页默认标题、实例默认名称、关于页、桌面窗口标题、桌面引导页 `h1`、桌面应用名（productName） |
 | `slug` | 技术标识（"机器名"） | 仅小写 ASCII：`a-z 0-9 . _ -` | 容器名、镜像名、jar 名、服务标识、Spring 应用名 |
-| `tagline` | 一句话标语 | 无限制 | 页面页脚、桌面引导页副标题 |
-| `webTitleSuffix` | 网页标题后缀 | 无限制 | 拼接为 `<displayName> · <webTitleSuffix>` |
 | `identifier` | 应用唯一标识（反向域名） | 反向域名格式 | Tauri `bundle.identifier`、应用数据目录名 |
 
 ### 派生规则（不用手写，由各端代码计算）
 
 | 产物 | 规则 | 示例 |
 |---|---|---|
-| 网页标题 | 有后缀时拼接名称和后缀 | `Rukksh` |
-| 页脚 | `<displayName> · <tagline>` | `Rukksh · 从零开始的构建` |
+| 网页默认标题 | 直接使用 `displayName` | `Rukksh` |
+| PWA 清单名称和描述 | 使用当前实例名称，默认取 `displayName` | `Rukksh` |
 | 关于页小标签 | `displayName` 大写 | `RUKKSH` |
 | 健康检查服务标识 | `<slug>-backend` | `rukksh-backend` |
 | 桌面运行时 jar | `<slug>-backend.jar` | `rukksh-backend.jar` |
@@ -119,7 +115,7 @@ node scripts/brand-sync.mjs
 ```bash
 # 前端：类型检查 + 构建（同时验证 JSON import 与标题注入）
 cd frontend && npm run build
-# 构建产物标题应为 "<displayName> · <webTitleSuffix>"
+# 构建产物标题应与 displayName 一致
 grep "<title>" dist/index.html
 
 # 后端：编译（resources 阶段会把 branding.json 拷进 classpath）

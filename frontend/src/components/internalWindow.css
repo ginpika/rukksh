@@ -53,7 +53,7 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  width: clamp(min(680px, calc(100% - 32px)), 60%, calc(100% - 32px));
+  width: clamp(min(680px, calc(100% - 32px)), 75%, calc(100% - 32px));
   height: clamp(min(520px, calc(100% - 32px)), 80%, calc(100% - 32px));
   min-width: 0;
   min-height: 0;

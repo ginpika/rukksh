@@ -1,5 +1,5 @@
 import { memo, useEffect, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, LoaderCircle } from 'lucide-react'
 import { sessionToolResult, type ChatToolActivity, type TraceSegment } from '../../api/client'
 import type { ChatMsg } from '../../components/chatLive'
 import ChatMarkdown from '../../components/ChatMarkdown'
@@ -47,12 +47,22 @@ export function ActionGroups({ groups, ...props }: GroupProps & { groups: Action
 
 function ActionPhase({ group, ...props }: GroupProps & { group: ActionGroup }) {
   const [choice, setChoice] = useState<boolean>()
-  const open = choice ?? group.status === 'running'
+  const [now, setNow] = useState(() => Date.now())
+  const running = group.status === 'running'
+  const ticking = running && group.startedAtMs != null
+  useEffect(() => {
+    if (!ticking) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [ticking])
+  const open = choice ?? running
   const { Icon } = describeTool(group.steps[0].trace.name)
   return <div className="sl-actions__phase" data-state={group.status}>
     <button type="button" aria-expanded={open} onClick={() => setChoice(!open)}>
-      <Icon size={16} aria-hidden="true" />
-      <span>{actionLabel(group)}</span>
+      {running
+        ? <LoaderCircle size={16} className="motion-safe:animate-spin" aria-hidden="true" />
+        : <Icon size={16} aria-hidden="true" />}
+      <span>{actionLabel(group, ticking ? now : undefined)}</span>
       <ChevronDown size={14} aria-hidden="true" />
     </button>
     {open && <div className="sl-actions__steps">{group.steps.map(step =>
@@ -64,18 +74,28 @@ const problemLabels = { failed: '失败', denied: '未获授权', uncertain: '�
 
 function ToolStep({ step, reply, sessionId, advanced }: GroupProps & { step: ActionStep; reply: ChatMsg }) {
   const [open, setOpen] = useState(false)
-  const { trace, ordinal, active, target } = step
+  const { trace, ordinal, active, target, command } = step
   const { Icon, label } = describeTool(trace.name)
   const outcome = trace.outcome
   const problem = outcome && outcome !== 'done' ? problemLabels[outcome] : ''
   const text = active ? '正在' + label : problem ? label + ' · ' + problem : outcome === 'done' ? '已' + label : label
-  const row = <><Icon size={15} aria-hidden="true" /><span>{text}{target && <em>{target}</em>}</span></>
+  const isCommand = trace.name === 'run_command' && !!command
+  const expandable = advanced || isCommand
+  const row = <><Icon size={15} aria-hidden="true" /><span>
+    <span className="sl-actions__step-label">{text}</span>
+    {target && (isCommand ? <code className="sl-actions__cmd">{target}</code> : <em>{target}</em>)}
+  </span></>
   return <div className={'sl-progress__tool' + (active ? ' is-active' : '') + (problem ? ' is-problem' : '')}>
-    {advanced ? <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+    {expandable ? <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
       {row}<ChevronRight size={13} aria-hidden="true" />
     </button> : <div className="sl-actions__step">{row}</div>}
-    {advanced && open && <ToolDetails step={trace} sessionId={sessionId} messageId={reply.id} index={ordinal}
-      pending={!!reply.streaming} running={!!active} />}
+    {open && (advanced
+      ? <ToolDetails step={trace} sessionId={sessionId} messageId={reply.id} index={ordinal}
+          pending={!!reply.streaming} running={!!active} />
+      : isCommand && <div className="sl-progress__detail">
+          <div><span>执行命令</span></div>
+          <pre className="scrollbar-slim">{command}</pre>
+        </div>)}
   </div>
 }
 

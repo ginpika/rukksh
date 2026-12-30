@@ -45,6 +45,7 @@ type CreateKind = 'agent' | 'group' | 'project'
 
 type Props = {
   sidebarView: SidebarView
+  delayHeadActions?: boolean
   mainAgent: MaPeer | null
   agents: MaPeer[]
   groups: GroupView[]
@@ -416,6 +417,7 @@ function ProjectSessionRow({
 /** The sidebar supports both Agent view (Agents + Group Chats) and Codex-style Project view. */
 export default function AgentSidebar({
   sidebarView,
+  delayHeadActions,
   mainAgent,
   agents,
   groups,
@@ -711,7 +713,7 @@ export default function AgentSidebar({
           <X size={18} />
         </button>
       )}
-      <div className="sl-agents__head-actions">
+      <div className={`sl-agents__head-actions${delayHeadActions ? ' is-waiting' : ''}`}>
         <ViewMenu
           key={`view-${narrow ? 'drawer' : 'sidebar'}-full`}
           sidebarView={sidebarView}

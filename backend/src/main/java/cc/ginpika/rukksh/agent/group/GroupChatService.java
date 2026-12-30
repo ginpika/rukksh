@@ -578,7 +578,8 @@ public class GroupChatService implements AgentActivitySource {
         String actorId = UserScope.get();
         return new AgentRuntime.ToolDispatch() {
             @Override
-            public String run(JsonNode call) {
+            public String run(JsonNode originalCall) {
+                JsonNode call = cc.ginpika.rukksh.ai.core.tool.ToolPurpose.strip(originalCall);
                 String name = call.path("function").path("name").asText("");
                 if (!ToolRegistry.exposed(assembled.body(),name)) return ToolResult.denied("工具未加载或当前群聊不可用");
                 if (SpeakTool.handles(name)) {
@@ -650,8 +651,10 @@ public class GroupChatService implements AgentActivitySource {
             }
             String query = args.path("query").asText("");
             ArrayNode bodyTools = assembled.body().withArray("tools");
-            return toolRegistry.loadTools(bodyTools, ToolSurface.CHAT,
+            String loaded = toolRegistry.loadTools(bodyTools, ToolSurface.CHAT,
                     assembled.toolFilter(), names, query.isBlank() ? null : query.strip());
+            cc.ginpika.rukksh.ai.core.tool.ToolPurpose.attach(bodyTools);
+            return loaded;
         } catch (Exception e) {
             return "load_tools 失败：" + e.getMessage();
         }

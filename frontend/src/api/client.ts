@@ -176,6 +176,12 @@ export type TraceSegment = {
   result?: string
   /** 本轮开始到最终正文首段的耗时，仅末段有值。 */
   progressMs?: number
+  /** 工具执行所属阶段的公开目的（由框架从执行类工具参数中提取并隔离）。 */
+  purpose?: string | null
+  /** 工具开始执行的时间戳（毫秒），供运行中实时计秒与并行分组耗时计算。 */
+  startedAtMs?: number | null
+  /** 工具实际执行耗时（毫秒，单调时钟）。 */
+  durationMs?: number | null
   type: 'reasoning' | 'tool'
   text: string | null
   name: string | null
@@ -256,8 +262,20 @@ export type ChatStreamHandlers = {
 export type SteerMessage = { messageId: number; input: string }
 export type InterimReply = { messageId: number; content: string; kind?: 'steer_reply' | 'progress' }
 export type ChatStreamReset = { reasoning: string; trace: TraceSegment[] }
-export type ChatToolCall = { name: string; args: string; round?: number; callId?: string }
-export type ChatToolResult = { callId: string; result: string; outcome?: TraceSegment['outcome'] }
+export type ChatToolCall = {
+  name: string
+  args: string
+  round?: number
+  callId?: string
+  purpose?: string | null
+  startedAtMs?: number | null
+}
+export type ChatToolResult = {
+  callId: string
+  result: string
+  outcome?: TraceSegment['outcome']
+  durationMs?: number | null
+}
 export type ChatToolActivity = { callId: string; name: string; target: string | null }
 export type ChatToolActivityEvent = ChatToolActivity & { running: boolean }
 

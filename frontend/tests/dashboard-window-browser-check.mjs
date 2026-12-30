@@ -347,11 +347,11 @@ try {
   assert.equal(await win.getByRole('link', { name: '群聊', exact: true }).count(), 0)
   assert.equal(await win.getByRole('link', { name: '系统', exact: true }).count(), 0)
 
-  // Verify default floating window geometry (~60% width x ~80% height, centered, dark translucent backdrop).
+  // Verify default floating window geometry (~75% width x ~80% height, centered, dark translucent backdrop).
   await win.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
   const box = await win.boundingBox()
   assert.ok(box, 'internal window must have visible bounds')
-  assert.ok(Math.abs(box.width - 1440 * 0.6) <= 4, `expected ~60% width, got ${box.width}`)
+  assert.ok(Math.abs(box.width - 1440 * 0.75) <= 4, `expected ~75% width, got ${box.width}`)
   assert.ok(Math.abs(box.height - 920 * 0.8) <= 4, `expected ~80% height, got ${box.height}`)
   assert.ok(Math.abs((box.x + box.width / 2) - 720) <= 2, 'window must be horizontally centered')
   assert.ok(Math.abs((box.y + box.height / 2) - 460) <= 2, 'window must be vertically centered')

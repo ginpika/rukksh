@@ -220,12 +220,22 @@ public class ChatController {
 
         @Override
         public synchronized void tool(String callId, String name, String args) {
-            send("tool", live.tool(run, callId, name, args));
+            tool(callId, name, args, null, null);
+        }
+
+        @Override
+        public synchronized void tool(String callId, String name, String args, String purpose, Long startedAtMs) {
+            send("tool", live.tool(run, callId, name, args, purpose, startedAtMs));
         }
 
         @Override
         public synchronized void toolResult(String callId, String result, String outcome) {
-            var event = new ChatDtos.ToolResult(callId, result, outcome);
+            toolResult(callId, result, outcome, null);
+        }
+
+        @Override
+        public synchronized void toolResult(String callId, String result, String outcome, Long durationMs) {
+            var event = new ChatDtos.ToolResult(callId, result, outcome, durationMs);
             live.toolResult(run, event);
             send("tool_result", event);
         }

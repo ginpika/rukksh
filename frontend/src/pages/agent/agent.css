@@ -612,7 +612,7 @@
   display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0; border: 0;
   color: var(--sl-muted); background: transparent; text-align: left; font-size: 14px; line-height: 1.65;
 }
-.sl-actions__phase > button { min-height: 26px; font-weight: 500; }
+.sl-actions__phase > button { min-height: 26px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .sl-actions__phase > button span { overflow-wrap: anywhere; }
 .sl-actions__phase > button svg { flex: none; }
 .sl-actions__phase > button svg:last-child { margin-left: -4px; transform: rotate(-90deg); }
@@ -626,6 +626,15 @@
   padding-left: 16px; border-left: 1px solid var(--sl-line-strong);
 }
 .sl-actions__step { min-height: 24px; font-size: 13px; }
-.sl-actions__step span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sl-progress__tool em { margin-left: 6px; font-style: normal; }
+.sl-progress__tool > button > span,
+.sl-actions__step > span {
+  display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.sl-actions__step-label { flex: none; }
+.sl-actions__cmd {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--sl-muted);
+}
+.sl-progress__tool em { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sl-progress__tool button em { text-decoration: underline; text-underline-offset: 3px; }

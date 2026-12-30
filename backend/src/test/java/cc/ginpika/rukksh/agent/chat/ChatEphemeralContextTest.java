@@ -377,10 +377,11 @@ class ChatEphemeralContextTest {
             assertTrue(body.path("messages").toString().contains("自主调用 speak"));
             assertTrue(ToolRegistry.exposed(body, "express"));
             var response = toolCall("a", "speak", om.createObjectNode().put("text", "先看日志")
-                    .put("purpose", "排查设备连接问题").put("expression", "curious"));
+                    .put("expression", "curious"));
             var batch = (com.fasterxml.jackson.databind.node.ArrayNode) response.message().path("tool_calls");
             batch.add(toolCall("face", "express", om.createObjectNode().put("expression", "happy")).message().path("tool_calls").get(0));
-            batch.add(toolCall("b", ClientEnvironmentTool.NAME, om.createObjectNode()).message().path("tool_calls").get(0));
+            batch.add(toolCall("b", ClientEnvironmentTool.NAME, om.createObjectNode().put("purpose", "排查设备连接问题"))
+                    .message().path("tool_calls").get(0));
             batch.add(toolCall("c", "speak", om.createObjectNode().put("text", "接着核对配置")).message().path("tool_calls").get(0));
             return response;
         }).thenAnswer(inv -> {
@@ -399,8 +400,11 @@ class ChatEphemeralContextTest {
         assertEquals(4, rows.size());
         assertEquals("progress", rows.get(1).kind());
         var trace = ChatTraceCodec.readTrace(om, rows.getLast().trace());
-        assertEquals("排查设备连接问题", om.readTree(trace.getFirst().args()).path("purpose").asText());
         assertEquals("done", trace.getFirst().outcome());
+        assertEquals("排查设备连接问题", trace.get(1).purpose());
+        assertFalse(trace.get(1).args().contains("purpose"));
+        assertNotNull(trace.get(1).startedAtMs());
+        assertNotNull(trace.get(1).durationMs());
         assertNull(trace.get(1).result());
         assertFalse(rows.getLast().toolRounds().contains("express"));
         assertFalse(rows.getLast().toolRounds().contains("curious"));
@@ -464,13 +468,36 @@ class ChatEphemeralContextTest {
     }
 
     @Test
-    void invalidPurposesCannotBecomePublicActivityTitles() {
+    void speakRejectsPurposeAndToolPurposeValidatesAndStripsBusinessArgs() {
+        var speakWithPurpose = toolCall("s", "speak",
+                om.createObjectNode().put("text", "进展").put("purpose", "检查目录")).message().path("tool_calls").get(0);
+        assertEquals(ToolResult.Status.FAILED, SpeakTool.send(om, speakWithPurpose,
+                (text, face) -> fail("unexpected delivery")).status());
+
         for (String purpose : List.of(" ", "命令\n参数", "长".repeat(49))) {
-            var args = om.createObjectNode().put("text", "进展").put("purpose", purpose);
-            var call = toolCall("a", "speak", args).message().path("tool_calls").get(0);
-            assertEquals(ToolResult.Status.FAILED, SpeakTool.send(om, call,
-                    (text, face) -> fail("unexpected delivery")).status());
+            assertNull(cc.ginpika.rukksh.ai.core.tool.ToolPurpose.sanitize(purpose));
         }
+        assertEquals("检查本地工作目录", cc.ginpika.rukksh.ai.core.tool.ToolPurpose.sanitize("  检查本地工作目录  "));
+        assertTrue(cc.ginpika.rukksh.ai.core.tool.ToolPurpose.isContinuation("继续"));
+        assertTrue(cc.ginpika.rukksh.ai.core.tool.ToolPurpose.isContinuation("继续。"));
+        assertTrue(cc.ginpika.rukksh.ai.core.tool.ToolPurpose.isContinuation("Continue"));
+
+        var schemas = om.createArrayNode();
+        schemas.add(new RunCommandTool().schema(om));
+        schemas.add(new SpeakTool().schema(om));
+        schemas.add(new ExpressTool().schema(om));
+        cc.ginpika.rukksh.ai.core.tool.ToolPurpose.attach(schemas);
+        assertTrue(schemas.get(0).path("function").path("parameters").path("properties").has("purpose"));
+        assertFalse(schemas.get(1).path("function").path("parameters").path("properties").has("purpose"));
+        assertFalse(schemas.get(2).path("function").path("parameters").path("properties").has("purpose"));
+
+        var cmdCall = toolCall("r", "run_command",
+                om.createObjectNode().put("target", "local").put("command", "cd /tmp && ls").put("purpose", "检查目录"))
+                .message().path("tool_calls").get(0);
+        assertEquals("检查目录", cc.ginpika.rukksh.ai.core.tool.ToolPurpose.extract(cmdCall));
+        var stripped = cc.ginpika.rukksh.ai.core.tool.ToolPurpose.strip(cmdCall);
+        assertFalse(stripped.path("function").path("arguments").asText().contains("purpose"));
+        assertTrue(stripped.path("function").path("arguments").asText().contains("cd /tmp && ls"));
     }
 
     @Test

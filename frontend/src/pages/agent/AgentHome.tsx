@@ -187,6 +187,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   const [renamingSession, setRenamingSession] = useState<SessionItem | null>(null)
   const [busySessionIds, setBusySessionIds] = useState<Set<string>>(() => new Set())
   const [sidebarView, setSidebarView] = useState<SidebarView>(() => readSidebarView())
+  const [waitingHeadReveal, setWaitingHeadReveal] = useState(false)
   const [groupModal, setGroupModal] = useState<null | { mode: 'create'; defaultProject: string } | { mode: 'edit'; group: GroupView }>(null)
   const [settings, setSettings] = useState<SettingsView | null>(null)
   const [settingsLoading, setSettingsLoading] = useState(true)
@@ -617,6 +618,8 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   }, [closeReader, selectIdentity, rememberPreferences, restorePreferences, randomizeSlogan, setNewOptions])
 
   const handleChangeSidebarView = useCallback((next: SidebarView) => {
+    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    setWaitingHeadReveal(sidebarView === 'agent-minimal' && next !== 'agent-minimal' && sidebarOpen && !narrow && !reducedMotion)
     setSidebarView(next)
     writeSidebarView(next)
     setHistoryOpen(false)
@@ -627,7 +630,13 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
       window.localStorage.removeItem(LAST_GROUP_KEY)
       clearHomeHashQuery()
     }
-  }, [activeMode])
+  }, [activeMode, narrow, sidebarOpen, sidebarView])
+
+  useEffect(() => {
+    if (!waitingHeadReveal) return
+    const timer = window.setTimeout(() => setWaitingHeadReveal(false), 320)
+    return () => window.clearTimeout(timer)
+  }, [waitingHeadReveal])
 
   const selectAgent = useCallback((id: string | null) => {
     if (creatingRef.current) return
@@ -1434,9 +1443,23 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   return (
     <div className={`rukksh-surface sl-chat${sidebarOpen ? ' is-sidebar-open' : ''}${sidebarView === 'agent-minimal' ? ' is-sidebar-minimal' : ''}${activeMode === 'agent' && empty ? ' is-welcome' : ''}`}>
       {narrow && sidebarOpen && <button type="button" className="sl-chat__scrim" tabIndex={-1} aria-label="关闭会话列表" onClick={closeSidebar} />}
-      <aside className="sl-chat__side" id="rukksh-history" ref={sideRef} inert={!sidebarOpen || reader !== null} aria-label="会话导航" role={narrow && sidebarOpen ? 'dialog' : undefined} aria-modal={narrow && sidebarOpen ? true : undefined}>
+      <aside
+        className="sl-chat__side"
+        id="rukksh-history"
+        ref={sideRef}
+        inert={!sidebarOpen || reader !== null}
+        aria-label="会话导航"
+        role={narrow && sidebarOpen ? 'dialog' : undefined}
+        aria-modal={narrow && sidebarOpen ? true : undefined}
+        onTransitionEnd={event => {
+          if (waitingHeadReveal && event.target === sideRef.current && event.propertyName === 'width') {
+            setWaitingHeadReveal(false)
+          }
+        }}
+      >
         <AgentSidebar
           sidebarView={sidebarView}
+          delayHeadActions={waitingHeadReveal}
           mainAgent={mainAgent}
           agents={peers.filter(peer => peer.id !== CORE_AGENT_ID)}
           groups={groupChats.groups}

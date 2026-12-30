@@ -191,10 +191,6 @@ public class SiteSettingsService {
         SiteView site = view();
         String name = site.name();
         String shortName = truncateCodePoints(name, SHORT_NAME_MAX_LENGTH);
-        String tagline = branding.tagline();
-        String description = (tagline != null && !tagline.isBlank())
-                ? name + " · " + tagline
-                : name;
         String maskable192 = site.customIcon()
                 ? "/api/site/icon/maskable/192?v=" + site.iconVersion()
                 : "/icon-maskable-192x192.png";
@@ -206,7 +202,7 @@ public class SiteSettingsService {
         manifest.put("id", "/");
         manifest.put("name", name);
         manifest.put("short_name", shortName);
-        manifest.put("description", description);
+        manifest.put("description", name);
         manifest.put("start_url", "/");
         manifest.put("scope", "/");
         manifest.put("display", "standalone");

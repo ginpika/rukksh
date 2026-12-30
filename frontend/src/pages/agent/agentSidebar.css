@@ -20,7 +20,12 @@
 }
 .sl-agents__close { width: 24px; height: 36px; border: 0; border-radius: 6px; background: transparent; color: var(--sl-muted); }
 .sl-agents__close:hover { background: var(--sl-hover); color: var(--sl-fg); }
-.sl-agents__head-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.sl-agents__head-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; opacity: 1; transition: opacity 160ms ease; }
+.sl-agents__head-actions.is-waiting { opacity: 0; pointer-events: none; transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .sl-agents__head-actions { transition: none; }
+  .sl-agents__head-actions.is-waiting { opacity: 1; pointer-events: auto; }
+}
 .sl-agents__round { width: 36px; height: 36px; border: 1px solid var(--sl-line); border-radius: 50%; background: var(--sl-panel); }
 .sl-agents__round:hover, .sl-agents__round[aria-expanded='true'] { color: var(--sl-fg); background: var(--sl-hover); border-color: var(--sl-line-strong); }
 .rukksh-surface .sl-agents__round:focus-visible {

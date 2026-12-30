@@ -109,7 +109,7 @@ class ChatCompactionServiceTest {
         ArrayNode msgs = (ArrayNode) fitted.body().path("messages");
 
         assertEquals("system", msgs.get(0).path("role").asText());
-        assertEquals("固定系统指令", msgs.get(0).path("content").asText());
+        assertTrue(msgs.get(0).path("content").asText().startsWith("固定系统指令"));
         // 压缩摘要紧跟静态 system（在未压缩历史第4、5轮之前），确保同 Epoch 内前缀恒定
         assertTrue(msgs.get(1).path("content").asText().contains("D1/D2/D3"));
         String all = msgs.toString();

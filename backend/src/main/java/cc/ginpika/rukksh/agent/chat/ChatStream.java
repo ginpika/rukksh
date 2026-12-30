@@ -32,11 +32,19 @@ public interface ChatStream {
         tool(name, args);
     }
 
+    default void tool(String callId, String name, String args, String purpose, Long startedAtMs) {
+        tool(callId, name, args);
+    }
+
     default void toolResult(String callId, String result) {
     }
 
     default void toolResult(String callId, String result, String outcome) {
         toolResult(callId, result);
+    }
+
+    default void toolResult(String callId, String result, String outcome, Long durationMs) {
+        toolResult(callId, result, outcome);
     }
 
     /** 一次工具执行已经开始，或者已经退出执行。target 仅含适合界面展示的参数。 */

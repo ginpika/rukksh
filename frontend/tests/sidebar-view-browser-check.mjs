@@ -335,7 +335,7 @@ try {
         window.dispatchEvent(new Event('resize'))
       })
       await page.locator('.df--fullscreen').waitFor()
-      await checkRail(84, 14)
+      await checkRail(98, 48)
       // WebKit sends its final resize while the native window still reports fullscreen.
       await page.evaluate(() => {
         window.dispatchEvent(new Event('resize'))
