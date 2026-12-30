@@ -4,7 +4,7 @@
 
 # Rukksh
 
-*An ongoing experiment in building an AI agent that learns, remembers, and works alongside me.*
+*An experimental project to build an AI agent that continuously learns, remembers, and iterates on itself to assist in my daily life.*
 
 [![GitHub Release](https://img.shields.io/github/v/release/ginpika/rukksh?display_name=release&label=release)](https://github.com/ginpika/rukksh/releases/latest)
 [![Docker build and verify](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml)
@@ -12,40 +12,34 @@
 
 **English** · [简体中文](./README-zh-CN.md)
 
-[Why Rukksh?](#why-rukksh) · [Clients](#clients) · [Quick start](#quick-start) · [Build from source](#build-from-source)
+[Why Rukksh?](#why-rukksh) · [Quick start](#quick-start)
 
 </div>
 
 ## Why Rukksh?
 
-I started Rukksh because I wanted to build and maintain my own version of Codex. Along the way, I became curious about a few questions.
+Codex is great, and Antigravity is a good ADE too, but as commercial software they can't offer 100% white-box **interpretability** into the AI.
 
-- How do you build an AI agent from scratch?
-- How can knowledge graphs help agents connect what they know?
-- What should an agent remember, and what should it forget?
-- How can an agent learn from experience and become more useful over time?
+I want to know how AI actually thinks—just out of curiosity. Why not write one myself? And I really want to build one anyway.
 
-Rukksh is where I explore these questions, build things, break things, and learn by doing.
+- How to build an AI agent from scratch, and what its architecture looks like
+- How changes in context architecture and prompts affect an agent
+- Analyzing the results of those changes across the full Request to Response pipeline
+- Having explored knowledge graphs before, whether a graph-centered, multi-structure (fundamentally text-based) memory architecture is more helpful for AI
+- How to use an AI Memory + Agent architecture to build—or simulate—silicon-based life
+- How to build better AI tools to improve efficiency in life and work
+- And much more...
+
+This project lets me freely explore these questions—Rukksh is the result.
 
 ## Quick start
 
 With Docker installed, run the prebuilt image.
 
 ```sh
-docker run -d --name rukksh --init --restart unless-stopped --shm-size 256m \
-  -p 127.0.0.1:18081:18081 -v rukksh-data:/data ghcr.io/ginpika/rukksh:latest
+docker run -d --name rukksh \
+  -p 18081:18081 \
+  -v rukksh-data:/data ghcr.io/ginpika/rukksh:latest
 ```
 
-Open [localhost:18081](http://localhost:18081) and go to **Settings → Models** (设置 → 大模型). Add your model endpoint, test the connection, and set the model as the default.
-
-## Build from source
-
-You'll need Git, Docker, and Docker Compose 2.24.0 or later.
-
-```sh
-git clone https://github.com/ginpika/rukksh.git
-cd rukksh
-RUKKSH_HOST_PORT=127.0.0.1:18081 docker compose up -d --build
-```
-
-Open [localhost:18081](http://localhost:18081) and configure your model as in [Quick start](#quick-start).
+Open [localhost:18081](http://localhost:18081), go to system settings, add a model endpoint, test the connection, and set that model as the default.
