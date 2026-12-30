@@ -1,9 +1,12 @@
 //! macOS 菜单沿用 Tauri 的原生命令、快捷键和系统窗口/帮助菜单标识。
 use objc2_foundation::{ns_string, NSArray, NSBundle, NSString};
 use tauri::menu::{
-    AboutMetadata, Menu, PredefinedMenuItem as Item, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
+    Menu, MenuItem, MenuItemKind, PredefinedMenuItem as Item, Submenu, HELP_SUBMENU_ID,
+    WINDOW_SUBMENU_ID,
 };
 use tauri::{AppHandle, Wry};
+
+pub const ABOUT_MENU_ID: &str = "app-about";
 
 // 与 Info.plist 声明的语言一致。开发模式没有 .app，也交给系统匹配地区、文字和语言顺序。
 fn preferred_language(preferences: Option<&NSArray<NSString>>) -> String {
@@ -19,10 +22,26 @@ fn preferred_language(preferences: Option<&NSArray<NSString>>) -> String {
 }
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let package = app.package_info();
+    let name = &package.name;
     let traditional = match preferred_language(None).as_str() {
         "zh-Hans" => false,
         "zh-Hant" => true,
-        _ => return Menu::default(app),
+        _ => {
+            let menu = Menu::default(app)?;
+            if let Some(MenuItemKind::Submenu(app_submenu)) = menu.items()?.into_iter().next() {
+                let about_item = MenuItem::with_id(
+                    app,
+                    ABOUT_MENU_ID,
+                    format!("About {name}"),
+                    true,
+                    None::<&str>,
+                )?;
+                let _ = app_submenu.remove_at(0)?;
+                app_submenu.insert(&about_item, 0)?;
+            }
+            return Ok(menu);
+        }
     };
     let label = |simplified: &'static str, traditional_text: &'static str| {
         if traditional {
@@ -31,31 +50,20 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             simplified
         }
     };
-    let package = app.package_info();
-    let name = &package.name;
-    let about = AboutMetadata {
-        name: Some(name.clone()),
-        version: Some(package.version.to_string()),
-        copyright: app.config().bundle.copyright.clone(),
-        authors: app
-            .config()
-            .bundle
-            .publisher
-            .clone()
-            .map(|publisher| vec![publisher]),
-        ..Default::default()
-    };
+    let about_item = MenuItem::with_id(
+        app,
+        ABOUT_MENU_ID,
+        format!("{} {name}", label("关于", "關於")),
+        true,
+        None::<&str>,
+    )?;
     let close = label("关闭窗口", "關閉視窗");
     let app_menu = Submenu::with_items(
         app,
         name,
         true,
         &[
-            &Item::about(
-                app,
-                Some(&format!("{} {name}", label("关于", "關於"))),
-                Some(about),
-            )?,
+            &about_item,
             &Item::separator(app)?,
             &Item::services(app, Some(label("服务", "服務")))?,
             &Item::separator(app)?,

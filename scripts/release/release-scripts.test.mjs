@@ -95,3 +95,20 @@ test('desktop Entitlements.plist and tauri.conf.json macOS bundle config are ali
     assert.ok(entitlements.includes(key), `Entitlements.plist 缺少 ${key}`)
   }
 })
+
+test('package-macos.sh merges runtime assembly and replaces desktop/assemble-runtime.sh', () => {
+  assert.equal(fs.existsSync(path.join(rootDir, 'desktop/assemble-runtime.sh')), false)
+  const script = fs.readFileSync(path.join(rootDir, 'scripts/release/package-macos.sh'), 'utf8')
+  for (const flag of [
+    '--assemble-only',
+    '--skip-runtime',
+    '--skip-frontend',
+    '--skip-jre',
+    '--backend-jar',
+    '--release-label',
+    '--commit',
+    '--release-date',
+  ]) {
+    assert.ok(script.includes(flag), `package-macos.sh 缺少选项 ${flag}`)
+  }
+})

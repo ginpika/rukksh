@@ -10,7 +10,7 @@
 ```bash
 npm --prefix frontend ci
 npm --prefix desktop ci
-bash desktop/assemble-runtime.sh
+bash scripts/release/package-macos.sh --assemble-only
 cd desktop
 npm run dev
 ```
@@ -29,14 +29,14 @@ export JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
 产物位于 `desktop/runtime/<slug>-backend.jar` 和 `desktop/runtime/jre/bin/java`。
 JRE 与操作系统、CPU 架构绑定，需要在目标平台分别组装。
 
-日常更新可以在 `desktop/` 目录执行：
+日常更新可以在仓库根目录执行：
 
 ```bash
 # 仅后端变化：复用前端产物和 JRE
-bash assemble-runtime.sh --skip-frontend --skip-jre
+bash scripts/release/package-macos.sh --assemble-only --skip-frontend --skip-jre
 
 # 前端、后端变化：重新构建，复用 JRE
-bash assemble-runtime.sh --skip-jre
+bash scripts/release/package-macos.sh --assemble-only --skip-jre
 ```
 
 切换 JDK 或调整模块集后，去掉 `--skip-jre` 重新生成运行时。

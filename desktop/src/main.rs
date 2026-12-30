@@ -30,6 +30,8 @@ mod config;
 mod hostid;
 mod local_workspace;
 #[cfg(target_os = "macos")]
+mod mac_about;
+#[cfg(target_os = "macos")]
 mod mac_context_menu;
 #[cfg(target_os = "macos")]
 mod mac_menu;
@@ -865,7 +867,11 @@ fn main() {
     }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(mac_menu::build);
+    let builder = builder.menu(mac_menu::build).on_menu_event(|app, event| {
+        if event.id().as_ref() == mac_menu::ABOUT_MENU_ID {
+            mac_about::show(app);
+        }
+    });
     builder
         // 单实例必须最先注册：本机后端含 SQLite(WAL) 与进程内心跳/圆桌状态，不能双开
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {

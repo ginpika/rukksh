@@ -55,8 +55,8 @@ const todoItems = [
 const terminalTargets = [
   {
     id: 'ws-local', name: '本机工作台', kind: 'local', enabled: true,
-    workdir: '/Users/yuzhou/rukksh', timeoutMs: 30000, maxOutput: 65536,
-    allowPatterns: ['^git status', '^npm test'], denyPatterns: ['rm -rf'], writePaths: ['/Users/yuzhou/rukksh'],
+    workdir: '/srv/workspaces/rukksh', timeoutMs: 30000, maxOutput: 65536,
+    allowPatterns: ['^git status', '^npm test'], denyPatterns: ['rm -rf'], writePaths: ['/srv/workspaces/rukksh'],
     dockerHost: null, hostWorkdir: null, image: null, container: null,
     sshHost: null, sshPort: null, sshUser: null, authKind: null, keyPath: null, hasSecret: false,
     note: '本地开发环境',
@@ -65,7 +65,7 @@ const terminalTargets = [
     id: 'ws-docker', name: '构建容器', kind: 'docker', enabled: true,
     workdir: '/workspace', timeoutMs: 60000, maxOutput: 65536,
     allowPatterns: [], denyPatterns: [], writePaths: [],
-    dockerHost: null, hostWorkdir: '/Users/yuzhou/rukksh', image: 'ubuntu:24.04', container: 'rukksh-build',
+    dockerHost: null, hostWorkdir: '/srv/workspaces/rukksh', image: 'ubuntu:24.04', container: 'rukksh-build',
     sshHost: null, sshPort: null, sshUser: null, authKind: null, keyPath: null, hasSecret: false,
     note: '用于隔离构建与测试',
   },
@@ -136,7 +136,7 @@ async function setupRoutes(context) {
       try { return await route.fulfill({ path: file }) } catch { return route.fulfill({ status: 404, body: '' }) }
     }
     const json = data => route.fulfill({ json: data })
-    if (p === '/api/auth/me') return json({ id: 'u1', username: 'yuzhou', nickname: '于舟', role: 'admin' })
+    if (p === '/api/auth/me') return json({ id: 'u1', username: 'demo', nickname: '演示用户', role: 'admin' })
     if (p === '/api/health') return json({ status: 'ok' })
     if (p.endsWith('/stream') || p.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': keepalive\n\n' })
     if (p === '/api/web/browser/live') return json([])
@@ -171,7 +171,7 @@ async function setupRoutes(context) {
     if (p === '/api/projects') return json([project])
     if (p === '/api/projects/workspace-bindings') return json([])
     if (p === '/api/projects/workspaces') return json([
-      { id: 'ws-local', name: '本机工作台', kind: 'local', enabled: true, workdir: '/Users/yuzhou/rukksh' },
+      { id: 'ws-local', name: '本机工作台', kind: 'local', enabled: true, workdir: '/srv/workspaces/rukksh' },
       { id: 'ws-docker', name: '构建容器', kind: 'docker', enabled: true, workdir: '/workspace' },
     ])
     if (p === '/api/todos/overview') return json({

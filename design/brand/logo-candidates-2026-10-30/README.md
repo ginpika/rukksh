@@ -4,16 +4,12 @@
 
 本轮确认的两种基底：**graphite 黑色**（首轮 A）与 **yellow 黄色**（首轮 C，用户随后澄清选择黄色）。青绿色不属于本次交付。
 
-## 文件
+## 当前保留文件
 
-- `bases/`：两张获选基底 PNG，保留生成原图尺寸与透明通道。
-- `generated/`：黑色、黄色各三种底形的生成原图：圆形 circle、浅冰蓝圆角方形 rounded-square、macOS 白底圆角 macos-white。
-- `png/`：六种候选的 1024 × 1024 PNG 导出。
-- `macos/`：两种白底 macOS 候选的 .icns 文件及 .iconset 多尺寸源图。
-- `prompts.md`：完整生成提示词。图像使用内置 image_gen 生成；sips / iconutil 仅用于尺寸导出和格式打包。
-- `export-icons.mjs`：在 macOS 执行 `node export-icons.mjs` 可由本目录 generated 原图重新导出 PNG、iconset 与 icns。
+- `png/rukksh-graphite-macos-white-1024.png`：已定稿的 Logo 源文件，`README.md` / `README-zh-CN.md` 直接引用此文件，桌面端图标由 Tauri CLI 据此生成至 `desktop/icons/`。
+- `prompts.md`：生成提示词记录。
 
-桌面客户端已选用 `png/rukksh-graphite-macos-white-1024.png`，通过 Tauri CLI 生成并接入 `desktop/icons/` 的 PNG、macOS ICNS 和 Windows ICO / Appx 图标，用于 macOS Dock 与 Windows 任务栏及安装包。其余文件保留为候选；`frontend/public` 的图标尚未调整。
+> 为控制仓库体积，其余未选用的候选原图、`.iconset`、重复 `.icns`、早期 `starter/` 草稿、导出脚本及含本机生成路径的 `provenance.json` 已从工作树移除，如需追溯可在 Git 历史中找回。
 
 ## macOS 说明
 

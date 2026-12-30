@@ -106,7 +106,7 @@ try {
         try { return await route.fulfill({ path: file }) } catch { return route.fulfill({ status: 404, body: '' }) }
       }
       const json = data => route.fulfill({ json: data })
-      if (p === '/api/auth/me') return json({ id: 'u1', username: 'yuzhou', nickname: '于舟', role: 'admin' })
+      if (p === '/api/auth/me') return json({ id: 'u1', username: 'demo', nickname: '演示用户', role: 'admin' })
       if (p === '/api/events/stream' || p === '/api/web/browser/stream') return route.fulfill({ contentType: 'text/event-stream', body: '' })
       if (p === '/api/web/browser/live') return json([])
       if (p === '/api/settings') return json({ models: [], defaultModelId: 'env', embedding: { mode: 'llm' }, rerank: { mode: 'off' } })

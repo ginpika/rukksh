@@ -74,11 +74,11 @@ rukksh:
     server-url: ${SSO_SERVER_URL:}                    # hostid 生产地址，由使用者填入（§9-3）
     cookie-name: ${SSO_COOKIE_NAME:sso_token}
     token-ttl: 5m
-    # /api/admin/** 白名单（role=admin 恒放行；空表时仅 SSO 关闭的 dev 可用）
-    admin-usernames: [ginpika]
+    # /api/admin/** 白名单（逗号分隔；role=admin 恒放行；空表时仅 SSO 关闭的 dev 可用）
+    admin-usernames: ${SSO_ADMIN_USERNAMES:}
     # 单人本地优先伙伴模式：开启 SSO 时默认仅允许 Owner/管理员账号登录，拒绝同 SSO 域其他账号
     single-owner-only: ${SSO_SINGLE_OWNER_ONLY:true}
-    owner-usernames: []
+    owner-usernames: ${SSO_OWNER_USERNAMES:}
   llm:
     base-url: ${LLM_BASE_URL:}                        # 带版本前缀，如 https://api.openai.com/v1
     api-key: ${LLM_API_KEY:}

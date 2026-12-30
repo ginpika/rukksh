@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# macOS 发布打包脚本：构建 Rukksh.app → 由内而外签名内置 JRE 与应用（支持正式 Developer ID 与 Ad-hoc 渐进模式）
-# → 运行时实测冒烟 → 打包标准拖拽安装 .dmg → 可选公证与装订 → 生成 SHA256 校验。
+# macOS 一体化打包脚本（含运行时组装）：
+# 品牌同步 → 前端构建 → 内含前端的后端 JAR → jlink JRE → 构建 Rukksh.app →
+# 由内而外签名内置 JRE 与应用（支持正式 Developer ID 与 Ad-hoc 渐进模式）→
+# 运行时实测冒烟 → 打包标准拖拽安装 .dmg → 可选公证与装订 → 生成 SHA256 校验。
 #
 # 用法：
-#   bash scripts/release/package-macos.sh [--arch arm64|x64] [--release-label v0.2.0] [--output-dir dist/release]
+#   bash scripts/release/package-macos.sh [选项]
+#   仅组装开发运行时（替代原 desktop/assemble-runtime.sh，macOS / Linux 均可）：
+#   bash scripts/release/package-macos.sh --assemble-only [--skip-frontend] [--skip-jre] [--backend-jar <path>]
 #
 # 可选环境变量（全部缺省时自动走 Ad-hoc 自签模式，零 Secrets 即可跑通）：
+#   JAVA_HOME                   显式指定 JDK 21+ 目录（缺省自动探测）
+#   RUKKSH_ABOUT_VERSION        关于面板版本号（可被 --release-label 覆盖）
+#   RUKKSH_ABOUT_COMMIT         关于面板提交号（可被 --commit 覆盖）
+#   RUKKSH_ABOUT_DATE           关于面板发布日期（可被 --release-date 覆盖）
 #   APPLE_SIGNING_IDENTITY      Developer ID Application 证书名（例如 "Developer ID Application: ... (TEAMID)"）
 #   APPLE_CERTIFICATE           Base64 编码的 .p12 证书（CI 自动导入临时钥匙串）
 #   APPLE_CERTIFICATE_PASSWORD  .p12 证书密码
@@ -19,36 +27,84 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 root_dir="$(cd -- "$script_dir/../.." && pwd)"
 desktop_dir="$root_dir/desktop"
+runtime_dir="$desktop_dir/runtime"
 entitlements="$desktop_dir/Entitlements.plist"
 
 arch=""
 release_label=""
+about_version="${RUKKSH_ABOUT_VERSION:-}"
+about_commit="${RUKKSH_ABOUT_COMMIT:-}"
+about_date="${RUKKSH_ABOUT_DATE:-}"
 expect_version=""
 output_dir="$root_dir/dist/release"
+skip_runtime=false
+skip_frontend=false
+skip_jre=false
+prebuilt_jar=""
+assemble_only=false
 skip_tauri_build=false
 skip_verify=false
 
 usage() {
     cat <<'EOF'
 用法：bash scripts/release/package-macos.sh [选项]
+
+运行时组装（默认随打包自动执行）：
+  --assemble-only           仅组装 desktop/runtime/（前端 + 后端 JAR + JRE），不构建 .app / .dmg
+  --skip-runtime            跳过运行时组装，直接复用已有 desktop/runtime/
+  --skip-frontend           复用已有 frontend/dist，仅重新打包后端 JAR（和 JRE）
+  --skip-jre                复用已有 desktop/runtime/jre，通常与 --skip-frontend 一起使用
+  --backend-jar <path>      复用已构建的含前端后端 fat JAR（跳过前端构建与 Maven 打包）
+
+打包与关于面板信息：
   --arch <arm64|x64>        目标架构（默认跟随当前主机架构）
-  --release-label <label>   产物文件名中的版本标签（如 v0.2.0，默认读取 desktop/tauri.conf.json）
+  --release-label <label>   产物文件名标签及关于面板版本号（如 v1.0-beta.2；默认取精确 git tag 或 tauri.conf.json）
+  --commit <hash>           关于面板提交号（默认取 git rev-parse --short=7 HEAD，也可设 RUKKSH_ABOUT_COMMIT）
+  --release-date <date>     关于面板发布日期（支持 YYYY-MM-DD 或中文日期，默认当天；也可设 RUKKSH_ABOUT_DATE）
   --expect-version <ver>    校验 /api/health 返回的版本号（可选）
   --output-dir <dir>        产物输出目录（默认 dist/release）
-  --skip-tauri-build        复用已有 target/<triple>/release/bundle/macos/*.app
+  --skip-tauri-build        复用已有 target/<triple>/release/bundle/macos/*.app（同时跳过运行时组装）
   --skip-verify             跳过运行时启动冒烟校验
   -h, --help                显示帮助
+
+组装运行时需要 Node/npm 和完整 JDK 21+（含 jlink），JAVA_HOME 可显式选择 JDK。
 EOF
+}
+
+format_cn_date() {
+    local raw="$1"
+    if [[ "$raw" =~ ^([0-9]{4})-0?([0-9]{1,2})-0?([0-9]{1,2})$ ]]; then
+        printf '%s 年 %s 月 %s 日' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+    else
+        printf '%s' "$raw"
+    fi
 }
 
 fail() { printf '[package-macos] 错误：%s\n' "$*" >&2; exit 1; }
 
 while (($# > 0)); do
     case "$1" in
+        --assemble-only) assemble_only=true;;
+        --skip-runtime) skip_runtime=true;;
+        --skip-frontend) skip_frontend=true;;
+        --skip-jre) skip_jre=true;;
+        --backend-jar)
+            shift
+            (($# > 0)) || fail "--backend-jar 缺少文件路径参数"
+            prebuilt_jar="$1"
+            ;;
+        --backend-jar=*)
+            prebuilt_jar="${1#--backend-jar=}"
+            [[ -n "$prebuilt_jar" ]] || fail "--backend-jar 缺少文件路径参数"
+            ;;
         --arch) shift; arch="${1:-}";;
         --arch=*) arch="${1#--arch=}";;
-        --release-label) shift; release_label="${1:-}";;
-        --release-label=*) release_label="${1#--release-label=}";;
+        --release-label) shift; release_label="${1:-}"; about_version="$release_label";;
+        --release-label=*) release_label="${1#--release-label=}"; about_version="$release_label";;
+        --commit) shift; about_commit="${1:-}";;
+        --commit=*) about_commit="${1#--commit=}";;
+        --release-date) shift; about_date="${1:-}";;
+        --release-date=*) about_date="${1#--release-date=}";;
         --expect-version) shift; expect_version="${1:-}";;
         --expect-version=*) expect_version="${1#--expect-version=}";;
         --output-dir) shift; output_dir="${1:-}";;
@@ -61,7 +117,157 @@ while (($# > 0)); do
     shift
 done
 
-[[ "$(uname -s)" == Darwin ]] || fail "本脚本仅支持在 macOS 上运行"
+if "$assemble_only" && "$skip_runtime"; then
+    fail "--assemble-only 与 --skip-runtime 不能同时使用"
+fi
+if "$assemble_only" && "$skip_tauri_build"; then
+    fail "--assemble-only 与 --skip-tauri-build 不能同时使用"
+fi
+if "$skip_tauri_build"; then
+    skip_runtime=true
+fi
+
+# 统一退出清理：同时覆盖 jlink 暂存目录、临时签名钥匙串与打包工作目录。
+staging_dir=""
+work_dir=""
+keychain_path=""
+original_keychains=()
+cleanup() {
+    if [[ -n "$staging_dir" && -d "$staging_dir" ]]; then
+        rm -rf -- "$staging_dir"
+    fi
+    if [[ -n "$keychain_path" && -f "$keychain_path" ]]; then
+        security delete-keychain "$keychain_path" >/dev/null 2>&1 || true
+        if ((${#original_keychains[@]} > 0)); then
+            security list-keychains -d user -s "${original_keychains[@]}" >/dev/null 2>&1 || true
+        fi
+    fi
+    if [[ -n "$work_dir" && -d "$work_dir" ]]; then
+        rm -rf -- "$work_dir"
+    fi
+}
+trap cleanup EXIT
+
+slug="$(node -e 'const b = require(process.argv[1]); if (!/^[a-z0-9][a-z0-9-]*$/.test(b.slug)) process.exit(1); process.stdout.write(b.slug)' "$root_dir/branding.json")"
+jar_name="$slug-backend.jar"
+brand_synced=false
+
+sync_brand_once() {
+    if ! "$brand_synced"; then
+        node "$root_dir/scripts/brand-sync.mjs"
+        brand_synced=true
+    fi
+}
+
+assemble_runtime() {
+    for tool in node npm; do
+        command -v "$tool" >/dev/null || fail "找不到 $tool，请先安装并加入 PATH"
+    done
+
+    # macOS 的 /usr/bin/java 可能只是系统入口；Homebrew JDK 不一定注册到 java_home。
+    # 显式 JAVA_HOME 优先，否则优先选择项目使用的 JDK 21。
+    if [[ -z "${JAVA_HOME:-}" && "$(uname -s)" == Darwin ]]; then
+        detected_jdk="$(/usr/libexec/java_home -F -v 21 2>/dev/null || true)"
+        if [[ -z "$detected_jdk" ]] && command -v brew >/dev/null; then
+            brew_jdk="$(brew --prefix openjdk@21 2>/dev/null || true)"
+            if [[ -n "$brew_jdk" && -x "$brew_jdk/libexec/openjdk.jdk/Contents/Home/bin/javac" ]]; then
+                detected_jdk="$brew_jdk/libexec/openjdk.jdk/Contents/Home"
+            fi
+        fi
+        if [[ -n "$detected_jdk" ]]; then export JAVA_HOME="$detected_jdk"; fi
+    fi
+    if [[ -n "${JAVA_HOME:-}" ]]; then
+        [[ -x "$JAVA_HOME/bin/java" && -x "$JAVA_HOME/bin/javac" ]] || fail "JAVA_HOME 不是有效的 JDK：$JAVA_HOME"
+        export PATH="$JAVA_HOME/bin:$PATH"
+    fi
+    command -v javac >/dev/null || fail "找不到 javac，请安装 JDK 21+ 或设置 JAVA_HOME"
+    local javac_version java_major
+    javac_version="$(javac -version 2>&1)"
+    java_major="$(printf '%s\n' "$javac_version" | awk '{split($2, v, "."); print v[1]}')"
+    [[ "$java_major" =~ ^[0-9]+$ ]] && (( java_major >= 21 )) || fail "需要 JDK 21+，当前为 ${javac_version}；请设置 JAVA_HOME"
+    printf '[package-macos]   使用 JDK：%s（%s）\n' "${JAVA_HOME:-PATH}" "$javac_version"
+
+    if ! "$skip_jre"; then
+        command -v jlink >/dev/null || fail "找不到 jlink，请使用完整 JDK"
+    elif [[ ! -x "$runtime_dir/jre/bin/java" ]]; then
+        fail "$runtime_dir/jre/bin/java 不存在，不能 --skip-jre；去掉该开关重跑"
+    fi
+
+    if [[ -n "$prebuilt_jar" ]]; then
+        [[ -f "$prebuilt_jar" && -s "$prebuilt_jar" ]] || fail "指定的 --backend-jar 不存在或为空：$prebuilt_jar"
+    elif "$skip_frontend" && [[ ! -f "$root_dir/frontend/dist/index.html" ]]; then
+        fail "frontend/dist 不存在，不能 --skip-frontend；去掉该开关重跑"
+    fi
+
+    sync_brand_once
+
+    local backend_jar backend_version
+    if [[ -n "$prebuilt_jar" ]]; then
+        printf '[package-macos]   [运行时 1/3] 复用预构建后端 JAR（跳过前端构建）\n'
+        printf '[package-macos]   [运行时 2/3] 复用预构建后端 JAR：%s\n' "$prebuilt_jar"
+        backend_jar="$prebuilt_jar"
+    else
+        if "$skip_frontend"; then
+            printf '[package-macos]   [运行时 1/3] 跳过前端构建（复用 frontend/dist）\n'
+        else
+            printf '[package-macos]   [运行时 1/3] 构建前端...\n'
+            npm --prefix "$root_dir/frontend" run build
+        fi
+
+        printf '[package-macos]   [运行时 2/3] 打包后端（-Pdesktop 会把前端产物拷进 JAR）...\n'
+        (
+            cd -- "$root_dir/backend"
+            # 仓库中的 mvnw 未设置可执行位，使用 sh 调用。
+            sh ./mvnw -q -B -Pdesktop -DskipTests package
+        )
+
+        # 由 pom.xml 的固定 version 得到本次构建产物，避免误取 target 中其他版本的旧 JAR。
+        backend_version="$(node -e 'const fs = require("node:fs"); const xml = fs.readFileSync(process.argv[1], "utf8").replace(/<parent>[\s\S]*?<\/parent>/, ""); const version = xml.match(/<version>([^<]+)<\/version>/)?.[1]; if (!version) process.exit(1); process.stdout.write(version)' "$root_dir/backend/pom.xml")"
+        backend_jar="$root_dir/backend/target/$slug-backend-$backend_version.jar"
+        [[ -f "$backend_jar" ]] || fail "打包后未找到 $backend_jar"
+    fi
+
+    mkdir -p -- "$runtime_dir"
+
+    if "$skip_jre"; then
+        printf '[package-macos]   [运行时 3/3] 跳过 jlink（保留 runtime/jre）\n'
+    else
+        printf '[package-macos]   [运行时 3/3] 生成 jlink 运行时...\n'
+        # 与 Windows 脚本保持相同模块集。先生成再替换，jlink 失败时保留旧运行时。
+        staging_dir="$(mktemp -d "$runtime_dir/.jlink.XXXXXX")"
+        local modules='java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.sql.rowset,java.transaction.xa,java.xml,java.xml.crypto,jdk.crypto.ec,jdk.jfr,jdk.unsupported,jdk.zipfs'
+        jlink --add-modules "$modules" --strip-debug --no-header-files --no-man-pages \
+            --compress=zip-6 --output "$staging_dir/jre"
+        "$staging_dir/jre/bin/java" -version
+        rm -rf -- "$runtime_dir/jre"
+        mv -- "$staging_dir/jre" "$runtime_dir/jre"
+        rm -rf -- "$staging_dir"
+        staging_dir=""
+    fi
+
+    # jlink 会保留只读许可证文件；Tauri 的资源复制沿用这些权限，下一次构建就
+    # 无法覆盖 target 中的同名文件。给运行时文件补上所有者写权限，保留执行位。
+    chmod -R u+w "$runtime_dir/jre"
+
+    if [[ "$(cd -- "$(dirname -- "$backend_jar")" && pwd)/$(basename -- "$backend_jar")" != "$runtime_dir/$jar_name" ]]; then
+        cp -- "$backend_jar" "$runtime_dir/$jar_name"
+    fi
+    for old_jar in "$runtime_dir/"*-backend.jar; do
+        if [[ -f "$old_jar" && "$old_jar" != "$runtime_dir/$jar_name" ]]; then
+            printf '[package-macos]   清理旧名 JAR：%s\n' "$old_jar"
+            rm -- "$old_jar"
+        fi
+    done
+}
+
+if "$assemble_only"; then
+    printf '[package-macos] 组装桌面运行时（仅运行时模式）...\n'
+    assemble_runtime
+    printf '\n[package-macos] 运行时已就绪：%s\n  %s\n  JRE 已就绪\n接着可在 desktop/ 执行：npm run dev\n' "$runtime_dir" "$jar_name"
+    exit 0
+fi
+
+[[ "$(uname -s)" == Darwin ]] || fail "完整打包仅支持在 macOS 上运行（仅组装开发运行时请加 --assemble-only）"
 [[ -f "$entitlements" ]] || fail "缺少 macOS 权限文件：$entitlements"
 
 if [[ -z "$arch" ]]; then
@@ -79,23 +285,48 @@ case "$arch" in
 esac
 
 product_name="$(node -e 'const b = require(process.argv[1]); process.stdout.write(b.displayName)' "$root_dir/branding.json")"
-slug="$(node -e 'const b = require(process.argv[1]); process.stdout.write(b.slug)' "$root_dir/branding.json")"
 conf_version="$(node -e 'const c = require(process.argv[1]); process.stdout.write(c.version)' "$desktop_dir/tauri.conf.json")"
 if [[ -z "$release_label" ]]; then
-    release_label="v$conf_version"
+    if [[ -n "$about_version" ]]; then
+        release_label="$about_version"
+    else
+        exact_tag="$(git -C "$root_dir" describe --tags --exact-match HEAD 2>/dev/null || true)"
+        release_label="${exact_tag:-v$conf_version}"
+    fi
 fi
+if [[ -z "$about_version" ]]; then
+    about_version="$release_label"
+fi
+if [[ -z "$about_commit" ]]; then
+    about_commit="$(git -C "$root_dir" rev-parse --short=7 HEAD 2>/dev/null || true)"
+fi
+if [[ -z "$about_date" ]]; then
+    about_date="$(date '+%Y 年 %-m 月 %-d 日')"
+else
+    about_date="$(format_cn_date "$about_date")"
+fi
+about_display_version="版本 ${about_version}${about_commit:+ · ${about_commit}}"
 
 safe_product="$(printf '%s' "$product_name" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')"
 [[ -n "$safe_product" ]] || safe_product="$slug"
 
-runtime_java="$desktop_dir/runtime/jre/bin/java"
-runtime_jar="$desktop_dir/runtime/$slug-backend.jar"
-[[ -x "$runtime_java" ]] || fail "缺少桌面 JRE（$runtime_java），请先执行 bash desktop/assemble-runtime.sh"
-[[ -f "$runtime_jar" && -s "$runtime_jar" ]] || fail "缺少桌面后端 JAR（$runtime_jar），请先执行 bash desktop/assemble-runtime.sh"
+if ! "$skip_runtime"; then
+    printf '[package-macos] 1/6 组装桌面运行时（前端 + 后端 JAR + JRE）...\n'
+    assemble_runtime
+else
+    printf '[package-macos] 1/6 跳过运行时组装，复用已有 desktop/runtime/\n'
+fi
 
-jre_archs="$(lipo -archs "$runtime_java" 2>/dev/null || true)"
-printf '%s\n' "$jre_archs" | grep -qw "$expected_macho_arch" \
-    || fail "内置 JRE 架构（${jre_archs:-unknown}）与目标架构 ${expected_macho_arch} 不匹配，请在对应架构机器重新组装 JRE"
+runtime_java="$runtime_dir/jre/bin/java"
+runtime_jar="$runtime_dir/$jar_name"
+if ! "$skip_tauri_build"; then
+    [[ -x "$runtime_java" ]] || fail "缺少桌面 JRE（$runtime_java），请去掉 --skip-runtime 或先执行 bash scripts/release/package-macos.sh --assemble-only"
+    [[ -f "$runtime_jar" && -s "$runtime_jar" ]] || fail "缺少桌面后端 JAR（$runtime_jar），请去掉 --skip-runtime 或先执行 bash scripts/release/package-macos.sh --assemble-only"
+
+    jre_archs="$(lipo -archs "$runtime_java" 2>/dev/null || true)"
+    printf '%s\n' "$jre_archs" | grep -qw "$expected_macho_arch" \
+        || fail "内置 JRE 架构（${jre_archs:-unknown}）与目标架构 ${expected_macho_arch} 不匹配，请在对应架构机器重新组装 JRE"
+fi
 
 # 捕获签名与公证凭据，构建 .app 阶段暂不让 Tauri 提前签名或公证，待由内而外签完内置 JRE 再统一处理。
 signing_identity="${APPLE_SIGNING_IDENTITY:-}"
@@ -110,22 +341,11 @@ apple_pass="${APPLE_PASSWORD:-}"
 apple_team="${APPLE_TEAM_ID:-}"
 
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/rukksh-macos-release.XXXXXX")"
-keychain_path=""
-original_keychains=()
-cleanup() {
-    if [[ -n "$keychain_path" && -f "$keychain_path" ]]; then
-        security delete-keychain "$keychain_path" >/dev/null 2>&1 || true
-        if ((${#original_keychains[@]} > 0)); then
-            security list-keychains -d user -s "${original_keychains[@]}" >/dev/null 2>&1 || true
-        fi
-    fi
-    rm -rf -- "$work_dir"
-}
-trap cleanup EXIT
 
 if ! "$skip_tauri_build"; then
-    printf '[package-macos] 1/5 同步品牌并构建 %s.app（target=%s）...\n' "$product_name" "$rust_target"
-    node "$root_dir/scripts/brand-sync.mjs"
+    printf '[package-macos] 2/6 同步品牌并构建 %s.app（target=%s）...\n' "$product_name" "$rust_target"
+    printf '[package-macos]   关于信息：%s | 发布于 %s\n' "$about_display_version" "$about_date"
+    sync_brand_once
     (
         cd -- "$desktop_dir"
         env \
@@ -138,10 +358,13 @@ if ! "$skip_tauri_build"; then
             -u APPLE_API_KEY \
             -u APPLE_API_ISSUER \
             -u APPLE_API_KEY_PATH \
+            RUKKSH_ABOUT_VERSION="$about_version" \
+            RUKKSH_ABOUT_COMMIT="$about_commit" \
+            RUKKSH_ABOUT_DATE="$about_date" \
             npm run tauri -- build --bundles app --target "$rust_target"
     )
 else
-    printf '[package-macos] 1/5 跳过 tauri build，复用已有 .app\n'
+    printf '[package-macos] 2/6 跳过 tauri build，复用已有 .app\n'
 fi
 
 app_src="$desktop_dir/target/$rust_target/release/bundle/macos/$product_name.app"
@@ -198,7 +421,7 @@ sign_macho() {
     codesign "${args[@]}" "$target_file"
 }
 
-printf '[package-macos] 2/5 由内而外签名内置 JRE 与应用（模式：%s）...\n' "$sign_mode"
+printf '[package-macos] 3/6 由内而外签名内置 JRE 与应用（模式：%s）...\n' "$sign_mode"
 # 先签动态库，再签可执行文件，最后签 .app 包体，确保 Apple 公证与 Apple Silicon 校验完全通过。
 dylibs=()
 executables=()
@@ -231,17 +454,17 @@ sign_macho "$app_work" true
 codesign --verify --deep --strict --verbose=2 "$app_work"
 
 if ! "$skip_verify"; then
-    printf '[package-macos] 3/5 冒烟验证签名后 .app 内置运行时...\n'
+    printf '[package-macos] 4/6 冒烟验证签名后 .app 内置运行时...\n'
     verify_args=("$app_work/Contents/Resources/runtime")
     if [[ -n "$expect_version" ]]; then
         verify_args+=(--expect-version "$expect_version")
     fi
     bash "$script_dir/verify-desktop-runtime.sh" "${verify_args[@]}"
 else
-    printf '[package-macos] 3/5 已跳过运行时冒烟验证\n'
+    printf '[package-macos] 4/6 已跳过运行时冒烟验证\n'
 fi
 
-printf '[package-macos] 4/5 打包无头可靠 .dmg...\n'
+printf '[package-macos] 5/6 打包无头可靠 .dmg...\n'
 mkdir -p -- "$output_dir"
 dmg_name="${safe_product}-${release_label}-macos-${arch}.dmg"
 dmg_path="$(cd -- "$output_dir" && pwd)/$dmg_name"
@@ -267,7 +490,7 @@ done
 
 notarize_mode="skipped"
 if [[ "$sign_mode" == "developer-id" ]]; then
-    printf '[package-macos] 5/5 签名 .dmg 并检查 Apple 公证配置...\n'
+    printf '[package-macos] 6/6 签名 .dmg 并检查 Apple 公证配置...\n'
     dmg_sign_args=(--force --timestamp --sign "$signing_identity")
     if [[ -n "$keychain_path" ]]; then
         dmg_sign_args+=(--keychain "$keychain_path")
@@ -294,7 +517,7 @@ if [[ "$sign_mode" == "developer-id" ]]; then
         printf '[package-macos] 未配置 Apple 公证凭据，已跳过 notarytool（保留 Developer ID 签名）\n'
     fi
 else
-    printf '[package-macos] 5/5 Ad-hoc 模式：跳过 .dmg Developer ID 签名与 Apple 公证\n'
+    printf '[package-macos] 6/6 Ad-hoc 模式：跳过 .dmg Developer ID 签名与 Apple 公证\n'
 fi
 
 (

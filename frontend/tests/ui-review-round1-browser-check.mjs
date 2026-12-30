@@ -49,7 +49,7 @@ async function setupRoutes(context) {
       try { return await route.fulfill({ path: file }) } catch { return route.fulfill({ status: 404, body: '' }) }
     }
     const json = data => route.fulfill({ json: data })
-    if (p === '/api/auth/me') return json({ id: 'u1', username: 'yuzhou', nickname: '于舟', role: 'admin' })
+    if (p === '/api/auth/me') return json({ id: 'u1', username: 'demo', nickname: '演示用户', role: 'admin' })
     if (p === '/api/health') return json({ status: 'ok' })
     if (p === '/api/events/stream' || p === '/api/system/stream' || p === '/api/web/browser/stream') {
       return route.fulfill({ contentType: 'text/event-stream', body: ': keepalive\n\n' })
@@ -92,7 +92,7 @@ async function setupRoutes(context) {
     if (p === '/api/projects') return json([project])
     if (p === '/api/projects/workspace-bindings') return json([])
     if (p === '/api/projects/workspaces') return json([
-      { id: 'ws1', name: '本地开发目录', kind: 'local', enabled: true, workdir: '/Users/yuzhou/rukksh' },
+      { id: 'ws1', name: '本地开发目录', kind: 'local', enabled: true, workdir: '/srv/workspaces/rukksh' },
       { id: 'ws2', name: '测试容器', kind: 'docker', enabled: true, workdir: '/workspace' },
     ])
     if (p === '/api/todos/projects') return json([{ projectId: 'proj1', spentMillis: 5400000, doingCount: 2, completedCount: 5, droppedCount: 0, openCount: 3 }])

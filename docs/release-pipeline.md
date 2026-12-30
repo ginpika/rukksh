@@ -78,11 +78,13 @@ node --test scripts/release/release-scripts.test.mjs
 ### 4.2 macOS 本地打包与冒烟
 
 ```bash
-# 1. 组装前端、后端 JAR 与当前架构 jlink JRE
-bash desktop/assemble-runtime.sh
-
-# 2. 构建 .app → 由内而外签名 → 启动内置后端冒烟 → 输出 .dmg 与 .sha256
+# 一键组装运行时（前端 + 后端 JAR + jlink JRE）→ 构建 .app → 由内而外签名 → 冒烟 → 输出 .dmg 与 .sha256
 bash scripts/release/package-macos.sh --release-label v0.2.0 --output-dir dist/release
+
+# 可选：手动覆盖关于面板提交号 / 发布日期，或跳过部分阶段
+# bash scripts/release/package-macos.sh --release-label v1.0-beta.2 --commit 85695f3 --release-date 2026-12-30 --output-dir dist/release
+# bash scripts/release/package-macos.sh --skip-runtime --release-label v0.2.0 --output-dir dist/release
+# bash scripts/release/package-macos.sh --assemble-only [--skip-frontend] [--skip-jre] [--backend-jar <path>]
 ```
 
 产物位于 `dist/release/Rukksh-v0.2.0-macos-<arm64|x64>.dmg`。

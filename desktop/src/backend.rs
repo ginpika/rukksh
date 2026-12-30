@@ -1,7 +1,7 @@
 //! 本机后端的生命周期：拉起内置 JRE + fat jar，盯住 stdout 等 READY 握手，再让窗口跳过去。
 //!
 //! 运行时（jlink 裁剪出的 jre/ + 后端 jar）由 `desktop/assemble-runtime.ps1`（Windows）
-//! 或 `desktop/assemble-runtime.sh`（macOS / Linux）组装到
+//! 或 `scripts/release/package-macos.sh --assemble-only`（macOS / Linux）组装到
 //! `desktop/runtime/`，打包时作为 Tauri resources 随应用分发，运行期从 resource_dir 取。
 //! 开发时可用环境变量 `RUKKSH_DESKTOP_RUNTIME` 直接指向该目录，省去每次重新打包。
 
@@ -82,12 +82,12 @@ fn runtime_dir(app: &AppHandle) -> Result<PathBuf, String> {
         }
     }
     let assemble_command = if cfg!(windows) {
-        "powershell -ExecutionPolicy Bypass -File assemble-runtime.ps1"
+        "在 desktop/ 目录执行 powershell -ExecutionPolicy Bypass -File assemble-runtime.ps1"
     } else {
-        "bash assemble-runtime.sh"
+        "在仓库根目录执行 bash scripts/release/package-macos.sh --assemble-only"
     };
     Err(format!(
-        "未找到内置后端运行时；已尝试：{}。请先在 desktop/ 目录执行 {assemble_command} 组装",
+        "未找到内置后端运行时；已尝试：{}。请先{assemble_command} 组装",
         candidates
             .iter()
             .map(|p| p.display().to_string())

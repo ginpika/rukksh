@@ -77,7 +77,7 @@
 该脚本已挂到下列构建入口，通常**无需手动执行**：
 
 - `desktop/package.json` 的 `predev` / `prebuild`
-- `desktop/assemble-runtime.ps1` / `desktop/assemble-runtime.sh`（起始处）
+- `desktop/assemble-runtime.ps1` / `scripts/release/package-macos.sh`（起始处）
 
 手动执行：
 

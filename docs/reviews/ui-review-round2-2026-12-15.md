@@ -66,11 +66,11 @@
 全部 14 项审查缺陷（`UI2-01` – `UI2-14`）已全量落地，核心交付如下：
 
 1. **零原生日期/时间/月份输入（`UI2-06`）**：
-   - 新增共享日期模型与定制组件 [`datePickerModel.ts`](file:///Users/yuzhou.jin/Documents/worktable/rukksh/frontend/src/components/datePickerModel.ts)、[`DatePicker.tsx`](file:///Users/yuzhou.jin/Documents/worktable/rukksh/frontend/src/components/DatePicker.tsx)（提供 `DatePicker`、`MonthPicker`、`DateTimePicker`）及对应样式 [`foundation.css`](file:///Users/yuzhou.jin/Documents/worktable/rukksh/frontend/src/foundation.css)。
+   - 新增共享日期模型与定制组件 [`datePickerModel.ts`](../../frontend/src/components/datePickerModel.ts)、[`DatePicker.tsx`](../../frontend/src/components/DatePicker.tsx)（提供 `DatePicker`、`MonthPicker`、`DateTimePicker`）及对应样式 [`foundation.css`](../../frontend/src/foundation.css)。
    - 保留真实可编辑文本 `<input>` 以兼容键盘输入、`<label>` 绑定与自动化 `.fill()`；内置 `<dialog open>` 顶层 Portal、视口防裁剪翻转、月/年视图快切、`min`/`max` 边界约束、打开 `DateTimePicker` 时自动将已选时/分在列内居中、以及克制的零内描边聚焦态。
-   - 全站替换 `Stats`（2 处）、`PriceEditor`（1 处）、`Todos`（2 处）、`TodoEditor`（2 处）、`FocusEditor`（2 处）、`MemoryWorkbench`（1 处）共计 **10 处**原生日期控件（全站 0 残留），并新增 5 项单元测试 [`date-picker.test.mjs`](file:///Users/yuzhou.jin/Documents/worktable/rukksh/frontend/tests/date-picker.test.mjs)。
+   - 全站替换 `Stats`（2 处）、`PriceEditor`（1 处）、`Todos`（2 处）、`TodoEditor`（2 处）、`FocusEditor`（2 处）、`MemoryWorkbench`（1 处）共计 **10 处**原生日期控件（全站 0 残留），并新增 5 项单元测试 [`date-picker.test.mjs`](../../frontend/tests/date-picker.test.mjs)。
 2. **统一共享滑动开关与媒体选项胶囊（`UI2-07`）**：
-   - 新增共享 [`Switch.tsx`](file:///Users/yuzhou.jin/Documents/worktable/rukksh/frontend/src/components/Switch.tsx)（底层保留真实 `<input type="checkbox">` 兼顾无障碍与既有测试，明暗双主题清晰滑块对比），统一接入 `Settings`（Rerank）、`DeploymentPanels`、`DeepSeekWebPanel`、`GroupConfigModal`、`SessionPanel`、`AutonomyPanel` 与 `AgentBackground`。
+   - 新增共享 [`Switch.tsx`](../../frontend/src/components/Switch.tsx)（底层保留真实 `<input type="checkbox">` 兼顾无障碍与既有测试，明暗双主题清晰滑块对比），统一接入 `Settings`（Rerank）、`DeploymentPanels`、`DeepSeekWebPanel`、`GroupConfigModal`、`SessionPanel`、`AutonomyPanel` 与 `AgentBackground`。
    - 将 `BrowserWorkspace` 的 3 项媒体复选框升级为清爽的图标胶囊切换组并修复多浏览器标签激活态与暗色卡片抬升。
 3. **清零全站 `window.confirm`、补齐高危操作确认与清理死代码（`UI2-05`）**：
    - 删除 3 份零引用死代码文件（`pages/AgentDetail.tsx`、`pages/agent/confirmDialog.css`、`components/PropsEditor.tsx`）。
@@ -95,4 +95,4 @@
    - 全量前端单测：**107 / 107 全部通过**（`92` 项通用单测含新增 `date-picker.test.mjs` 5 项 + `15` 项 `test:memory`）。
 3. **无头 Chrome 端到端与视觉回归（20 组通过）**：
    - 既活跃 19 组全部通过：`stats`、`ui-review-round1`、`dashboard-window`、`settings-tabs`、`deepseek-web`、`workspace-shell`、`home-navigation`（6 组主题）、`history-clear`、`conversation`、`composer-model-picker`、`knowledge-graph`、`memory-galaxy`、`agent-capabilities`、`google-ai-model`、`deepseek-balance`、`chat-markdown`、`user-question`、`graph`、`raw-context`。
-   - 新增第二轮专项视觉与交互回归 [`ui-review-round2-browser-check.mjs`](file:///Users/yuzhou.jin/Documents/worktable/rukksh/frontend/tests/ui-review-round2-browser-check.mjs)（`npm run test:ui-round2:browser`），覆盖 Light / Dark / 390px 窄屏下的 `Stats` `DatePicker`、`Todos` `MonthPicker` / `DateTimePicker`、`Settings` `<Switch>` 与 ComfyUI 删除确认、`MultiAgent` 染色徽标与工作中指示点、`Workspace` 暗色主按钮对比度与删除 `ConfirmDialog`、`InternalWindow` 子弹窗 Esc 防穿透、`SystemPanel` 语义工具徽标与筛选及 404 空态页，输出 12 张实机截图至 `backend/target/ui-review-round2/` 并逐张审图验收（审图阶段顺手修复了 `DateTimePicker` 时/分列初开居中滚入与暗色 404 外框背景透色两处微瑕并二次复验通过）。
+   - 新增第二轮专项视觉与交互回归 [`ui-review-round2-browser-check.mjs`](../../frontend/tests/ui-review-round2-browser-check.mjs)（`npm run test:ui-round2:browser`），覆盖 Light / Dark / 390px 窄屏下的 `Stats` `DatePicker`、`Todos` `MonthPicker` / `DateTimePicker`、`Settings` `<Switch>` 与 ComfyUI 删除确认、`MultiAgent` 染色徽标与工作中指示点、`Workspace` 暗色主按钮对比度与删除 `ConfirmDialog`、`InternalWindow` 子弹窗 Esc 防穿透、`SystemPanel` 语义工具徽标与筛选及 404 空态页，输出 12 张实机截图至 `backend/target/ui-review-round2/` 并逐张审图验收（审图阶段顺手修复了 `DateTimePicker` 时/分列初开居中滚入与暗色 404 外框背景透色两处微瑕并二次复验通过）。
