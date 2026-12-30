@@ -95,7 +95,7 @@ export default memo(function LiveAgentAvatar({
     onPointerEnter={event => { if (event.pointerType !== 'touch') setHover(true) }}
     onPointerLeave={() => setHover(false)}>
     {(!animate || badge) && <img src={avatar || defaultAgentAvatar(agentId, direction)} alt=""
-      className={avatar ? 'is-photo' : undefined} />}
+      draggable={false} className={avatar ? 'is-photo' : undefined} />}
     {animate && <span ref={gaze?.ref} className={badge ? 'live-avatar__face is-badge' : 'live-avatar__face'}>
       <BloubBot key={still ? `${state}:${expression}` : `${scope}:${agentId}`} shape={shape.id} color={color}
         size={badge ? Math.round(size * .64) : size} state={state} expression={expression}

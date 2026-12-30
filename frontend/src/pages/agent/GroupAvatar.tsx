@@ -26,7 +26,7 @@ export default function GroupAvatar({
     >
       {sample.map(m => (
         <span key={m.id} className="sl-group-avatar__cell">
-          <img src={m.avatar || defaultAgentAvatar(m.id, direction)} alt="" />
+          <img src={m.avatar || defaultAgentAvatar(m.id, direction)} alt="" draggable={false} />
         </span>
       ))}
     </span>

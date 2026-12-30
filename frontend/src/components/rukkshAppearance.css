@@ -180,6 +180,9 @@
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
   transition: background 130ms ease, color 130ms ease;
 }
 

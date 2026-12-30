@@ -54,7 +54,7 @@
 .sl-chat__brand img { object-fit: contain; }
 .sl-chat__brand > span { display: flex; align-items: center; gap: 6px; font-size: 20px; font-weight: 650; letter-spacing: -.65px; }
 .sl-chat__branddot { width: 5px; height: 5px; margin-top: 11px; border-radius: 50%; background: var(--sl-accent); }
-.sl-chat__icon { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--sl-muted); transition: color 130ms ease, background 130ms ease, opacity 130ms ease; }
+.sl-chat__icon { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--sl-muted); user-select: none; -webkit-user-select: none; -webkit-user-drag: none; transition: color 130ms ease, background 130ms ease, opacity 130ms ease; }
 .sl-chat__icon:hover:not(:disabled) { background: var(--sl-hover); color: var(--sl-fg); }
 .sl-chat__icon:disabled { opacity: .38; }
 .sl-chat__icon--danger:hover:not(:disabled) { background: var(--sl-danger-soft); color: var(--sl-danger); }
@@ -94,7 +94,8 @@
 .sl-chat__main { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--sl-bg); }
 /* 初始焦点落在对话主区域，避免浏览器给整个布局画焦点描边。 */
 .sl-chat__main:focus { outline: none; }
-.sl-chat__header { position: absolute; z-index: 10; inset: 0 0 auto; isolation: isolate; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); align-items: center; gap: 12px; min-height: var(--sl-chat-header-height); padding: 12px 30px; }
+.sl-chat__header { position: absolute; z-index: 10; inset: 0 0 auto; isolation: isolate; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); align-items: center; gap: 12px; min-height: var(--sl-chat-header-height); padding: 12px 30px; user-select: none; -webkit-user-select: none; }
+.sl-chat__header :is(button, a, img, svg) { -webkit-user-drag: none; }
 /* Only the background fades; the title and controls retain their full opacity. */
 .sl-chat__header::before {
   content: '';

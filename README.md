@@ -6,7 +6,7 @@
 
 *An ongoing experiment in building an AI agent that learns, remembers, and works alongside me.*
 
-[![Release Clients](https://github.com/ginpika/rukksh/actions/workflows/release.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/release.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/ginpika/rukksh?display_name=release&label=release)](https://github.com/ginpika/rukksh/releases/latest)
 [![Docker build and verify](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml)
 [![Docker AMD64 / ARM64](https://img.shields.io/badge/Docker-AMD64%20%2F%20ARM64-2496ED?logo=docker&logoColor=white)](#quick-start)
 

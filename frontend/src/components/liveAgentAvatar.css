@@ -5,8 +5,19 @@
   align-items: center;
   justify-content: center;
   vertical-align: middle;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
 }
-.live-avatar > img { width: 100%; height: 100%; object-fit: contain; }
+.live-avatar > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
 .live-avatar > img.is-photo { object-fit: cover; border-radius: 50%; }
 .live-avatar__face {
   position: absolute;

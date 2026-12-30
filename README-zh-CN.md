@@ -6,7 +6,7 @@
 
 *我想做一个会学习、有记忆、能和我一起工作的 AI 智能体。这个实验还在继续。*
 
-[![客户端发布流水线](https://github.com/ginpika/rukksh/actions/workflows/release.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/release.yml)
+[![最新版本](https://img.shields.io/github/v/release/ginpika/rukksh?display_name=release&label=release)](https://github.com/ginpika/rukksh/releases/latest)
 [![Docker 构建与验证](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml/badge.svg)](https://github.com/ginpika/rukksh/actions/workflows/docker-build.yml)
 [![Docker AMD64 / ARM64](https://img.shields.io/badge/Docker-AMD64%20%2F%20ARM64-2496ED?logo=docker&logoColor=white)](#快速开始)
 

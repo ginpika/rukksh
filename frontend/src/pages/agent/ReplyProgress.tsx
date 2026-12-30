@@ -78,7 +78,7 @@ function ToolStep({ step, reply, sessionId, advanced }: GroupProps & { step: Act
   const { Icon, label } = describeTool(trace.name)
   const outcome = trace.outcome
   const problem = outcome && outcome !== 'done' ? problemLabels[outcome] : ''
-  const text = active ? '正在' + label : problem ? label + ' · ' + problem : outcome === 'done' ? '已' + label : label
+  const text = active ? '正在' + label : problem ? label + ' · ' + problem : label
   const isCommand = trace.name === 'run_command' && !!command
   const expandable = advanced || isCommand
   const row = <><Icon size={15} aria-hidden="true" /><span>

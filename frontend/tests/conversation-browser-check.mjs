@@ -735,7 +735,7 @@ try {
   await page.keyboard.press('Enter')
   await button(labels[1]).click()
   assert.deepEqual(await stages.nth(1).locator('.sl-actions__step').allTextContents(),
-    ['已执行命令git status', '已读取文件AgentHome.tsx', '已读取文件AgentSidebar.tsx'])
+    ['执行命令git status', '读取文件AgentHome.tsx', '读取文件AgentSidebar.tsx'])
   assert.match(await stages.last().innerText(), /失败.*npm test/)
   const thread = page.locator('.sl-chat__thread')
   const visible = await thread.innerText()
