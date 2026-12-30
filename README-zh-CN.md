@@ -42,4 +42,4 @@ docker run -d --name rukksh \
 -v rukksh-data:/data ghcr.io/ginpika/rukksh:latest
 ```
 
-打开 http://localhost:18081，进入系统设置，添加大模型端点，测试连接，然后将该模型设为默认模型。
+访问 18081 端口进入 Web UI，进入系统设置，添加大模型端点，测试连接，然后将该模型设为默认模型。
