@@ -17,6 +17,7 @@ const variants = [
   { name: 'desktop-light', scheme: 'light', viewport: { width: 1440, height: 920 } },
   { name: 'desktop-dark', scheme: 'dark', viewport: { width: 1440, height: 920 } },
   { name: 'mac-window', scheme: 'light', viewport: { width: 1280, height: 754 }, mac: true },
+  { name: 'windows-dark', scheme: 'dark', viewport: { width: 1280, height: 720 }, windows: true },
   { name: 'narrow-light', scheme: 'light', viewport: { width: 390, height: 844 } },
 ]
 
@@ -24,14 +25,14 @@ try {
   for (const variant of variants) {
     const narrow = variant.viewport.width <= 760
     const context = await browser.newContext({ viewport: variant.viewport, deviceScaleFactor: 2 })
-    if (variant.mac) {
-      await context.addInitScript(() => {
-        Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
+    if (variant.mac || variant.windows) {
+      await context.addInitScript(platform => {
+        Object.defineProperty(navigator, 'platform', { value: platform })
         window.__TAURI_INTERNALS__ = {}
         window.__TAURI__ = { core: { invoke: async cmd =>
           cmd === 'plugin:window|is_fullscreen' && Boolean(window.testFullscreen),
         } }
-      })
+      }, variant.mac ? 'MacIntel' : 'Win32')
     }
     await context.addInitScript(mode => {
       window.__RUKKSH_LOCAL_TOKEN__ = 'fixture-token'
@@ -273,6 +274,31 @@ try {
       side.boundingBox(),
     ])
     assert.ok(viewBox && searchBox && createBox && sideBox, `${variant.name}: sidebar header buttons must have boxes`)
+    if (variant.windows) {
+      const { width, height } = variant.viewport
+      assert.equal(sideBox.y, 0)
+      assert.equal(sideBox.height, height)
+      assert.equal(await side.evaluate(el => getComputedStyle(el).borderRightWidth), '0px')
+      const panel = await main.boundingBox()
+      assert.equal(panel.x, sideBox.width)
+      assert.equal(panel.y, 32)
+      assert.equal(panel.x + panel.width, width - 8)
+      assert.equal(panel.y + panel.height, height - 8)
+      const frame = await main.evaluate(el => {
+        const panel = getComputedStyle(el)
+        const blur = getComputedStyle(el.querySelector('.sl-chat__header'), '::before')
+        return {
+          border: [panel.borderStyle, panel.borderWidth],
+          radius: panel.borderRadius,
+          innerCorners: [blur.borderTopLeftRadius, blur.borderTopRightRadius],
+        }
+      })
+      assert.deepEqual(frame, { border: ['solid', '1px'], radius: '16px', innerCorners: ['15px', '15px'] })
+      assert.equal(await page.locator('.df__titlebar img').count(), 0)
+      assert.equal(await page.locator('.df__titlebar').textContent(), '')
+      assert.equal(await page.evaluate(() => document.elementFromPoint(500, 16)?.hasAttribute('data-tauri-drag-region')), true)
+      await page.screenshot({ path: path.join(output, 'windows-agent-inset.png') })
+    }
     assert.ok(
       viewBox.x + viewBox.width <= searchBox.x + 1 && searchBox.x + searchBox.width <= createBox.x + 1,
       `${variant.name}: view button must be left of search button`,
@@ -399,6 +425,7 @@ try {
     await newSessionBtn.waitFor({ state: 'visible' })
     await projectsHeading.waitFor({ state: 'visible' })
     await recentHeading.waitFor({ state: 'visible' })
+    await settleSidebar()
 
     const [newSessBox, projHeadBox, recentHeadBox] = await Promise.all([
       newSessionBtn.boundingBox(),

@@ -66,10 +66,10 @@ try {
   const RukkshPage = require(join(buildSrc, 'components/RukkshPage.js')).default
   const CodingToolbar = require(join(buildSrc, 'pages/coding/CodingToolbar.js')).default
 
-  test('standalone content pages drop outer bezel, rail and titlebar slots on desktop', () => {
+  test('Windows keeps window controls without a duplicate brand across routes', () => {
     const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
     try {
-      for (const [platform, expectMac] of [['Win32', false], ['MacIntel', true]]) {
+      for (const [platform, expectMac] of [['Win32', false], ['MacIntel', true], ['Linux x86_64', false]]) {
         Object.defineProperty(globalThis, 'navigator', {
           configurable: true,
           value: { platform },
@@ -84,6 +84,8 @@ try {
           )
           assert.equal(html.includes('df__stage'), true, `${platform} ${path}`)
           assert.equal(html.includes('df--mac'), expectMac, `${platform} ${path}`)
+          assert.equal(html.includes('df--windows'), platform === 'Win32', platform)
+          assert.match(html, /class="df__drag" data-tauri-drag-region="true"><\/div>/, platform)
           assert.doesNotMatch(html, /df--conversation/, path)
           assert.doesNotMatch(html, /df__acrylic/, path)
           assert.doesNotMatch(html, /df__rail/, path)
@@ -158,14 +160,16 @@ try {
     assert.doesNotMatch(codingHtml, />IDE</)
   })
 
-  test('frameless CSS clears outer frame and reserves space for Mac and Windows controls', () => {
+  test('Windows title bar takes its own row and no longer needs header insets', () => {
     const css = readFileSync(join(frontend, 'src/shell/desktopFrame.css'), 'utf8')
     assert.match(css, /\.df\s*\{[^}]*height:\s*100dvh;/)
     assert.doesNotMatch(css, /\.df\s*\{[^}]*(?:padding|gap):|\.df__stage\s*\{[^}]*(?:border-radius|box-shadow):/)
     assert.match(css, /--df-edge-line:/)
     assert.match(css, /\.df:not\(\.df--maximized\)::after\s*\{[\s\S]*box-shadow:\s*inset 0 0 0 1px var\(--df-edge-line\)/)
-    assert.match(css, /\.df:not\(\.df--mac\)\s+\.sl-page__header\s*>\s*\.sl-appearance/)
-    assert.match(css, /\.df:not\(\.df--mac\)\s+\.coding-toolbar/)
+    assert.match(css, /\.df--windows \.df__titlebar\s*\{[^}]*position: relative;[^}]*flex: none;/)
+    for (const selector of ['.sl-page__header > .sl-appearance', '.coding-toolbar', '.sl-chat__header']) {
+      assert.ok(css.includes(`.df:not(.df--mac, .df--windows) ${selector}`))
+    }
     assert.match(css, /\.df\.df--mac\s+\.sl-page__back/)
     assert.match(css, /\.df\.df--mac\s+\.coding-toolbar/)
     assert.match(css, /\.df\.df--mac\s*\{\s*border-radius:\s*0;/)
@@ -216,6 +220,9 @@ try {
     assert.equal(homeClasses.has('rukksh-df-mac'), false)
 
     const macHomeClasses = classesFor('#/', 'MacIntel')
+    assert.equal(macHomeClasses.has('rukksh-df-windows'), false)
+    assert.equal(classesFor('#/', 'Win32').has('rukksh-df-windows'), true)
+    assert.equal(classesFor('#/', 'Linux x86_64').has('rukksh-df-windows'), false)
     assert.equal(macHomeClasses.has('rukksh-df-mac'), true)
     assert.equal(macHomeClasses.has('rukksh-df-skeleton'), true)
     assert.equal(macHomeClasses.has('rukksh-df-conversation'), true)

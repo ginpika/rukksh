@@ -388,6 +388,13 @@ async function launch({ state = {}, users = localUsers, commands = {}, ...opts }
   return sandbox
 }
 
+test('only Windows uses the integrated launcher title bar', async () => {
+  for (const platform of ['Win32', 'MacIntel', 'Linux x86_64']) {
+    const { doc } = await launch({ platform })
+    assert.equal(doc.body.classList.contains('is-windows'), platform === 'Win32')
+  }
+})
+
 test('home uses injected branding and follows the macOS system theme', async () => {
   const { doc, el, invokes } = await launch()
   assert.equal(doc.title, 'Rukksh')

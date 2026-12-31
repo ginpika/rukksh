@@ -1441,7 +1441,7 @@ export default function AgentHome({ connErr, occluded = false, userSlot, homeLoc
   }
 
   return (
-    <div className={`rukksh-surface sl-chat${sidebarOpen ? ' is-sidebar-open' : ''}${sidebarView === 'agent-minimal' ? ' is-sidebar-minimal' : ''}${activeMode === 'agent' && empty ? ' is-welcome' : ''}`}>
+    <div data-tauri-drag-region className={`rukksh-surface sl-chat${sidebarOpen ? ' is-sidebar-open' : ''}${sidebarView === 'agent-minimal' ? ' is-sidebar-minimal' : ''}${activeMode === 'agent' && empty ? ' is-welcome' : ''}`}>
       {narrow && sidebarOpen && <button type="button" className="sl-chat__scrim" tabIndex={-1} aria-label="关闭会话列表" onClick={closeSidebar} />}
       <aside
         className="sl-chat__side"

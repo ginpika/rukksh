@@ -94,6 +94,28 @@
         background: #151819;
         box-shadow: inset -1px 0 #2c3236;
       }
+      html.rukksh-df-windows #rukksh-df-skeleton {
+        border-radius: 8px;
+        background: #f6f8fa;
+      }
+      html.rukksh-df-windows #rukksh-df-skeleton::before {
+        content: '';
+        position: absolute;
+        inset: 32px 0 0;
+        width: auto;
+        height: auto;
+        background: #fff;
+        box-shadow: none;
+      }
+      html.rukksh-df-windows.rukksh-df-conversation #rukksh-df-skeleton::before {
+        inset: 32px 8px 8px var(--skeleton-side, 280px);
+        border-radius: 16px;
+      }
+      @media (max-width: 760px) {
+        html.rukksh-df-windows { --skeleton-side: 8px; }
+      }
+      html[data-scheme="dark"].rukksh-df-windows #rukksh-df-skeleton { background: #151819; }
+      html[data-scheme="dark"].rukksh-df-windows #rukksh-df-skeleton::before { background: #101213; box-shadow: none; }
     </style>
     <script>
       ;(function () {
@@ -102,6 +124,8 @@
         document.documentElement.classList.add('rukksh-df-skeleton')
         if (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)) {
           document.documentElement.classList.add('rukksh-df-mac')
+        } else if (typeof navigator !== 'undefined' && /^Win/i.test(navigator.platform)) {
+          document.documentElement.classList.add('rukksh-df-windows')
         }
         var raw = (window.location.hash || '').replace(/^#/, '').split('?')[0]
         var path = raw.charAt(0) === '/' ? raw : '/' + raw
@@ -114,6 +138,7 @@
             'rukksh-df-skeleton',
             'rukksh-df-conversation',
             'rukksh-df-mac',
+            'rukksh-df-windows',
           )
         }, 6000)
       })()

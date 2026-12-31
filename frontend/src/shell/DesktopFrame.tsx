@@ -29,7 +29,10 @@ export function DesktopFrame({ children }: { children: ReactNode }) {
   const [maximized, setMaximized] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const { scheme } = useAppearance()
-  const mac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
+  const platform = typeof navigator !== 'undefined' ? navigator.platform : ''
+  const mac = /Mac/i.test(platform)
+  const windows = /^Win/i.test(platform)
+  const platformClass = mac ? ' df--mac' : windows ? ' df--windows' : ''
 
   /* 页面整体让出底色（见 desktopFrame.css 的 body[data-df]）：窗口是透明的，桌面要从
      外壳的圆角外透出来。用 layout effect 赶在首帧前挂上，
@@ -43,6 +46,7 @@ export function DesktopFrame({ children }: { children: ReactNode }) {
       'rukksh-df-skeleton',
       'rukksh-df-conversation',
       'rukksh-df-mac',
+      'rukksh-df-windows',
     )
     return () => {
       delete document.body.dataset.df
@@ -78,7 +82,7 @@ export function DesktopFrame({ children }: { children: ReactNode }) {
 
   return (
     <div
-      className={`df${maximized ? ' df--maximized' : ''}${fullscreen ? ' df--fullscreen' : ''}${mac ? ' df--mac' : ''}`}
+      className={`df${platformClass}${maximized ? ' df--maximized' : ''}${fullscreen ? ' df--fullscreen' : ''}`}
     >
       <div className="df__stage">
         <div className="df__titlebar">

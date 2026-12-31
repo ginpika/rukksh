@@ -11,6 +11,7 @@ if (brand.slug) remoteInput.placeholder = 'https://' + brand.slug + '.example.co
 // 实例可能单独设过窗口外观。回到标题页时，让原生控件和插图都跟随系统。
 const isMac = /Mac/i.test(navigator.platform)
 document.body.classList.toggle('is-mac', isMac)
+document.body.classList.toggle('is-windows', /^Win/i.test(navigator.platform))
 const winCmd = (cmd, args) => invoke(`plugin:window|${cmd}`, args).catch(() => {})
 if (isMac) winCmd('set_theme', { value: null })
 /* ------------------------------------------------------------ 窗口控制 */

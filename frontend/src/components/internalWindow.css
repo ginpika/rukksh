@@ -162,8 +162,8 @@
   background: var(--sl-bg);
 }
 
-/* Desktop frameless shell coordination: keep native macOS traffic lights & Windows buttons clear when maximized. */
-.df:not(.df--mac) .iw-window.is-maximized .iw-chrome {
+/* Only floating controls and the native macOS traffic lights need space inside the window. */
+.df:not(.df--mac, .df--windows) .iw-window.is-maximized .iw-chrome {
   padding-right: 138px;
 }
 

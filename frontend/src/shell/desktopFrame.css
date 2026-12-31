@@ -1,4 +1,4 @@
-/* 桌面窗口使用系统控件或悬浮按钮，所有页面铺满窗口。 */
+/* Windows 标题栏与首页侧栏共享底色，其他平台保留原生控件或悬浮按钮。 */
 body[data-df] {
   background: transparent;
 }
@@ -146,17 +146,99 @@ body[data-df] {
 .df .coding-studio.is-fullscreen {
   z-index: 35;
 }
-.df:not(.df--maximized):not(.df--mac) .coding-studio.is-fullscreen {
+.df:not(.df--maximized, .df--mac, .df--windows) .coding-studio.is-fullscreen {
   border-radius: var(--df-radius);
 }
-.df:not(.df--mac) .sl-chat__header {
+.df:not(.df--mac, .df--windows) .sl-chat__header {
   padding-right: 136px;
 }
-.df:not(.df--mac) .sl-page__header > .sl-appearance {
+.df:not(.df--mac, .df--windows) .sl-page__header > .sl-appearance {
   margin-right: 112px;
 }
-.df:not(.df--mac) .coding-toolbar {
+.df:not(.df--mac, .df--windows) .coding-toolbar {
   padding-right: 138px;
+}
+
+/* WebView2 由 Tauri 处理拖动和双击。 */
+.df--windows {
+  --df-radius: 8px;
+  --df-title-height: 32px;
+  --df-panel-gap: 8px;
+}
+.df--windows .df__titlebar {
+  position: relative;
+  display: flex;
+  flex: none;
+  height: var(--df-title-height);
+  background: var(--df-chrome);
+  color: var(--df-ink);
+}
+.df--windows .df__drag {
+  position: static;
+  flex: 1;
+  height: 100%;
+}
+.df--windows .df__win {
+  position: static;
+  gap: 0;
+}
+.df--windows .df__wbtn {
+  width: 46px;
+  height: 100%;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  cursor: default;
+}
+.df--windows .df__wbtn svg { width: 14px; height: 14px; }
+.df--windows .df__wbtn:is(:hover, :focus-visible) { background: var(--df-chrome-hover); }
+.df--windows .df__wbtn--close:is(:hover, :focus-visible) { background: #c42b1c; color: white; }
+/* 最大化时右上角应直接命中关闭按钮。 */
+.df--windows.df--maximized .df__resize { display: none; }
+
+/* 首页侧栏直达窗顶。空白底板接管拖动，标题栏仅拦截右侧窗口按钮。 */
+.df--windows .sl-chat {
+  background: var(--sl-side);
+}
+.df--windows .sl-chat__main {
+  --df-panel-radius: 16px;
+  margin: 0 var(--df-panel-gap) var(--df-panel-gap) 0;
+  overflow: clip;
+  border: 1px solid color-mix(in srgb, var(--sl-line) 70%, var(--sl-bg));
+  border-radius: var(--df-panel-radius);
+  box-shadow: var(--sl-shadow-sm);
+}
+/* WebView2 的模糊层会越过父级圆角，按边框内沿单独裁剪。 */
+.df--windows .sl-chat__header::before {
+  border-top-left-radius: calc(var(--df-panel-radius) - 1px);
+  border-top-right-radius: calc(var(--df-panel-radius) - 1px);
+}
+@media (min-width: 761px) {
+  .df--windows .df__stage:has(.rukksh-app-host) .df__titlebar {
+    position: absolute;
+    background: transparent;
+  }
+  .df--windows .df__stage:has(.rukksh-app-host__home:not([inert])) .df__drag {
+    pointer-events: none;
+  }
+  .df--windows .sl-chat .sl-chat__side {
+    border-right: 0;
+    background: transparent;
+  }
+  .df--windows .sl-chat__main { margin-top: var(--df-title-height); }
+  /* 遮罩覆盖整块底板，内部窗口仍在系统按钮下方。 */
+  .df--windows .iw-backdrop { padding-top: var(--df-title-height); }
+  .df--windows .iw-backdrop.is-maximized { background: var(--sl-side); }
+}
+@media (max-width: 760px) {
+  /* 抽屉打开时避免侧栏操作和窗口按钮重叠。 */
+  .df--windows .sl-chat__main { margin-left: var(--df-panel-gap); }
+}
+
+/* IDE 的全屏层固定在视口，需显式避开标题栏。 */
+.df--windows .coding-studio.is-fullscreen {
+  top: var(--df-title-height);
+  height: auto;
 }
 /* macOS 使用原生红绿灯（Unified 样式：x=19..79, y=19..33, center_y=26px），页面只需让出左上角区域。 */
 .df.df--mac .df__drag {

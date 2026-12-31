@@ -339,6 +339,30 @@ body:not(.is-maximized, .is-mac) .shell::after {
 #win-close:is(:hover, :focus-visible) { background: #c9363b; color: #fff; }
 body.is-mac #rz, body.is-mac .win-controls { display: none; }
 body.is-mac:not(.is-fullscreen) .topbar { padding-left: 92px; }
+
+/* 与实例页保持一致，让标题栏横跨操作区和插图上方。 */
+.is-windows .shell { grid-template-rows: 32px minmax(0, 1fr); }
+.is-windows:not(.is-maximized) .shell { border-radius: 8px; }
+.is-windows .topbar {
+  position: static;
+  grid-column: 1 / -1;
+  height: 100%;
+}
+.is-windows .win-controls {
+  position: static;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+}
+.is-windows .win-controls button {
+  width: 46px;
+  height: 100%;
+  border-radius: 0;
+  cursor: default;
+}
+.is-windows #win-close:is(:hover, :focus-visible) { background: #c42b1c; }
+.is-windows.is-maximized #rz { display: none; }
+
 #rz { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
 #rz i { position: absolute; pointer-events: auto; }
 [data-dir="North"] { inset: 0 0 auto; height: 5px; cursor: ns-resize; }
