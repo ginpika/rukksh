@@ -166,14 +166,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
 
     emit_status(app, "boot", "正在启动本地服务器…");
 
-    // 引导页当前选中的用户（用户名 / 头像）随环境变量注入：后端以它顶替 local-dev。
-    // 当前选的是 hostid 用户就注入该身份，否则注入本地用户；都为空则走后端默认。
+    // 本地身份独立于系统浏览器和远程实例。
     let cfg = config::load(app);
-    let (user_name, user_avatar) = if cfg.current_user == "sso" && !cfg.sso_user_name.is_empty() {
-        (cfg.sso_user_name, cfg.sso_user_avatar)
-    } else {
-        (cfg.local_user_name, cfg.local_user_avatar)
-    };
+    let (user_name, user_avatar) = (cfg.local_user_name, cfg.local_user_avatar);
 
     let token = uuid::Uuid::new_v4().simple().to_string();
     let (mut rx, child) = app

@@ -34,6 +34,8 @@ public class WebConfig implements WebMvcConfigurer {
                         "/*.svg", "/*.png", "/*.ico", "/*.js", "/*.css",
                         // 桌面端在登录前需要知道 HostID 地址和 Cookie 名称
                         "/api/auth/sso",
+                        // 只有一次性授权码和桌面端持有的 verifier 可以换取实例会话
+                        "/api/auth/desktop/exchange",
                         // 登出需在未登录（或 token 已过期）时也可调用
                         "/api/auth/logout",
                         // Only a short-lived, single-use ticket or pairing token authorizes these sockets.

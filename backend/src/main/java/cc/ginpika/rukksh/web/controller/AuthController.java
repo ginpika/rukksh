@@ -1,10 +1,10 @@
 package cc.ginpika.rukksh.web.controller;
 
 import cc.ginpika.rukksh.config.SsoProps;
+import cc.ginpika.rukksh.web.sso.DesktopSessions;
 import cc.ginpika.rukksh.web.sso.SsoInterceptor;
 import cc.ginpika.rukksh.web.sso.SsoService;
 import cc.ginpika.rukksh.web.sso.SsoUser;
-import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.Map;
@@ -31,7 +31,7 @@ public class AuthController {
         return (SsoUser) request.getAttribute(SsoInterceptor.ATTR);
     }
 
-    /** 桌面端用它确定 HostID 站点与 Cookie 名称，再从 WebView 的 Cookie 存储校验会话。 */
+    /** 保留旧客户端的元数据，桌面端通过 desktopLogin 探测浏览器授权协议。 */
     @GetMapping("/sso")
     public Map<String, Object> sso(HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
@@ -39,26 +39,20 @@ public class AuthController {
             return Map.of("enabled", false);
         }
         return Map.of("enabled", true, "serverUrl", ssoProps.getServerUrl(),
-                "cookieName", ssoProps.getCookieName());
+                "cookieName", ssoProps.getCookieName(), "desktopLogin", 1,
+                "desktopCookie", ssoService.desktop().cookieName());
     }
 
-    /** 登出：服务端撤销 hostid 会话；前端随后可跳 hostid 登录页重登 */
+    /** 退出桌面实例时保留系统浏览器的 HostID 登录态。 */
     @PostMapping("/logout")
     public Map<String, Object> logout(HttpServletRequest request, HttpServletResponse response) {
-        ssoService.revoke(cookieToken(request));
+        var desktop = ssoService.desktop();
+        String id = DesktopSessions.cookie(request, desktop.cookieName());
+        if (id != null) {
+            desktop.logout(id);
+        } else {
+            ssoService.revoke(DesktopSessions.cookie(request, ssoProps.getCookieName()));
+        }
         return Map.of("success", true);
-    }
-
-    private String cookieToken(HttpServletRequest request) {
-        Cookie[] cookies = request.getCookies();
-        if (cookies == null) {
-            return null;
-        }
-        for (Cookie c : cookies) {
-            if (ssoProps.getCookieName().equals(c.getName())) {
-                return c.getValue();
-            }
-        }
-        return null;
     }
 }

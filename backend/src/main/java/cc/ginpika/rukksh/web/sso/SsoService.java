@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
@@ -17,6 +18,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 /**
@@ -34,6 +36,8 @@ public class SsoService {
 
     private static final Logger log = LoggerFactory.getLogger(SsoService.class);
 
+    private final DesktopSessions desktop = new DesktopSessions(Clock.systemUTC());
+
     private final SsoProps props;
     private final ObjectMapper objectMapper;
     private final UserStore userStore;
@@ -48,6 +52,15 @@ public class SsoService {
         this.props = props;
         this.objectMapper = objectMapper;
         this.userStore = userStore;
+    }
+
+    public DesktopSessions desktop() {
+        return desktop;
+    }
+
+    @Scheduled(fixedDelay = 60_000)
+    void purgeDesktopSessions() {
+        desktop.purgeExpired();
     }
 
     /** server-url 为空 = 未接入 hostid（本地开发/直通，见 §9-3） */
@@ -72,6 +85,7 @@ public class SsoService {
         if (!isEnabled() || token == null || token.isBlank()) {
             return;
         }
+        desktop.revoke(token);
         cache.remove(token);
         Request request = new Request.Builder()
                 .url(serverUrl() + "/api/sso/logout")
@@ -115,6 +129,7 @@ public class SsoService {
                 throw new IOException("HostID session response is missing authenticated");
             }
             if (!root.path("authenticated").booleanValue()) {
+                desktop.revoke(token);
                 return Optional.empty();
             }
             JsonNode profile = root.path("user");

@@ -298,7 +298,7 @@ test('mail adaptation and legacy shell artifacts are completely removed', () => 
   }
 })
 
-test('launcher limits the home screen to identity and instance controls and bundles both landscapes', () => {
+test('launcher centers two instance actions and places the profile separately', () => {
   const indexHtml = readUtf8('desktop/ui/index.html')
   const css = readUtf8('desktop/ui/launcher.css')
   const home = indexHtml.match(/<section id="home"[\s\S]*?<\/section>/)[0]
@@ -306,15 +306,14 @@ test('launcher limits the home screen to identity and instance controls and bund
   assert.match(heading, /<img [^>]*src="icon-128x128\.png"[^>]*>\s*<span id="brand-name">/)
   assert.doesNotMatch(heading, /<svg/)
   const actions = [...home.matchAll(/<button[^>]+id="([^"]+)"/g)].map(m => m[1])
-  assert.deepEqual(actions, ['account-btn', 'session-relogin', 'session-dismiss', 'choose-local', 'open-remote'])
+  assert.deepEqual(actions, ['choose-local', 'open-remote'])
   assert.match(indexHtml, /<script defer src="launcher.js">/)
   assert.match(indexHtml, /href="launcher.css"/)
   assert.match(css, /prefers-color-scheme: dark/)
   assert.ok(!indexHtml.includes('appearance-btn'))
-  for (const name of ['lake-day.webp', 'lake-night.webp']) {
-    assert.ok(css.includes(name))
-    assert.ok(fs.statSync(path.join(DESKTOP_DIR, 'ui', name)).size > 0)
-  }
+  assert.doesNotMatch(css, /lake-|landscape/)
+  assert.doesNotMatch(indexHtml, /hostid-form|session-banner/)
+  assert.match(css, /\.account, #account-panel\s*\{\s*position: fixed/)
   const sprite = readUtf8('desktop/ui/lucide.svg')
   for (const [, name] of (indexHtml + readUtf8('desktop/ui/launcher.js')).matchAll(/lucide\.svg#([a-z-]+)/g)) {
     assert.ok(sprite.includes('id="' + name + '"'), 'missing icon ' + name)
@@ -366,11 +365,8 @@ test('macOS launcher restores the traffic light inset even if a resize reply arr
   assert.equal(fullscreen(), false)
 })
 
-const localUsers = { current: 'local', local: { name: '本地用户', avatar: '' }, sso: null }
-const signedIn = {
-  ...localUsers, current: 'sso',
-  sso: { name: 'Ginpika', avatar: '', email: 'ginpika@example.com' },
-}
+const localUsers = { local: { name: '本地用户', avatar: '' }, sites: [] }
+const signedIn = { ...localUsers, sites: ['https://one.example', 'https://two.example', 'https://expired.example'] }
 
 async function launch({ state = {}, users = localUsers, commands = {}, ...opts } = {}) {
   const sandbox = runLauncherSandbox({
@@ -379,8 +375,7 @@ async function launch({ state = {}, users = localUsers, commands = {}, ...opts }
       if (cmd in commands) return commands[cmd](args)
       if (cmd === 'desktop_state') return { mode: 'local', phase: 'idle', ...state }
       if (cmd === 'desktop_users') return structuredClone(users)
-      if (cmd === 'desktop_hostid_base') return 'https://hostid.example.com'
-      if (cmd === 'desktop_switch_user') return { ...structuredClone(users), current: args.kind }
+      if (cmd === 'desktop_remote_user' && !args.url.includes('expired')) return { name: args.url.includes('one') ? '甲' : '乙', avatar: '' }
       return null
     },
   })
@@ -404,33 +399,28 @@ test('home uses injected branding and follows the macOS system theme', async () 
   assert.ok(invokes.some(c => c.cmd === 'plugin:window|set_theme' && c.args.value === null))
   assert.ok(invokes.some(c => c.cmd === 'plugin:window|is_fullscreen'))
   assert.equal(el('account-btn-name').textContent, '本地用户')
-  assert.equal(el('account-btn-sub').textContent, '未登录 HostID')
-  for (const id of ['account-panel', 'remote-expand', 'session-banner', 'detail']) assert.ok(el(id).hidden)
-  assert.equal(el('choose-local-label').textContent, '进入本地实例')
+  for (const id of ['account-panel', 'remote-expand', 'remote-profiles', 'detail']) assert.ok(el(id).hidden)
+  assert.equal(el('choose-local-label').textContent, '启动本地实例')
   await el('choose-local').click()
   assert.equal(invokes.at(-1).cmd, 'desktop_choose_local')
 })
 
-test('account management switches identities, edits local profile, cancels drafts and signs out', async () => {
+test('profile keeps local identity and shows only verified remote users below it', async () => {
   const { doc, el, invokes, emitTauri } = await launch({ users: signedIn })
-  assert.equal(el('account-btn-avatar').textContent, 'G')
-  assert.equal(el('account-btn-name').textContent, 'Ginpika')
-  assert.equal(el('account-btn-sub').textContent, 'HostID SSO')
+  assert.equal(el('account-btn-name').textContent, '本地用户')
   await el('account-btn').click()
-  assert.ok(el('home').hidden)
+  await flushMicrotasks()
+  assert.equal(el('home').hidden, false)
   assert.equal(el('account-panel').hidden, false)
   assert.ok(el('local-editor').hidden)
-  assert.ok(el('hostid-form').hidden)
-  assert.equal(el('sso-profile').hidden, false)
-  assert.equal(el('sso-host').textContent, 'hostid.example.com')
-  assert.equal(el('sso-email').textContent, signedIn.sso.email)
-  assert.equal(el('sso-user').getAttribute('aria-pressed'), 'true')
-
-  await el('local-user').click()
-  assert.equal(invokes.at(-1).cmd, 'desktop_switch_user')
-  assert.equal(invokes.at(-1).args.kind, 'local')
-  assert.equal(el('local-user').getAttribute('aria-pressed'), 'true')
-  assert.equal(el('sso-user').getAttribute('aria-pressed'), 'false')
+  assert.equal(el('remote-profiles').hidden, false)
+  const rows = el('remote-users').children.filter(row => !row.hidden)
+  assert.deepEqual(rows.map(r => r.children[0].children[1].children[0].textContent), ['甲', '乙'])
+  await rows[1].children[1].click()
+  assert.equal(invokes.at(-1).cmd, 'desktop_logout_remote')
+  assert.equal(invokes.at(-1).args.url, signedIn.sites[1])
+  emitTauri('rukksh://user', localUsers)
+  assert.ok(el('remote-profiles').hidden)
   await el('toggle-local-editor').click()
   assert.ok(el('local-name').focused)
   el('local-name').value = '未保存'
@@ -449,40 +439,49 @@ test('account management switches identities, edits local profile, cancels draft
   assert.equal(el('account-btn-avatar').textContent, '工')
   assert.equal(el('account-btn-name').textContent, '工作区用户')
   assert.ok(el('local-editor').hidden)
-  await el('sso-user').click()
-  assert.equal(invokes.at(-1).args.kind, 'sso')
-  await el('logout-sso').click()
-  assert.equal(invokes.at(-1).cmd, 'desktop_logout_hostid')
-  emitTauri('rukksh://user', localUsers)
-  assert.equal(el('hostid-form').hidden, false)
   await doc.dispatchEvent('keydown', { key: 'Escape' })
   assert.ok(el('account-panel').hidden)
   assert.ok(el('account-btn').focused)
 })
 
-test('expired HostID login supports relogin, address correction and dismissal', async () => {
-  const { el, invokes, doc } = await launch({
-    platform: 'Win32',
-    state: { sessionExpired: true },
-    commands: { desktop_relogin_hostid: () => { throw new Error('请先输入 HostID 服务端地址') } },
+test('remote row connects to its own instance without overwriting the local profile', async () => {
+  const { el, invokes } = await launch({ users: signedIn })
+  await el('account-btn').click()
+  await flushMicrotasks()
+  await el('remote-users').children[1].children[0].click()
+  assert.ok(el('account-panel').hidden)
+  assert.equal(el('remote-url').value, signedIn.sites[1])
+  assert.equal(el('account-btn-name').textContent, '本地用户')
+  assert.equal(invokes.at(-1).cmd, 'desktop_choose_remote')
+  assert.equal(invokes.at(-1).args.url, signedIn.sites[1])
+})
+
+test('delayed profile responses cannot restore an account after logout', async () => {
+  let resolve
+  const { el, emitTauri } = await launch({
+    users: { ...localUsers, sites: ['https://one.example'] },
+    commands: { desktop_remote_user: () => new Promise(done => { resolve = done }) },
   })
-  assert.equal(doc.body.classList.contains('is-mac'), false)
-  assert.ok(invokes.some(c => c.cmd === 'plugin:window|is_maximized'))
-  assert.ok(!invokes.some(c => c.cmd === 'plugin:window|set_theme'))
-  assert.equal(el('session-banner').hidden, false)
-  assert.equal(el('sso-badge').textContent, '会话已失效')
-  assert.equal(el('login-hostid').textContent, '重新登录')
-  await el('session-relogin').click()
-  assert.equal(el('account-panel').hidden, false)
-  assert.ok(el('hostid-url').focused)
-  assert.match(el('detail').textContent, /请先输入/)
-  await el('hostid-form').dispatchEvent('submit')
-  assert.equal(invokes.at(-1).cmd, 'desktop_login_hostid')
-  assert.equal(invokes.at(-1).args.url, 'https://hostid.example.com')
-  await el('account-back').click()
-  await el('session-dismiss').click()
-  assert.ok(el('session-banner').hidden)
-  assert.equal(invokes.at(-1).cmd, 'desktop_dismiss_session_notice')
+  await el('account-btn').click()
+  emitTauri('rukksh://user', localUsers)
+  resolve({ name: 'old' })
+  await flushMicrotasks()
+  assert.ok(el('remote-profiles').hidden)
+  assert.equal(el('remote-users').children.length, 0)
+})
+
+test('browser login is cancellable while the form is locked', async () => {
+  const { el, invokes, doc, emitTauri } = await launch({ platform: 'Win32' })
+  await el('open-remote').click()
+  emitTauri('rukksh://status', { phase: 'browser', detail: '请在浏览器中确认' })
+  assert.equal(el('cancel-login').hidden, false)
+  assert.ok(el('controls').disabled)
+  await doc.dispatchEvent('keydown', { key: 'Escape' })
+  assert.equal(invokes.at(-1).cmd, 'desktop_cancel_login')
+  emitTauri('rukksh://status', { phase: 'idle', detail: '已取消登录' })
+  assert.ok(el('cancel-login').hidden)
+  assert.equal(el('controls').disabled, false)
+  assert.equal(el('remote-expand').hidden, false)
 })
 
 test('remote form keeps its draft, validates before persistence, and removes individual recent sites', async () => {
@@ -533,7 +532,7 @@ test('delayed snapshots cannot replace a newer user or a remote address being ed
   })
   await el('open-remote').click()
   el('remote-url').value = 'https://draft.example.com'
-  emitTauri('rukksh://user', signedIn)
+  emitTauri('rukksh://user', { ...signedIn, local: { name: 'Ginpika' } })
   resolveUsers(localUsers)
   resolveStatus({ phase: 'idle', remoteBaseUrl: 'https://old.example.com' })
   await flushMicrotasks()
@@ -546,7 +545,8 @@ test('resuming an instance preserves its route and requires the same remote depl
   const { el, invokes, emitTauri } = await launch({
     state: { mode: 'remote', remoteBaseUrl, instance: { mode: 'remote', url: remoteBaseUrl + '/#/graph' } },
   })
-  assert.equal(el('remote-expand').hidden, false)
+  assert.equal(el('remote-expand').hidden, true)
+  await el('open-remote').click()
   assert.equal(el('remote-label').textContent, '回到远程实例')
   await el('remote-form').dispatchEvent('submit')
   assert.equal(invokes.at(-1).cmd, 'desktop_show_instance')
@@ -576,7 +576,7 @@ test('busy states block duplicate submission and report failures without losing 
   await el('remote-form').dispatchEvent('submit')
   assert.ok(el('controls').disabled)
   assert.equal(invokes.filter(c => c.cmd === 'desktop_choose_remote').length, 1)
-  emitTauri('rukksh://status', { phase: 'boot', detail: '请在登录窗口完成 HostID 登录' })
+  emitTauri('rukksh://status', { phase: 'boot', detail: '请在浏览器完成 HostID 登录' })
   done(null)
   await first
   assert.ok(el('controls').disabled)

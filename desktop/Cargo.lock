@@ -3506,6 +3506,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "getrandom 0.4.3",
+ "httparse",
  "image",
  "objc2",
  "objc2-app-kit",
@@ -3514,6 +3516,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-shell",

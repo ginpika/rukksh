@@ -59,10 +59,14 @@ pub(super) fn read_cookies(webview: &Webview) -> Result<Vec<Cookie<'static>>, St
     recv_cookie_reply(rx, "读取 WebView Cookie")
 }
 
-/// 异步删除指定 `WKWebView` Cookie Store 中的 Cookie，不在主线程阻塞等待。
-pub(super) fn delete_cookie(webview: &Webview, cookie: &Cookie<'_>) -> Result<(), String> {
+/// 异步写入或删除指定 `WKWebView` Cookie Store 中的 Cookie，不在主线程阻塞等待。
+pub(super) fn update_cookie(
+    webview: &Webview,
+    cookie: &Cookie<'_>,
+    delete: bool,
+) -> Result<(), String> {
     if MainThreadMarker::new().is_some() {
-        return Err("不能在主线程删除 WebView Cookie".into());
+        return Err("不能在主线程更新 WebView Cookie".into());
     }
     let owned = cookie.clone().into_owned();
     let (tx, rx) = mpsc::channel();
@@ -86,12 +90,16 @@ pub(super) fn delete_cookie(webview: &Webview, cookie: &Cookie<'_>) -> Result<()
                 let block = RcBlock::new(move || {
                     let _ = done.send(Ok(()));
                 });
-                store.deleteCookie_completionHandler(&ns_cookie, Some(&block));
+                if delete {
+                    store.deleteCookie_completionHandler(&ns_cookie, Some(&block));
+                } else {
+                    store.setCookie_completionHandler(&ns_cookie, Some(&block));
+                }
             }
         })
-        .map_err(|err| format!("无法清除本地 HostID Cookie：{err}"))?;
+        .map_err(|err| format!("更新桌面会话 Cookie 失败：{err}"))?;
 
-    recv_cookie_reply(rx, "无法清除本地 HostID Cookie")?
+    recv_cookie_reply(rx, "更新桌面会话 Cookie 失败")?
 }
 
 fn recv_cookie_reply<T>(rx: mpsc::Receiver<T>, context: &str) -> Result<T, String> {
@@ -134,7 +142,6 @@ unsafe fn ns_http_cookie_to_tauri(cookie: &NSHTTPCookie) -> Cookie<'static> {
 
 unsafe fn tauri_cookie_to_ns(cookie: &Cookie<'_>) -> Option<Retained<NSHTTPCookie>> {
     let nstring_true = ns_string!("TRUE");
-    let nstring_false = ns_string!("FALSE");
     let nstring_0 = ns_string!("0");
     let nstring_1 = ns_string!("1");
 
@@ -166,22 +173,12 @@ unsafe fn tauri_cookie_to_ns(cookie: &Cookie<'_>) -> Option<Retained<NSHTTPCooki
         properties.insert(NSHTTPCookieVersion, nstring_0);
     }
 
-    if let Some(secure) = cookie.secure() {
-        properties.insert(
-            NSHTTPCookieSecure,
-            if secure { nstring_true } else { nstring_false },
-        );
+    // NSHTTPCookie 按键是否存在识别 Secure，写入字符串 FALSE 仍会启用。
+    if cookie.secure() == Some(true) {
+        properties.insert(NSHTTPCookieSecure, nstring_true);
     }
-
-    if let Some(http_only) = cookie.http_only() {
-        properties.insert(
-            ns_string!("HttpOnly"),
-            if http_only {
-                nstring_true
-            } else {
-                nstring_false
-            },
-        );
+    if cookie.http_only() == Some(true) {
+        properties.insert(ns_string!("HttpOnly"), nstring_true);
     }
 
     if let Some(same_site) = cookie.same_site() {
@@ -200,6 +197,31 @@ unsafe fn tauri_cookie_to_ns(cookie: &Cookie<'_>) -> Option<Retained<NSHTTPCooki
 mod tests {
     use super::*;
     use tauri::webview::cookie::time::Duration as CookieDuration;
+
+    #[test]
+    fn desktop_session_survives_macos_cookie_conversion() {
+        for (domain, secure) in [("127.0.0.1", false), ("app.example.com", true)] {
+            let name = format!("rukksh_desktop_{}", "n".repeat(43));
+            let value = "v".repeat(43);
+            let cookie = Cookie::build((name.clone(), value.clone()))
+                .domain(domain)
+                .secure(secure)
+                .path("/")
+                .http_only(true)
+                .same_site(SameSite::Lax)
+                .expires(OffsetDateTime::now_utc() + CookieDuration::days(7))
+                .build();
+            unsafe {
+                let ns = tauri_cookie_to_ns(&cookie).unwrap();
+                let back = ns_http_cookie_to_tauri(&ns);
+                assert_eq!(back.secure(), Some(secure));
+                assert_eq!(back.http_only(), Some(true));
+                assert_eq!(back.domain(), Some(domain));
+                assert_eq!(back.value(), value);
+                assert_eq!(back.name(), name);
+            }
+        }
+    }
 
     #[test]
     fn round_trips_shared_and_host_cookies_with_ns_http_cookie() {

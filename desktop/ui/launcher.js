@@ -8,7 +8,7 @@ document.title = byId('brand-name').textContent = brand.name || ''
 const remoteInput = byId('remote-url')
 if (brand.slug) remoteInput.placeholder = 'https://' + brand.slug + '.example.com'
 
-// 实例可能单独设过窗口外观。回到标题页时，让原生控件和插图都跟随系统。
+// 实例可能单独设过窗口外观。回到标题页时，让原生控件和页面都跟随系统。
 const isMac = /Mac/i.test(navigator.platform)
 document.body.classList.toggle('is-mac', isMac)
 document.body.classList.toggle('is-windows', /^Win/i.test(navigator.platform))
@@ -70,45 +70,70 @@ const remote = byId('remote-expand')
 const editor = byId('local-editor')
 const controls = byId('controls')
 const detail = byId('detail')
-const hostidInput = byId('hostid-url')
+const accountDetail = byId('account-detail')
+const cancelLogin = byId('cancel-login')
 let state = { phase: 'idle' }
-let users = { current: 'local', local: { name: '', avatar: '' }, sso: null }
+let users = { local: { name: '', avatar: '' }, sites: [] }
 let submitting = false
 
 function message(text = '', kind = '') {
-  detail.hidden = !text
-  detail.className = kind
-  detail.textContent = text
-  if (text && kind === 'danger') detail.scrollIntoView({ block: 'nearest' })
+  for (const el of [detail, accountDetail]) {
+    el.hidden = !text || (el === detail ? !account.hidden : account.hidden)
+    el.className = kind
+    el.textContent = el.hidden ? '' : text
+    if (!el.hidden && kind === 'danger') el.scrollIntoView({ block: 'nearest' })
+  }
+}
+
+function togglePanel(open) {
+  if (controls.disabled) return
+  if (!editor.hidden) setEditing(false)
+  byId('account-btn').setAttribute('aria-expanded', String(open))
+  account.hidden = !open
+  message()
+  if (open) {
+    byId('toggle-local-editor').focus()
+    refreshRemoteUsers()
+  } else byId('account-btn').focus()
 }
 
 function show(view, focus) {
-  for (const page of [home, account, remote]) page.hidden = page !== view
+  home.hidden = view !== home
+  remote.hidden = view !== remote
   message()
   if (focus) byId(focus).focus()
 }
 
 function back() {
+  if (state.phase === 'browser') return cancelLogin.click()
   if (controls.disabled) return
   if (!editor.hidden) setEditing(false)
-  else if (!account.hidden) show(home, 'account-btn')
+  else if (!account.hidden) togglePanel(false)
   else if (!remote.hidden) show(home, 'open-remote')
 }
 
-byId('account-btn').addEventListener('click', () => show(account, 'account-back'))
+byId('account-btn').addEventListener('click', () => togglePanel(account.hidden))
+document.addEventListener('pointerdown', e => {
+  if (!account.hidden && !account.contains(e.target) && !byId('account-btn').contains(e.target)) togglePanel(false)
+})
 byId('open-remote').addEventListener('click', () => show(remote, 'remote-url'))
 byId('remote-back').addEventListener('click', back)
-byId('account-back').addEventListener('click', back)
+cancelLogin.addEventListener('click', async () => {
+  cancelLogin.disabled = true
+  try { await invoke('desktop_cancel_login') }
+  catch (err) { message(String(err), 'danger') }
+  finally { cancelLogin.disabled = false }
+})
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) back()
 })
 
 // 命令返回只代表 Rust 接受了请求，长任务由后续状态事件结束。
 function syncBusy() {
-  controls.disabled = submitting || ['boot', 'entering', 'returning', 'ready'].includes(state.phase)
+  controls.disabled = submitting || ['boot', 'browser', 'entering', 'returning', 'ready'].includes(state.phase)
 }
 
-async function run(command, args, onError) {
+async function run(command, args) {
   if (controls.disabled) return
   submitting = true
   syncBusy()
@@ -124,7 +149,6 @@ async function run(command, args, onError) {
     submitting = false
     syncBusy()
   }
-  if (onError) onError()
   message(failure, 'danger')
 }
 
@@ -151,10 +175,7 @@ function applyVeil(phase) {
 function renderStatus(next, initial = false) {
   state = next
   const base = siteAddress(state.remoteBaseUrl)
-  if (initial && base && !remoteInput.value && !home.hidden) {
-    remoteInput.value = base
-    if (state.instance?.mode === 'remote') show(remote)
-  }
+  if (initial && base && !remoteInput.value && !home.hidden) remoteInput.value = base
   // choose_remote 只发起校验。连接失败或取消登录时不要把地址写进最近使用。
   if (base && state.mode === 'remote' && ['entering', 'remote'].includes(state.phase) && hosts[0] !== base) {
     saveHosts([base, ...hosts.filter(host => host !== base)].slice(0, 6))
@@ -163,7 +184,9 @@ function renderStatus(next, initial = false) {
   applyVeil(state.phase)
   renderTargets()
   renderUsers()
-  if (state.phase === 'boot') message(state.detail || '正在准备…', 'loading')
+  cancelLogin.hidden = state.phase !== 'browser'
+  byId('history').hidden = !hosts.length || !cancelLogin.hidden
+  if (state.phase === 'boot' || state.phase === 'browser') message(state.detail || '正在准备…', 'loading')
   else if (state.phase === 'error') message(state.detail || '操作失败，请重试', 'danger')
   else message(state.phase === 'idle' ? state.detail : '')
 }
@@ -200,7 +223,7 @@ function canResumeRemote(base = siteAddress(state.remoteBaseUrl)) {
 }
 
 function renderTargets() {
-  byId('choose-local-label').textContent = state.instance?.mode === 'local' ? '回到本地实例' : '进入本地实例'
+  byId('choose-local-label').textContent = state.instance?.mode === 'local' ? '回到本地实例' : '启动本地实例'
   const base = siteAddress(state.remoteBaseUrl)
   const resume = canResumeRemote(base)
   byId('remote-label').textContent = resume ? '回到远程实例' : '连接'
@@ -273,7 +296,6 @@ renderHosts()
 // 本地用户与 HostID 身份
 const localName = byId('local-name')
 const avatarFile = byId('avatar-file')
-let hostidBase = ''
 let avatarDraft = ''
 let avatarRevision = 0
 
@@ -287,6 +309,7 @@ function paintAvatar(el, name, avatar) {
   }
   const image = document.createElement('img')
   image.alt = ''
+  image.referrerPolicy = 'no-referrer'
   image.addEventListener('error', () => {
     if (el.contains(image)) paintAvatar(el, name, '')
   })
@@ -295,50 +318,58 @@ function paintAvatar(el, name, avatar) {
 }
 
 function renderUsers() {
-  const { local, sso } = users
-  const signedIn = sso && !state.sessionExpired
-  const useSso = Boolean(signedIn && users.current === 'sso')
-  const current = useSso ? sso : local
-  paintAvatar(byId('account-btn-avatar'), current.name, current.avatar)
-  byId('account-btn-name').textContent = current.name || '本地用户'
-  byId('account-btn-sub').textContent = useSso ? 'HostID SSO' : signedIn ? '本地身份' : '未登录 HostID'
-  byId('session-banner').hidden = !state.sessionExpired
-
-  byId('local-user').setAttribute('aria-pressed', String(!useSso))
+  const { local } = users
+  paintAvatar(byId('account-btn-avatar'), local.name, local.avatar)
+  byId('account-btn-name').textContent = local.name || '本地用户'
   paintAvatar(byId('local-avatar'), local.name, local.avatar)
   byId('local-display').textContent = local.name || '本地用户'
-  byId('sso-profile').hidden = !signedIn
-  byId('hostid-form').hidden = Boolean(signedIn)
-  byId('sso-badge').textContent = signedIn ? '已登录' : state.sessionExpired ? '会话已失效' : '未登录'
-  byId('login-hostid').textContent = state.sessionExpired ? '重新登录' : '登录'
-  if (signedIn) {
-    byId('sso-user').setAttribute('aria-pressed', String(useSso))
-    paintAvatar(byId('sso-avatar'), sso.name, sso.avatar)
-    byId('sso-name').textContent = sso.name
-    byId('sso-email').textContent = sso.email || 'HostID SSO'
-    byId('sso-host').textContent = hostidBase.replace(/^https?:\/\//, '')
-  }
 }
 
-async function refreshHostidBase() {
-  const base = await invoke('desktop_hostid_base').catch(() => '')
-  if (base) {
-    if (!hostidInput.value || hostidInput.value === hostidBase || users.sso) hostidInput.value = base
-    hostidBase = base
-    byId('sso-host').textContent = base.replace(/^https?:\/\//, '')
+// 按上次连接顺序放置各行。慢站点不会阻塞其他站点，旧响应只能更新已移除的行。
+function refreshRemoteUsers() {
+  const group = byId('remote-profiles')
+  const list = byId('remote-users')
+  group.hidden = true
+  list.textContent = ''
+  for (const url of users.sites || []) {
+    const row = document.createElement('li')
+    row.hidden = true
+    list.appendChild(row)
+    invoke('desktop_remote_user', { url }).then(user => {
+      if (!user || !list.contains(row)) return
+      const avatar = document.createElement('span')
+      avatar.className = 'avatar'
+      paintAvatar(avatar, user.name, user.avatar)
+      const identity = document.createElement('span')
+      identity.className = 'identity'
+      const name = document.createElement('strong')
+      name.textContent = user.name
+      const host = document.createElement('span')
+      host.textContent = url.replace(/^https?:\/\//, '')
+      identity.append(name, host)
+      const connect = document.createElement('button')
+      connect.type = 'button'
+      connect.className = 'person'
+      connect.title = '连接 ' + url
+      connect.append(avatar, identity)
+      connect.addEventListener('click', () => {
+        togglePanel(false)
+        remoteInput.value = url
+        renderTargets()
+        show(remote)
+        return canResumeRemote() ? run('desktop_show_instance') : run('desktop_choose_remote', { url })
+      })
+      const logout = document.createElement('button')
+      logout.type = 'button'
+      logout.className = 'remove'
+      logout.title = '退出 ' + user.name + ' · ' + host.textContent
+      logout.setAttribute('aria-label', logout.title)
+      logout.innerHTML = '<svg aria-hidden="true"><use href="lucide.svg#log-out" /></svg>'
+      logout.addEventListener('click', () => run('desktop_logout_remote', { url }))
+      row.append(connect, logout)
+      row.hidden = group.hidden = false
+    }).catch(() => { /* 离线或校验失败的实例不列为已登录 */ })
   }
-}
-
-for (const kind of ['local', 'sso']) {
-  byId(kind + '-user').addEventListener('click', async () => {
-    if (users.current === kind) return
-    const result = await run('desktop_switch_user', { kind })
-    if (result) {
-      users = result.value
-      renderUsers()
-      byId(kind + '-user').focus()
-    }
-  })
 }
 
 function paintDraft() {
@@ -442,24 +473,7 @@ localName.addEventListener('keydown', e => {
     saveLocal()
   }
 })
-byId('logout-sso').addEventListener('click', () => run('desktop_logout_hostid'))
-hostidInput.addEventListener('input', () => message())
-byId('hostid-form').addEventListener('submit', e => {
-  e.preventDefault()
-  const url = validateAddress(hostidInput)
-  if (url) return run('desktop_login_hostid', { url })
-})
-byId('session-dismiss').addEventListener('click', async () => {
-  const result = await run('desktop_dismiss_session_notice')
-  if (result) {
-    state.sessionExpired = false
-    renderUsers()
-  }
-})
-byId('session-relogin').addEventListener('click', () =>
-  run('desktop_relogin_hostid', undefined, () => show(account, 'hostid-url')))
-
-// 首次进入时才定位到可恢复的远程实例。迟到的初始快照不覆盖新事件或表单。
+// 迟到的初始快照不覆盖较新的事件或表单。
 async function subscribe(eventName, command, render) {
   let updated = false
   try {
@@ -477,5 +491,5 @@ subscribe('rukksh://status', 'desktop_state', renderStatus)
 subscribe('rukksh://user', 'desktop_users', next => {
   users = next
   renderUsers()
-  refreshHostidBase()
+  if (!account.hidden) refreshRemoteUsers()
 })

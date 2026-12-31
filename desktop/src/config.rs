@@ -19,13 +19,20 @@ impl Default for Mode {
     }
 }
 
+/// 只记站点与凭据的名称。会话值由系统 WebView 保管。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAccount {
+    pub url: String,
+    pub cookie: String,
+}
+
 /// 壳的持久化配置（{AppConfigDir}/config.json）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     /// 本地实例使用随机端口，按本地 / 远程站点分别保存共享选择。
     #[serde(default, rename = "clientSharing")]
     pub client_sharing: std::collections::BTreeMap<String, crate::client_info::Sharing>,
-    /// 上次使用的模式（引导页据此默认高亮，不自动连）
+    /// 上次使用的模式（引导页不自动连接）
     #[serde(default)]
     pub mode: Mode,
     /// 远程模式的服务端地址（形如 https://rukksh.example.com，不带结尾斜杠）
@@ -37,33 +44,8 @@ pub struct Config {
     /// 本地用户头像：data:image/...;base64,... 的小图（引导页压到 128px）；空 = 用首字母兜底
     #[serde(default, rename = "localUserAvatar")]
     pub local_user_avatar: String,
-    /// 当前用户在菜单里选中的身份："local" | "sso"
-    #[serde(default = "default_current_user", rename = "currentUser")]
-    pub current_user: String,
-    /// 最近一次通过校验的 HostID 服务地址
-    #[serde(default, rename = "hostidBaseUrl")]
-    pub hostid_base_url: String,
-    /// 远程实例公布的 SSO Cookie 名称。旧配置为空时使用 HostID 默认值。
-    #[serde(
-        default,
-        rename = "hostidCookieName",
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub hostid_cookie_name: String,
-    /// hostid SSO 用户（登录成功后由登录窗口回传写入；name 空 = 未登录）
-    #[serde(default, rename = "ssoUserName")]
-    pub sso_user_name: String,
-    /// hostid SSO 用户头像（avatarUrl，可能为空）
-    #[serde(default, rename = "ssoUserAvatar")]
-    pub sso_user_avatar: String,
-    /// hostid SSO 用户邮箱
-    #[serde(default, rename = "ssoUserEmail")]
-    pub sso_user_email: String,
-}
-
-/// 缺省当前用户：本地用户
-fn default_current_user() -> String {
-    "local".to_string()
+    #[serde(default, rename = "remoteAccounts")]
+    pub remote_accounts: Vec<RemoteAccount>,
 }
 
 impl Default for Config {
@@ -74,12 +56,7 @@ impl Default for Config {
             remote_base_url: String::new(),
             local_user_name: String::new(),
             local_user_avatar: String::new(),
-            current_user: default_current_user(),
-            hostid_base_url: String::new(),
-            hostid_cookie_name: String::new(),
-            sso_user_name: String::new(),
-            sso_user_avatar: String::new(),
-            sso_user_email: String::new(),
+            remote_accounts: Vec::new(),
         }
     }
 }

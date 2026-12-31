@@ -34,34 +34,14 @@
                 <span id="brand-name"></span>
               </h1>
 
-              <button class="account" type="button" id="account-btn" aria-controls="account-panel">
-                <span class="avatar" id="account-btn-avatar" aria-hidden="true"></span>
-                <span class="identity">
-                  <strong id="account-btn-name"></strong>
-                  <span id="account-btn-sub"></span>
-                </span>
-                <span class="manage">用户管理 <svg aria-hidden="true"><use href="lucide.svg#chevron-right" /></svg></span>
-              </button>
-
-              <div class="notice" id="session-banner" role="alert" hidden>
-                <svg aria-hidden="true"><use href="lucide.svg#circle-alert" /></svg>
-                <span>HostID 会话已失效</span>
-                <button id="session-relogin" type="button">重新登录</button>
-                <button id="session-dismiss" type="button" aria-label="关闭提示">
-                  <svg aria-hidden="true"><use href="lucide.svg#close" /></svg>
-                </button>
-              </div>
-
               <div class="choices">
                 <button class="action primary" id="choose-local" type="button">
                   <svg aria-hidden="true"><use href="lucide.svg#monitor" /></svg>
-                  <span id="choose-local-label">进入本地实例</span>
-                  <svg aria-hidden="true"><use href="lucide.svg#arrow-right" /></svg>
+                  <span id="choose-local-label">启动本地实例</span>
                 </button>
                 <button class="action" id="open-remote" type="button" aria-controls="remote-expand">
                   <svg aria-hidden="true"><use href="lucide.svg#globe" /></svg>
                   <span>连接远程实例</span>
-                  <svg aria-hidden="true"><use href="lucide.svg#arrow-right" /></svg>
                 </button>
               </div>
             </section>
@@ -71,7 +51,7 @@
                 <svg aria-hidden="true"><use href="lucide.svg#arrow-left" /></svg>返回
               </button>
               <h2 id="remote-title">连接远程实例</h2>
-              <p class="hint">如需验证身份，将自动打开 HostID 登录窗口。</p>
+              <p class="hint">需要登录时，将在系统默认浏览器中打开此实例。</p>
               <form id="remote-form" novalidate>
                 <div class="label">
                   <label for="remote-url">实例地址</label>
@@ -81,7 +61,6 @@
                   spellcheck="false" autocapitalize="off" autocomplete="off" required />
                 <button class="action primary" id="choose-remote" type="submit">
                   <span id="remote-label">连接</span>
-                  <svg aria-hidden="true"><use href="lucide.svg#arrow-right" /></svg>
                 </button>
               </form>
               <div class="recent" id="history" hidden>
@@ -90,25 +69,23 @@
               </div>
             </section>
 
-            <section id="account-panel" aria-labelledby="account-title" hidden>
-              <button id="account-back" type="button" class="back">
-                <svg aria-hidden="true"><use href="lucide.svg#arrow-left" /></svg>返回
-              </button>
-              <h2 id="account-title">用户管理</h2>
-              <p class="hint">下次启动本地实例时，将使用所选的身份和资料。</p>
+            <button class="account" type="button" id="account-btn" aria-controls="account-panel" aria-expanded="false">
+              <span class="avatar" id="account-btn-avatar" aria-hidden="true"></span>
+              <strong id="account-btn-name">本地用户</strong>
+            </button>
+            <section id="account-panel" aria-label="用户资料" hidden>
               <div class="profile">
                 <div class="label">
-                  <h3>本地身份</h3>
+                  <h3>本地用户</h3>
                   <button type="button" id="toggle-local-editor" class="text-btn"
                     aria-expanded="false" aria-controls="local-editor">
                     <svg aria-hidden="true"><use href="lucide.svg#pencil" /></svg>编辑资料
                   </button>
                 </div>
-                <button type="button" class="person" id="local-user">
+                <div class="person" id="local-user">
                   <span class="avatar" id="local-avatar" aria-hidden="true"></span>
                   <strong id="local-display"></strong>
-                  <svg class="selected" aria-hidden="true"><use href="lucide.svg#check" /></svg>
-                </button>
+                </div>
                 <div class="editor" id="local-editor" hidden>
                   <div class="row">
                     <button id="pick-avatar-btn" type="button" aria-label="更换头像" title="更换头像">
@@ -125,44 +102,20 @@
                   </div>
                 </div>
               </div>
-              <div class="profile">
-                <div class="label">
-                  <h3>HostID SSO</h3>
-                  <span class="caption" id="sso-badge"></span>
-                </div>
-                <div id="sso-profile" hidden>
-                  <button type="button" class="person" id="sso-user">
-                    <span class="avatar" id="sso-avatar" aria-hidden="true"></span>
-                    <span class="identity">
-                      <strong id="sso-name"></strong>
-                      <span id="sso-email"></span>
-                    </span>
-                    <svg class="selected" aria-hidden="true"><use href="lucide.svg#check" /></svg>
-                  </button>
-                  <div class="row">
-                    <span class="caption" id="sso-host"></span>
-                    <button id="logout-sso" class="text-btn danger" type="button">
-                      <svg aria-hidden="true"><use href="lucide.svg#log-out" /></svg>退出登录
-                    </button>
-                  </div>
-                </div>
-                <form id="hostid-form" novalidate>
-                  <input id="hostid-url" type="url" placeholder="https://hostid.example.com"
-                    spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="HostID 服务地址" required />
-                  <div class="row">
-                    <span class="caption">在独立窗口完成登录</span>
-                    <button class="compact primary" id="login-hostid" type="submit">登录</button>
-                  </div>
-                </form>
+              <div id="remote-profiles" hidden>
+                <h3>远程用户</h3>
+                <ul id="remote-users"></ul>
               </div>
+              <p id="account-detail" role="status" hidden></p>
             </section>
           </fieldset>
-
-          <p id="detail" role="status" hidden></p>
+          <div class="status">
+            <p id="detail" role="status" hidden></p>
+            <button type="button" class="text-btn" id="cancel-login" hidden>取消登录</button>
+          </div>
         </div>
       </main>
 
-      <div class="landscape" aria-hidden="true" data-tauri-drag-region></div>
       <div class="veil" id="veil" aria-hidden="true"></div>
     </div>
     <div id="rz" aria-hidden="true">

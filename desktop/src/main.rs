@@ -3,7 +3,7 @@
 //! - 本机模式：壳拉起内置 JRE + fat jar 作为 sidecar，只绑回环、随机端口；壳每次启动生成
 //!   一次性令牌，既作为环境变量传给后端（DesktopTokenFilter 校验），也交给本机后端的主页面，
 //!   前端统一在请求头带回来。固定本地单用户，不走 SSO。
-//! - 远程模式：不启动 sidecar，窗口直接加载服务端站点，进入前由 hostid 模块校验共享会话。
+//! - 远程模式：不启动 sidecar，窗口直接加载服务端站点，进入前由 hostid 模块校验实例会话。
 //!
 //! 两种模式的共同点：实例最终落在一个 **同源 HTTP 地址** 上（本机 `http://127.0.0.1:{端口}`、
 //! 远程 `https://{域名}`），所以前端那份「相对 /api + Cookie + SSE」的代码一行都不用改。
@@ -13,13 +13,13 @@
 //! webview，这里不走那条路）。所以「回到实例」靠**保存 / 恢复状态**：
 //!   · 离开实例前，把它的当前地址（含 #hash 路由）记进壳状态（见 open_launcher_home）；
 //!   · 引导页据此把对应卡片换成「回到实例」，点它直接导航回那个地址（见 desktop_show_instance）；
-//!   · 会话（本机一次性令牌 / hostid cookie）与业务数据都在后端，主题、聊天会话等前端状态已在
+//!   · 会话（本机一次性令牌 / 实例 Cookie）与业务数据都在后端，主题、聊天会话等前端状态已在
 //!     localStorage，重新渲染后自然回到离开时的位置与内容。
 //! 只有「首次进入 / 登出」铺高斯模糊加载层；引导页与实例页之间的来回是直接导航。
 //!
 //! 启动一律停在自带的引导页（ui/index.html）：由用户当场选本机还是远程，壳不自动连任何一个。
 //! 选本机就拉起 sidecar；选远程则先校验会话再进入实例。选择会写进配置，
-//! 下次进来在引导页上做默认高亮。
+//! 下次连接时预填上次成功使用的实例地址。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -49,7 +49,7 @@ use tauri::{
 
 /// 引导页订阅的状态事件名
 const STATUS_EVENT: &str = "rukksh://status";
-/// 引导页订阅的用户事件名（当前用户 / 本地用户 / hostid SSO 用户有变即推一份）
+/// 引导页订阅的用户事件名（本地资料和远程站点变化时更新）
 const USER_EVENT: &str = "rukksh://user";
 /// 主窗口标签（capabilities 里也按它授权）：单窗口单 webview，
 /// 引导页与实例页是它先后加载的两份 document（见文件头说明）
@@ -201,9 +201,6 @@ pub struct Status {
     /// idle=待选择 / boot=正在启动本机后端 / ready=已跳转本机后端 / remote=已跳转远程 / error=失败
     phase: String,
     detail: String,
-    /// 会话是否已失效（登出 / 被 hostid 打回）：引导页据此显示「重新登录」横幅。
-    /// 放状态里而不是靠事件推送，是因为带窗口回引导页时页面还没加载，事件会丢。
-    session_expired: bool,
     /// 存活的实例会话（Some = 实例窗口还在后台，对应卡片显示「回到实例」）
     instance: Option<InstanceSession>,
 }
@@ -217,44 +214,20 @@ pub struct LocalUser {
     avatar: String,
 }
 
-/// hostid SSO 用户（登录窗口回传后展示在引导页用户菜单里）
 #[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SsoUserView {
-    name: String,
-    /// 头像地址（hostid avatarUrl，可能为空 → 前端用首字母兜底）
-    avatar: String,
-    email: String,
-}
-
-/// 引导页用户菜单的全量身份视图：当前选中的身份 + 本地用户 + hostid SSO 用户（未登录为 null）
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Users {
-    /// 当前选中的身份："local" | "sso"
-    current: String,
     local: LocalUser,
-    sso: Option<SsoUserView>,
+    sites: Vec<String>,
 }
 
-/// 从配置组装用户视图
 fn users_snapshot(app: &AppHandle) -> Users {
     let cfg = config::load(app);
     Users {
-        current: cfg.current_user,
         local: LocalUser {
             name: cfg.local_user_name,
             avatar: cfg.local_user_avatar,
         },
-        sso: if cfg.sso_user_name.is_empty() {
-            None
-        } else {
-            Some(SsoUserView {
-                name: cfg.sso_user_name,
-                avatar: cfg.sso_user_avatar,
-                email: cfg.sso_user_email,
-            })
-        },
+        sites: cfg.remote_accounts.into_iter().map(|a| a.url).collect(),
     }
 }
 
@@ -646,28 +619,10 @@ fn desktop_state(shell: tauri::State<'_, Shell>) -> Status {
     shell.status.lock().unwrap().clone()
 }
 
-/// 读取用户菜单全量身份（当前用户 + 本地用户 + hostid SSO 用户）
+/// 读取用户菜单全量身份（本地用户与已连接的远程站点）
 #[tauri::command]
 fn desktop_users(app: AppHandle) -> Users {
     users_snapshot(&app)
-}
-
-/// 切换当前用户（"local" | "sso"）；未登录 hostid 时不允许选 sso
-#[tauri::command]
-fn desktop_switch_user(app: AppHandle, kind: String) -> Result<Users, String> {
-    config::update(&app, |cfg| {
-        match kind.as_str() {
-            "local" => {}
-            "sso" if !cfg.sso_user_name.is_empty() => {}
-            "sso" => return Err("尚未登录 HostID".to_string()),
-            other => return Err(format!("未知的用户类型：{other}")),
-        }
-        cfg.current_user = kind;
-        Ok(())
-    })?;
-    let snapshot = users_snapshot(&app);
-    let _ = app.emit(USER_EVENT, snapshot.clone());
-    Ok(snapshot)
 }
 
 /// 保存本地用户（引导页用户菜单提交）；下次启动本机后端时随环境变量注入
@@ -708,7 +663,6 @@ fn desktop_choose_local(app: AppHandle) -> Result<(), String> {
         Ok(())
     })?;
     set_choice(&app, config::Mode::Local, "");
-    hostid::set_session_expired(&app, false);
 
     if let Some(port) = backend::known_port(&app) {
         emit_status(&app, "ready", &format!("本地服务器已就绪（端口 {port}）"));
@@ -890,17 +844,14 @@ fn main() {
             client_info::desktop_permissions_status,
             client_info::desktop_open_permission_settings,
             desktop_users,
-            desktop_switch_user,
             desktop_save_local_user,
-            hostid::desktop_hostid_base,
-            hostid::desktop_relogin_hostid,
             desktop_return_done,
-            hostid::desktop_dismiss_session_notice,
-            hostid::desktop_logout_hostid,
             desktop_choose_local,
+            hostid::desktop_remote_user,
+            hostid::desktop_logout_remote,
+            hostid::desktop_cancel_login,
             hostid::desktop_choose_remote,
             desktop_show_instance,
-            hostid::desktop_login_hostid
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -914,7 +865,6 @@ fn main() {
                     remote_base_url: cfg.remote_base_url.clone(),
                     phase: "idle".to_string(),
                     detail: String::new(),
-                    session_expired: false,
                     instance: None,
                 }),
                 launcher_url: Mutex::new(String::new()),
@@ -991,15 +941,9 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("rukksh desktop 启动失败")
-        .run(|app, event| match event {
-            RunEvent::Exit => backend::stop(app),
-            // 主窗口一关就把附属窗口一起收掉：它们不是独立窗口，主窗口没了还留在屏幕上
-            // 会变成孤儿，而且进程会因为有窗口而赖着不退（本机后端也就一直跑着）。
-            RunEvent::WindowEvent { label, event, .. } if label == WINDOW_LABEL => {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
-                    hostid::close_window(app);
-                }
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                backend::stop(app);
             }
-            _ => {}
         });
 }

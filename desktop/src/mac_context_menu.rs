@@ -152,7 +152,7 @@ unsafe extern "C-unwind" fn will_open_menu(
     }
 }
 
-/// 仅对传入的主窗口 WKWebView 启用菜单过滤；HostID 登录等附属窗口保持默认右键行为。
+/// 仅对传入的主窗口 WKWebView 启用菜单过滤。
 pub fn install(window: &WebviewWindow) {
     let _ = window.with_webview(|webview| unsafe {
         let ptr = webview.inner().cast::<AnyObject>();

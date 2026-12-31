@@ -3,7 +3,6 @@ package cc.ginpika.rukksh.web.sso;
 import cc.ginpika.rukksh.config.DesktopProps;
 import cc.ginpika.rukksh.config.SsoProps;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -28,6 +27,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 public class SsoInterceptor implements HandlerInterceptor {
 
     public static final String ATTR = "ssoUser";
+    public static final String DESKTOP_LOGIN_TOKEN = SsoInterceptor.class.getName() + ".browserToken";
 
     private static final Logger log = LoggerFactory.getLogger(SsoInterceptor.class);
 
@@ -54,7 +54,11 @@ public class SsoInterceptor implements HandlerInterceptor {
             return true;
         }
 
-        String token = cookieToken(request);
+        var desktop = ssoService.desktop();
+        String id = DesktopSessions.cookie(request, desktop.cookieName());
+        // 授权页只接受浏览器的 HostID 登录，禁止桌面会话再签发新会话。
+        String token = id == null || isDesktopLogin(request)
+                ? DesktopSessions.cookie(request, props.getCookieName()) : desktop.resolve(id);
         if (token == null || token.isBlank()) {
             return unauthorized(request, response);
         }
@@ -63,6 +67,9 @@ public class SsoInterceptor implements HandlerInterceptor {
             user = ssoService.session(token);
         } catch (IOException e) {
             log.warn("HostID session check unavailable ({})", e.getClass().getSimpleName());
+            if (isDesktopLogin(request)) {
+                return loginError(response, 503, "暂时无法验证 HostID 登录，请稍后从桌面端重试。");
+            }
             return jsonError(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
                     Map.of("error", "sso_unavailable"));
         }
@@ -71,9 +78,13 @@ public class SsoInterceptor implements HandlerInterceptor {
         }
         if (!props.isAllowedOwner(user.get().getUsername(), user.get().getRole())) {
             log.warn("SSO single-owner gate rejected non-owner user: {}", user.get().getUsername());
+            if (isDesktopLogin(request)) {
+                return loginError(response, 403, "当前账号无权访问此实例。请在浏览器切换到所有者账号后重新连接。");
+            }
             return jsonError(response, HttpServletResponse.SC_FORBIDDEN,
                     Map.of("error", "owner_only", "message", "当前实例为单人私有部署，仅限所有者登录"));
         }
+        if (isDesktopLogin(request)) request.setAttribute(DESKTOP_LOGIN_TOKEN, token);
         request.setAttribute(ATTR, user.get());
         return true;
     }
@@ -91,20 +102,36 @@ public class SsoInterceptor implements HandlerInterceptor {
     }
 
     private boolean unauthorized(HttpServletRequest request, HttpServletResponse response) throws IOException {
-        String loginUrl = ssoService.loginUrl(redirectTarget(request));
+        String target = redirectTarget(request);
+        if (isDesktopLogin(request) && isHtmlRequest(request)) {
+            if (!"GET".equals(request.getMethod()) || request.getParameter("returned") != null) {
+                return loginError(response, 401, "实例未收到有效的 HostID 登录凭据。请检查共享 Cookie 域和实例公开地址后重新连接。");
+            }
+            target += (target.contains("?") ? "&" : "?") + "returned=1";
+        }
+        String loginUrl = ssoService.loginUrl(target);
         String uri = request.getRequestURI().substring(request.getContextPath().length());
-        if (uri.startsWith("/api/")) {
+        if (uri.startsWith("/api/") && !isDesktopLogin(request)) {
             return jsonError(response, HttpServletResponse.SC_UNAUTHORIZED,
                     Map.of("error", "unauthorized", "loginUrl", loginUrl));
         }
         if (isHtmlRequest(request)) {
             response.setHeader("Cache-Control", "no-store");
-            log.info("redirect to login: {} -> {}", uri, loginUrl);
+            response.setHeader("Referrer-Policy", "no-referrer");
             response.sendRedirect(loginUrl);
             return false;
         }
         return jsonError(response, HttpServletResponse.SC_UNAUTHORIZED,
                 Map.of("error", "unauthorized", "loginUrl", loginUrl));
+    }
+
+    private static boolean loginError(HttpServletResponse response, int status, String message) throws IOException {
+        response.setStatus(status);
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setContentType("text/plain;charset=UTF-8");
+        response.getWriter().write(message);
+        return false;
     }
 
     private boolean jsonError(HttpServletResponse response, int status, Map<String, String> body)
@@ -162,16 +189,7 @@ public class SsoInterceptor implements HandlerInterceptor {
         return accept != null && accept.contains("text/html");
     }
 
-    private String cookieToken(HttpServletRequest request) {
-        Cookie[] cookies = request.getCookies();
-        if (cookies == null) {
-            return null;
-        }
-        for (Cookie c : cookies) {
-            if (props.getCookieName().equals(c.getName())) {
-                return c.getValue();
-            }
-        }
-        return null;
+    private static boolean isDesktopLogin(HttpServletRequest request) {
+        return request.getRequestURI().equals(request.getContextPath() + "/api/auth/desktop/login");
     }
 }
