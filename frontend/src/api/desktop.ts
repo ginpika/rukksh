@@ -139,6 +139,11 @@ export function setWindowTheme(theme: 'light' | 'dark' | null): void {
   windowCmd('set_theme', { value: theme })?.catch(() => {})
 }
 
+/** 开始拖动当前窗口（与 Tauri 内置 data-tauri-drag-region 同源；不在桌面壳里静默跳过） */
+export function startDraggingWindow(): void {
+  windowCmd('start_dragging')?.catch(() => {})
+}
+
 /** 在指定窗缘开始系统缩放；dir 取 "North" / "SouthEast" 等八个方位 */
 export function resizeWindow(dir: string): void {
   windowCmd('start_resize_dragging', { value: dir })?.catch(() => {})

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom'
 import { ArrowRightToLine, ListX, Plus, X } from 'lucide-react'
 import { interactLiveBrowser } from '../../api/webSnapshots'
+import { isDesktopShell, startDraggingWindow } from '../../api/desktop'
 import { AppIcon } from '../../components/AppIcon'
 import { removeLiveBrowser, useLiveBrowsers } from '../../components/browserLive'
 import InternalWindow from '../../components/InternalWindow'
@@ -61,6 +62,7 @@ function isWorkRoute(route: string): boolean {
 }
 
 let draftBrowserSeq = 0
+const TAB_DRAG_THRESHOLD_PX = 5
 
 function renderDashboardPage(
   route: string,
@@ -268,6 +270,8 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
   const stripRef = useRef<HTMLDivElement>(null)
   const paneRef = useRef<HTMLDivElement>(null)
   const scrollByTabRef = useRef(new Map<string, number>())
+  const tabDragCleanupRef = useRef<(() => void) | null>(null)
+  const suppressTabClickRef = useRef(false)
   const liveBrowsers = useLiveBrowsers()
   const liveById = useMemo(
     () => new Map(liveBrowsers.map(item => [item.browserId, item])),
@@ -376,6 +380,48 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
     setTabState(current => renameDashboardTab(current, tabId, title))
   }, [setTabState])
 
+  useEffect(() => {
+    if (!maximized) tabDragCleanupRef.current?.()
+    return () => {
+      tabDragCleanupRef.current?.()
+      suppressTabClickRef.current = false
+    }
+  }, [maximized])
+
+  const handleTabPointerDown = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
+    // Clear any stale suppression from an OS-managed drag that did not emit click.
+    suppressTabClickRef.current = false
+    tabDragCleanupRef.current?.()
+    if (!maximized || !isDesktopShell()) return
+    if (event.pointerType !== 'mouse' || event.button !== 0) return
+
+    const { pointerId, clientX: startX, clientY: startY } = event
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
+      window.removeEventListener('blur', cleanup)
+      if (tabDragCleanupRef.current === cleanup) tabDragCleanupRef.current = null
+    }
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return
+      if ((moveEvent.buttons & 1) === 0) {
+        cleanup()
+        return
+      }
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < TAB_DRAG_THRESHOLD_PX) return
+      moveEvent.preventDefault()
+      suppressTabClickRef.current = true
+      cleanup()
+      startDraggingWindow()
+    }
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
+    window.addEventListener('blur', cleanup)
+    tabDragCleanupRef.current = cleanup
+  }, [maximized])
+
   const contextValue = useMemo(() => ({
     inWindow: true,
     tabs,
@@ -392,7 +438,12 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
   const workSurface = isWorkRoute(route)
 
   const tabBar = (
-    <div className="dash-tabs" role="region" aria-label="Dashboard 标签页">
+    <div
+      className="dash-tabs"
+      role="region"
+      aria-label="Dashboard 标签页"
+      data-tauri-drag-region={maximized ? 'deep' : undefined}
+    >
       <button
         type="button"
         className="dash-tabs__action"
@@ -451,7 +502,17 @@ export default function DashboardWindow({ tabState, setTabState, onClose }: Prop
                 className="dash-tab__select"
                 aria-current={isActive ? 'page' : undefined}
                 title={liveSession?.url ? `${tabLabel} (${liveSession.url})` : tabLabel}
-                onClick={() => activateTab(tab)}
+                onPointerDown={handleTabPointerDown}
+                onClick={event => {
+                  if (suppressTabClickRef.current) {
+                    suppressTabClickRef.current = false
+                    if (event.detail > 0) {
+                      event.preventDefault()
+                      return
+                    }
+                  }
+                  activateTab(tab)
+                }}
                 onAuxClick={event => {
                   if (event.button === 1) {
                     event.preventDefault()

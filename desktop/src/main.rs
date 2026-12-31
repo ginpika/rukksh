@@ -289,15 +289,20 @@ fn current_instance_session(app: &AppHandle) -> Option<InstanceSession> {
 }
 
 /// macOS 原生叠加标题栏配置：
-/// 主窗口启用系统装饰与 `TitleBarStyle::Overlay` 后，挂载空 `NSToolbar`（`Unified` + 无分隔线），
-/// 由 AppKit 按系统窗口圆角自动同心定位原生红绿灯，同时保留原生全屏、绿灯悬停菜单、未聚焦灰态、
-/// 窗口阴影与边缘缩放。
+/// 主窗口启用系统装饰与 `TitleBarStyle::Overlay` 后，挂载空 `NSToolbar`（`Unified` + `IconOnly` + 无分隔线），
+/// 由 AppKit 按系统窗口圆角自动同心定位原生红绿灯（窗口态 `52pt`、`x=19, top=19, center_y=26`），
+/// 同时保留原生全屏、绿灯悬停菜单、未聚焦灰态、窗口阴影与边缘缩放。
 ///
-/// 全屏期间不手动切换 `toolbar.setVisible(...)`（手动显隐会导致退出/进入时红绿灯在 compact `(9,9)`
-/// 与 unified `(19,19)` 间跳变并触发圆角闪变）。改为通过 delegate 的
-/// `window:willUseFullScreenPresentationOptions:` 声明 `AutoHideMenuBar | AutoHideToolbar`，
-/// 由 AppKit 在原生过渡中自动将 `NSToolbarFullScreenWindow` 收纳至屏外（`safeAreaInsets.top = 0`），
-/// 既避免 U3-146 顶部空白栏与分隔线，又保证圆角与红绿灯平滑过渡、零二次定位。
+/// 全屏期间不手动切换 `toolbar.setVisible(...)`（手动显隐会导致红绿灯在 compact `(9,9)` 与 unified
+/// `(19,19)` 间跳变并触发圆角闪变，且 AppKit 在 `WillExitFullScreen` 期间会忽略恢复显示）。
+/// 改为：
+/// 1. 通过 delegate 的 `window:willUseFullScreenPresentationOptions:` 声明
+///    `AutoHideMenuBar | AutoHideToolbar`，使全屏稳态下 `NSToolbarFullScreenWindow` 自动停驻屏外
+///    （`safeAreaInsets.top = 0`），避免 U3-146 顶部空白栏与分隔线。
+/// 2. 窗口态固定 `displayMode = IconOnly`（避免 macOS 26 默认 `IconAndLabel` 将空 `Unified` 工具栏撑高至
+///    `66pt`）；进入全屏完成（`DidEnter`）后在屏外切换为 `UnifiedCompact`（悬停标题栏由 `66pt` 收紧至
+///    `40pt` 且红绿灯居中对称）；退出全屏前（`WillExit`）在工具栏隐藏态切回 `Unified`（`DidExit` 兜底复核），
+///    保证进出全屏过渡全程零红绿灯跳变、零圆角闪变。
 #[cfg(target_os = "macos")]
 mod mac_window {
     use block2::RcBlock;
@@ -308,8 +313,9 @@ mod mac_window {
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::{msg_send, sel, ClassType, MainThreadOnly};
     use objc2_app_kit::{
-        NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowDidEnterFullScreenNotification,
-        NSWindowDidExitFullScreenNotification, NSWindowToolbarStyle,
+        NSTitlebarSeparatorStyle, NSToolbar, NSToolbarDisplayMode, NSWindow,
+        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+        NSWindowToolbarStyle, NSWindowWillExitFullScreenNotification,
     };
     use objc2_foundation::{ns_string, MainThreadMarker, NSNotification, NSNotificationCenter};
     use std::collections::{HashMap, HashSet};
@@ -425,18 +431,42 @@ mod mac_window {
         map.insert(key, orig);
     }
 
-    fn apply_toolbar_style(ns_window: &NSWindow) {
+    fn toolbar_style_for_fullscreen(is_fullscreen: bool) -> NSWindowToolbarStyle {
+        if is_fullscreen {
+            NSWindowToolbarStyle::UnifiedCompact
+        } else {
+            NSWindowToolbarStyle::Unified
+        }
+    }
+
+    fn apply_toolbar_style(ns_window: &NSWindow, style: NSWindowToolbarStyle) {
         unsafe {
+            if let Some(toolbar) = ns_window.toolbar() {
+                toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
+            }
             let supports_toolbar_style: bool =
                 msg_send![ns_window, respondsToSelector: sel!(setToolbarStyle:)];
             if supports_toolbar_style {
-                ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+                ns_window.setToolbarStyle(style);
             }
             let supports_separator_style: bool =
                 msg_send![ns_window, respondsToSelector: sel!(setTitlebarSeparatorStyle:)];
             if supports_separator_style {
                 ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
             }
+        }
+    }
+
+    fn sync_window_toolbar_style(window: &WebviewWindow, is_fullscreen: bool) {
+        let Ok(ptr) = window.ns_window() else {
+            return;
+        };
+        if ptr.is_null() {
+            return;
+        }
+        unsafe {
+            let ns_window = &*(ptr as *const NSWindow);
+            apply_toolbar_style(ns_window, toolbar_style_for_fullscreen(is_fullscreen));
         }
     }
 
@@ -458,28 +488,52 @@ mod mac_window {
             );
             toolbar.setAllowsUserCustomization(false);
             toolbar.setAutosavesConfiguration(false);
+            toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
             ns_window.setToolbar(Some(&toolbar));
-            apply_toolbar_style(ns_window);
+            apply_toolbar_style(ns_window, toolbar_style_for_fullscreen(false));
             install_fullscreen_options_hook(ns_window);
 
             // 主窗口仅创建一次，通知中心持有回调直到应用退出，仅监听该窗口。
-            // 退出全屏时 WebKit 的最后一次 resize 可能早于 Tao 清除全屏状态，通知前端复核。
+            // 全屏稳态切换为 UnifiedCompact（悬停标题栏由 66pt 收紧至 40pt），
+            // 退出前在屏外切回 Unified 并在退出完成时复核，避免红绿灯与圆角在过渡中跳变。
             let center = NSNotificationCenter::defaultCenter();
-            let sync_window = window.clone();
-            let sync = RcBlock::new(move |_: NonNull<NSNotification>| {
-                let _ = sync_window.eval("window.dispatchEvent(new Event('rukksh:fullscreenchange'))");
+            let did_enter_window = window.clone();
+            let did_enter = RcBlock::new(move |_: NonNull<NSNotification>| {
+                sync_window_toolbar_style(&did_enter_window, true);
+                let _ = did_enter_window
+                    .eval("window.dispatchEvent(new Event('rukksh:fullscreenchange'))");
             });
-            for name in [
-                NSWindowDidEnterFullScreenNotification,
-                NSWindowDidExitFullScreenNotification,
-            ] {
-                let _ = center.addObserverForName_object_queue_usingBlock(
-                    Some(name),
-                    Some(ns_window),
-                    None,
-                    &sync,
-                );
-            }
+            let _ = center.addObserverForName_object_queue_usingBlock(
+                Some(NSWindowDidEnterFullScreenNotification),
+                Some(ns_window),
+                None,
+                &did_enter,
+            );
+
+            let will_exit_window = window.clone();
+            let will_exit = RcBlock::new(move |_: NonNull<NSNotification>| {
+                sync_window_toolbar_style(&will_exit_window, false);
+            });
+            let _ = center.addObserverForName_object_queue_usingBlock(
+                Some(NSWindowWillExitFullScreenNotification),
+                Some(ns_window),
+                None,
+                &will_exit,
+            );
+
+            // 退出全屏时 WebKit 的最后一次 resize 可能早于 Tao 清除全屏状态，通知前端复核。
+            let did_exit_window = window.clone();
+            let did_exit = RcBlock::new(move |_: NonNull<NSNotification>| {
+                sync_window_toolbar_style(&did_exit_window, false);
+                let _ = did_exit_window
+                    .eval("window.dispatchEvent(new Event('rukksh:fullscreenchange'))");
+            });
+            let _ = center.addObserverForName_object_queue_usingBlock(
+                Some(NSWindowDidExitFullScreenNotification),
+                Some(ns_window),
+                None,
+                &did_exit,
+            );
         }
     }
 
@@ -494,6 +548,15 @@ mod mac_window {
             assert_eq!(result & base, base);
             assert_eq!(result & AUTO_HIDE_MENU_BAR, AUTO_HIDE_MENU_BAR);
             assert_eq!(result & AUTO_HIDE_TOOLBAR, AUTO_HIDE_TOOLBAR);
+        }
+
+        #[test]
+        fn toolbar_style_switches_to_unified_compact_only_in_fullscreen() {
+            assert_eq!(toolbar_style_for_fullscreen(false), NSWindowToolbarStyle::Unified);
+            assert_eq!(
+                toolbar_style_for_fullscreen(true),
+                NSWindowToolbarStyle::UnifiedCompact
+            );
         }
     }
 }

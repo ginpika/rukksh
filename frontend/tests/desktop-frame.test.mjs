@@ -41,6 +41,7 @@ try {
       '--ignoreDeprecations',
       '6.0',
       'src/shell/DesktopFrame.tsx',
+      'src/components/InternalWindow.tsx',
       'src/components/RukkshPage.tsx',
       'src/pages/coding/CodingToolbar.tsx',
     ],
@@ -63,6 +64,7 @@ try {
   const { renderToStaticMarkup } = require('react-dom/server')
   const buildSrc = join(output, 'frontend/src')
   const { DesktopFrame } = require(join(buildSrc, 'shell/DesktopFrame.js'))
+  const InternalWindow = require(join(buildSrc, 'components/InternalWindow.js')).default
   const RukkshPage = require(join(buildSrc, 'components/RukkshPage.js')).default
   const CodingToolbar = require(join(buildSrc, 'pages/coding/CodingToolbar.js')).default
 
@@ -158,6 +160,41 @@ try {
     const codingHtml = renderToStaticMarkup(React.createElement(CodingToolbar))
     assert.match(codingHtml, /<header class="coding-toolbar" data-tauri-drag-region="true">/)
     assert.doesNotMatch(codingHtml, />IDE</)
+  })
+
+  test('InternalWindow enables drag region on chrome controls only when maximized', () => {
+    const floatingHtml = renderToStaticMarkup(
+      React.createElement(
+        InternalWindow,
+        {
+          label: 'Dashboard',
+          chrome: React.createElement('div', { className: 'dash-tabs' }),
+          maximized: false,
+          onToggleMaximize: () => {},
+          onClose: () => {},
+        },
+        React.createElement('div', null, 'body'),
+      ),
+    )
+    assert.match(floatingHtml, /<div class="iw-chrome__controls">/)
+    assert.doesNotMatch(floatingHtml, /<div class="iw-chrome__controls" data-tauri-drag-region/)
+
+    const maxHtml = renderToStaticMarkup(
+      React.createElement(
+        InternalWindow,
+        {
+          label: 'Dashboard',
+          chrome: React.createElement('div', { className: 'dash-tabs', 'data-tauri-drag-region': 'deep' }),
+          maximized: true,
+          onToggleMaximize: () => {},
+          onClose: () => {},
+        },
+        React.createElement('div', null, 'body'),
+      ),
+    )
+    assert.match(maxHtml, /<div class="iw-chrome__controls" data-tauri-drag-region="true">/)
+    assert.match(maxHtml, /<div class="dash-tabs" data-tauri-drag-region="deep">/)
+    assert.doesNotMatch(maxHtml, /<button[^>]*data-tauri-drag-region/)
   })
 
   test('Windows title bar takes its own row and no longer needs header insets', () => {

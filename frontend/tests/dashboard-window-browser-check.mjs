@@ -653,11 +653,82 @@ try {
   await tabRegion.getByRole('button', { name: '关闭 Rukksh Architecture Guide 标签页' }).click()
   assert.equal(recorded.interacts.some(i => i.id === 'agent-tab-9' && i.action === 'close'), true)
 
-  // 8. Maximize/restore & mobile viewport check.
-  await win.getByRole('button', { name: '最大化窗口' }).click()
-  assert.equal(await win.evaluate(el => el.classList.contains('is-maximized')), true)
+  // 8. Maximize/restore, desktop tab-bar dragging & mobile viewport check.
+  const iwControls = win.locator('.iw-chrome__controls')
+  assert.equal(await tabRegion.getAttribute('data-tauri-drag-region'), null)
+  assert.equal(await iwControls.getAttribute('data-tauri-drag-region'), null)
+  await page.evaluate(() => {
+    window.__testDragCalls = []
+    window.__prevTauriInternals = window.__TAURI_INTERNALS__
+    window.__prevTauri = window.__TAURI__
+    window.__TAURI_INTERNALS__ = {}
+    window.__TAURI__ = {
+      core: {
+        invoke: async cmd => {
+          if (cmd === 'plugin:window|start_dragging') window.__testDragCalls.push(cmd)
+        },
+      },
+    }
+  })
+  try {
+    const activeTabBtn = tabRegion.locator('.dash-tab__select[aria-current="page"]')
+    const startTab = (await activeTabBtn.innerText()).trim()
+    const inactiveTab = tabRegion.locator('.dash-tab__select:not([aria-current="page"])').first()
+    const inactiveName = (await inactiveTab.innerText()).trim()
+    const inactiveBox = await inactiveTab.boundingBox()
+    assert.ok(inactiveBox)
+    // Floating (non-maximized) Dashboard tab drag must not drag the outer OS window.
+    await page.mouse.move(inactiveBox.x + inactiveBox.width / 2, inactiveBox.y + inactiveBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(inactiveBox.x + inactiveBox.width / 2 + 16, inactiveBox.y + inactiveBox.height / 2 + 10, { steps: 4 })
+    await page.mouse.up()
+    assert.deepEqual(await page.evaluate(() => window.__testDragCalls), [])
+
+    await win.getByRole('button', { name: '最大化窗口' }).click()
+    assert.equal(await win.evaluate(el => el.classList.contains('is-maximized')), true)
+    assert.equal(await tabRegion.getAttribute('data-tauri-drag-region'), 'deep')
+    assert.equal(await iwControls.getAttribute('data-tauri-drag-region'), 'true')
+    const buttonDragAttrs = await tabRegion.locator('button').evaluateAll(btns => btns.map(btn => btn.getAttribute('data-tauri-drag-region')))
+    assert.ok(buttonDragAttrs.every(attr => attr === null), 'tab bar buttons must not carry data-tauri-drag-region')
+    const blankDragOk = await tabRegion.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.right - 20, rect.top + rect.height / 2)
+      return hit === el && el.getAttribute('data-tauri-drag-region') === 'deep'
+    })
+    assert.equal(blankDragOk, true, 'blank tab-bar space must hit the deep drag region when maximized')
+
+    // Re-activate the starting tab before verifying drag suppression on an inactive tab.
+    await tabRegion.getByRole('button', { name: startTab, exact: true }).click()
+    assert.deepEqual(await page.evaluate(() => window.__testDragCalls), [])
+    const maxInactiveBox = await inactiveTab.boundingBox()
+    assert.ok(maxInactiveBox)
+    await page.mouse.move(maxInactiveBox.x + maxInactiveBox.width / 2, maxInactiveBox.y + maxInactiveBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(maxInactiveBox.x + maxInactiveBox.width / 2 + 16, maxInactiveBox.y + maxInactiveBox.height / 2 + 10, { steps: 4 })
+    await page.mouse.up()
+    assert.deepEqual(await page.evaluate(() => window.__testDragCalls), ['plugin:window|start_dragging'])
+    assert.equal((await activeTabBtn.innerText()).trim(), startTab,
+      'dragging an inactive tab must drag the window without activating that tab')
+
+    // Normal click immediately after a window drag must still switch tabs cleanly.
+    await tabRegion.getByRole('button', { name: inactiveName, exact: true }).click()
+    assert.equal((await activeTabBtn.innerText()).trim(), inactiveName)
+    assert.equal(await page.evaluate(() => window.__testDragCalls.length), 1)
+  } finally {
+    await page.evaluate(() => {
+      if (window.__prevTauriInternals === undefined) delete window.__TAURI_INTERNALS__
+      else window.__TAURI_INTERNALS__ = window.__prevTauriInternals
+      if (window.__prevTauri === undefined) delete window.__TAURI__
+      else window.__TAURI__ = window.__prevTauri
+      delete window.__prevTauriInternals
+      delete window.__prevTauri
+      delete window.__testDragCalls
+    })
+  }
   await win.getByRole('button', { name: '还原窗口大小' }).click()
   assert.equal(await win.evaluate(el => el.classList.contains('is-maximized')), false)
+  assert.equal(await tabRegion.getAttribute('data-tauri-drag-region'), null)
+  assert.equal(await iwControls.getAttribute('data-tauri-drag-region'), null)
 
   await page.setViewportSize({ width: 390, height: 844 })
   const mobileViewportSync = page.waitForResponse(res => res.url().includes('/user-tab-1/viewport') && res.status() === 200)

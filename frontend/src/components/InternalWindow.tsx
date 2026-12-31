@@ -115,7 +115,7 @@ export default function InternalWindow({
           <div className="iw-chrome__main" data-tauri-drag-region>
             {chrome}
           </div>
-          <div className="iw-chrome__controls">
+          <div className="iw-chrome__controls" data-tauri-drag-region={maximized ? true : undefined}>
             {actions}
             {onToggleMaximize && (
               <button
