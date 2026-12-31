@@ -1,95 +1,209 @@
-﻿# Windows 免安装便携版发布打包脚本：
-#   tauri build --no-bundle → 可选 Authenticode 签名 → 实机运行时与 CLI 冒烟校验 → 打包免安装便携 .zip + .sha256
-#
-# 用法：
-#   powershell -ExecutionPolicy Bypass -File scripts/release/package-windows.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts/release/package-windows.ps1 -ReleaseLabel v0.2.0 -OutputDir dist\release
-#
-# 可选环境变量（全部缺省时自动输出未签名免安装便携包，零 Secrets 即可跑通）：
-#   WINDOWS_CERTIFICATE_BASE64    Base64 编码的 .pfx 代码签名证书
-#   WINDOWS_CERTIFICATE_PASSWORD  .pfx 证书密码
-#   WINDOWS_TIMESTAMP_URL         RFC 3161 时间戳服务地址（默认 http://timestamp.digicert.com）
+﻿# Windows x64 便携包。默认构建运行时和桌面程序，签名可选。
+# powershell -ExecutionPolicy Bypass -File scripts/release/package-windows.ps1 -ReleaseLabel v0.2.0
+# 仅更新本地运行时：-AssembleOnly [-SkipFrontend] [-SkipJre] [-BackendJar <path>]
 [CmdletBinding()]
 param(
-    [string]$Arch = "x64",
+    [ValidateSet("x64")][string]$Arch = "x64",
     [string]$ReleaseLabel = "",
+    [string]$Commit = "",
+    [string]$ReleaseDate = "",
     [string]$ExpectVersion = "",
     [string]$OutputDir = "",
+    [switch]$AssembleOnly,
+    [switch]$SkipRuntime,
+    [switch]$SkipFrontend,
+    [switch]$SkipJre,
+    [string]$BackendJar = "",
     [switch]$SkipTauriBuild,
-    [switch]$SkipVerify
+    [switch]$SkipVerify,
+    [switch]$Help
 )
 
 $ErrorActionPreference = "Stop"
-
-$scriptDir = Resolve-Path $PSScriptRoot
-$rootDir = Resolve-Path (Join-Path $scriptDir "..\..")
+if ($Help) {
+    Write-Host @"
+package-windows.ps1 [-ReleaseLabel <tag>] [-OutputDir <dir>] [-ExpectVersion <version>]
+  -Commit          关于面板提交号（默认由构建工具读取 Git）
+  -ReleaseDate     关于面板发布日期（默认当天）
+  -AssembleOnly    仅组装 desktop/runtime，不打包 ZIP
+  -SkipFrontend    复用 frontend/dist
+  -BackendJar      指定已有的后端 JAR，跳过前端与 Maven
+  -SkipJre         复用 runtime/jre
+  -SkipRuntime     复用现有运行时，重新构建桌面端
+  -SkipTauriBuild  复用现有 EXE 和运行时
+  -SkipVerify      跳过 CLI 与后端冒烟测试
+完整构建需要 Node/npm、Maven、JDK 21+ 和 Rust / Tauri Windows 构建环境。
+"@
+    return
+}
+if ($SkipTauriBuild) { $SkipRuntime = $true }
+if ($SkipRuntime -and ($AssembleOnly -or $SkipFrontend -or $SkipJre -or $BackendJar)) {
+    throw "复用运行时与重新组装参数不能同时使用"
+}
+$rootDir = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..")).Path
 $desktopDir = Join-Path $rootDir "desktop"
 $runtimeDir = Join-Path $desktopDir "runtime"
-
-if ([string]::IsNullOrWhiteSpace($OutputDir)) {
-    $OutputDir = Join-Path $rootDir "dist\release"
-}
-
-switch ($Arch) {
-    "x64" { $rustTarget = "x86_64-pc-windows-msvc" }
-    default { throw "暂不支持的 Windows 架构：$Arch（当前支持 x64）" }
-}
-
-$brand = Get-Content (Join-Path $rootDir "branding.json") -Raw | ConvertFrom-Json
-$tauriConf = Get-Content (Join-Path $desktopDir "tauri.conf.json") -Raw | ConvertFrom-Json
+$rustTarget = "x86_64-pc-windows-msvc"
+if (-not $OutputDir) { $OutputDir = Join-Path $rootDir "dist\release" }
+$brand = Get-Content -LiteralPath (Join-Path $rootDir "branding.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 $productName = [string]$brand.displayName
 $slug = [string]$brand.slug
 $identifier = [string]$brand.identifier
-$confVersion = [string]$tauriConf.version
-if ([string]::IsNullOrWhiteSpace($ReleaseLabel)) {
-    $ReleaseLabel = "v$confVersion"
+if ($slug -cnotmatch '^[a-z0-9][a-z0-9-]*$' -or -not $productName -or -not $identifier) {
+    throw "branding.json 中的品牌配置无效"
 }
-
-$binName = if ($productName -match '^[A-Za-z0-9][A-Za-z0-9_-]*$') {
-    $productName
-} else {
-    ($slug -replace '[^A-Za-z0-9_-]+', '-').Trim('-')
-}
-if ([string]::IsNullOrWhiteSpace($binName)) { $binName = "desktop" }
+$binName = if ($productName -cmatch '^[A-Za-z0-9][A-Za-z0-9_-]*$') { $productName } else { $slug }
 $safeProduct = ($productName -replace '[^A-Za-z0-9._-]+', '-').Trim('-')
-if ([string]::IsNullOrWhiteSpace($safeProduct)) { $safeProduct = $slug }
+if (-not $safeProduct) { $safeProduct = $slug }
+$version = (Get-Content -LiteralPath (Join-Path $desktopDir "tauri.conf.json") -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if (-not $ReleaseLabel) { $ReleaseLabel = $env:RUKKSH_ABOUT_VERSION }
+if (-not $ReleaseLabel -and (Test-Path -LiteralPath (Join-Path $rootDir ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $ReleaseLabel = git -C $rootDir tag --points-at HEAD | Select-Object -First 1
+}
+if (-not $ReleaseLabel) { $ReleaseLabel = "v$version" }
+if ($ReleaseLabel -notmatch '^[a-z0-9][a-z0-9._+-]*$') { throw "发布标签格式无效：$ReleaseLabel" }
+if ($ReleaseLabel -match '^v?(\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?)$') { $version = $Matches[1] }
+$jarName = "$slug-backend.jar"
 
-$javawPath = Join-Path $runtimeDir "jre\bin\javaw.exe"
-$javaPath = Join-Path $runtimeDir "jre\bin\java.exe"
-$jarPath = Join-Path $runtimeDir "$slug-backend.jar"
-if (-not (Test-Path $javawPath -PathType Leaf)) { throw "缺少桌面 JRE（$javawPath），请先执行 desktop\assemble-runtime.ps1" }
-if (-not (Test-Path $javaPath -PathType Leaf)) { throw "缺少桌面 JRE（$javaPath），请先执行 desktop\assemble-runtime.ps1" }
-if (-not (Test-Path $jarPath -PathType Leaf)) { throw "缺少桌面后端 JAR（$jarPath），请先执行 desktop\assemble-runtime.ps1" }
+function Invoke-BuildTool([string]$Tool, [string[]]$Arguments) {
+    & $Tool @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Tool 执行失败（退出码 $LASTEXITCODE）" }
+}
 
-if (-not $SkipTauriBuild) {
-    Write-Host "[package-windows] 1/5 同步品牌并构建免安装桌面可执行程序（target=$rustTarget）..."
-    node (Join-Path $rootDir "scripts/brand-sync.mjs")
-    if ($LASTEXITCODE -ne 0) { throw "brand-sync 失败（退出码 $LASTEXITCODE）" }
-    Push-Location $desktopDir
-    try {
-        npm run tauri -- build --no-bundle --target $rustTarget
-        if ($LASTEXITCODE -ne 0) { throw "tauri build --no-bundle 失败（退出码 $LASTEXITCODE）" }
-    } finally {
-        Pop-Location
+function Initialize-NodeModules([string]$Directory) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Directory "node_modules"))) {
+        Invoke-BuildTool npm @("--prefix", $Directory, "ci", "--no-audit", "--no-fund")
     }
-} else {
-    Write-Host "[package-windows] 1/5 跳过 tauri build，复用已有可执行文件"
 }
 
-$releaseBinDir = Join-Path $desktopDir "target\$rustTarget\release"
-$exeSrc = Join-Path $releaseBinDir "$binName.exe"
-if (-not (Test-Path $exeSrc -PathType Leaf)) {
-    throw "未找到构建产物：$exeSrc"
+function Assert-RuntimeFile([string]$File) {
+    if (-not (Test-Path -LiteralPath $File -PathType Leaf) -or (Get-Item -LiteralPath $File).Length -eq 0) {
+        throw "文件缺失或为空：$File"
+    }
 }
 
-$workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rukksh-win-release-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
+function Assert-Jre([string]$Directory) {
+    Assert-RuntimeFile (Join-Path $Directory "bin\java.exe")
+    Assert-RuntimeFile (Join-Path $Directory "bin\javaw.exe")
+}
+
+function Build-Runtime {
+    $frontend = Join-Path $rootDir "frontend"
+    $backend = Join-Path $rootDir "backend"
+    $jre = Join-Path $runtimeDir "jre"
+    if ($SkipJre) { Assert-Jre $jre }
+    if ($BackendJar) {
+        Assert-RuntimeFile $BackendJar
+        $jar = (Resolve-Path -LiteralPath $BackendJar).Path
+    }
+    if (-not $BackendJar -or -not $SkipJre) {
+        if ($env:JAVA_HOME) {
+            $javaBin = Join-Path $env:JAVA_HOME "bin"
+            Assert-RuntimeFile (Join-Path $javaBin "javac.exe")
+            $env:PATH = "$javaBin$([IO.Path]::PathSeparator)$env:PATH"
+        }
+        $javacVersion = (& javac -version | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $javacVersion -notmatch 'javac\s+(\d+)' -or [int]$Matches[1] -lt 21) {
+            throw "需要 JDK 21+，当前为 $javacVersion"
+        }
+    }
+    if (-not $BackendJar) {
+        if (-not (Get-Command mvn -ErrorAction SilentlyContinue)) { throw "找不到 mvn，请安装 Maven 并加入 PATH" }
+        if (-not $SkipFrontend) {
+            Initialize-NodeModules $frontend
+            Push-Location -LiteralPath $frontend
+            try {
+                Invoke-BuildTool npm @("exec", "--offline", "--", "tsc", "-b")
+                Invoke-BuildTool npm @("exec", "--offline", "--", "vite", "build")
+            } finally { Pop-Location }
+        }
+        Assert-RuntimeFile (Join-Path $frontend "dist\index.html")
+        Push-Location -LiteralPath $backend
+        try {
+            Invoke-BuildTool mvn @("-q", "-B", "-Pdesktop", "-Drevision=$version", "-DskipTests", "package")
+        } finally { Pop-Location }
+        $jar = Join-Path $backend "target\desktop-backend.jar"
+        Assert-RuntimeFile $jar
+    }
+
+    # 同卷暂存，JRE 验证通过后才替换旧运行时。
+    New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+    $stage = Join-Path $desktopDir (".runtime-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    try {
+        $newJar = Join-Path $stage $jarName
+        Copy-Item -LiteralPath $jar -Destination $newJar
+        if (-not $SkipJre) {
+            $newJre = Join-Path $stage "jre"
+            $modules = "java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.sql.rowset,java.transaction.xa,java.xml,java.xml.crypto,jdk.crypto.ec,jdk.jfr,jdk.unsupported,jdk.zipfs"
+            Invoke-BuildTool jlink @("--add-modules", $modules, "--strip-debug", "--no-header-files", "--no-man-pages", "--compress=zip-6", "--output", $newJre)
+            Assert-Jre $newJre
+            Invoke-BuildTool (Join-Path $newJre "bin\java.exe") @("-version")
+        }
+        $backup = Join-Path $stage "previous-jre"
+        if (-not $SkipJre -and (Test-Path -LiteralPath $jre)) { [IO.Directory]::Move($jre, $backup) }
+        try {
+            if (-not $SkipJre) { [IO.Directory]::Move($newJre, $jre) }
+            Move-Item -LiteralPath $newJar -Destination (Join-Path $runtimeDir $jarName) -Force
+        } catch {
+            if (Test-Path -LiteralPath $backup) {
+                if (Test-Path -LiteralPath $jre) { [IO.Directory]::Move($jre, $newJre) }
+                [IO.Directory]::Move($backup, $jre)
+            }
+            throw
+        }
+        Get-ChildItem -LiteralPath $runtimeDir -File -Filter "*-backend.jar" |
+            Where-Object { $_.Name -ne $jarName } | Remove-Item -Force
+    } finally {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
+}
+
+if (-not $SkipRuntime) {
+    Write-Host "[package-windows] 组装前端、后端和 JRE..."
+    $previousPath = $env:PATH
+    try { Build-Runtime } finally { $env:PATH = $previousPath }
+    if (-not $BackendJar -and -not $ExpectVersion) { $ExpectVersion = $version }
+}
+Assert-Jre (Join-Path $runtimeDir "jre")
+Assert-RuntimeFile (Join-Path $runtimeDir $jarName)
+if ($AssembleOnly) {
+    Write-Host "[package-windows] 运行时已就绪：$runtimeDir"
+    return
+}
+
+$workDir = Join-Path ([IO.Path]::GetTempPath()) ("rukksh-win-" + [guid]::NewGuid().ToString("N"))
 $folderName = "$safeProduct-$ReleaseLabel-windows-$Arch"
 $stageRoot = Join-Path $workDir "stage"
 $bundleDir = Join-Path $stageRoot $folderName
-New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
-
+$releaseBinDir = Join-Path $desktopDir "target\$rustTarget\release"
+$exeSrc = Join-Path $releaseBinDir "$binName.exe"
 $signMode = "unsigned"
 try {
+    New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
+    if (-not $SkipTauriBuild) {
+        Write-Host "[package-windows] 1/5 构建桌面端（$rustTarget）..."
+        Initialize-NodeModules $desktopDir
+        $config = Join-Path $workDir "tauri.release.json"
+        $override = @{ productName = $productName; identifier = $identifier; mainBinaryName = $binName; version = $version }
+        [IO.File]::WriteAllText($config, ($override | ConvertTo-Json -Compress))
+        $previousVersion = $env:RUKKSH_ABOUT_VERSION
+        $previousCommit = $env:RUKKSH_ABOUT_COMMIT
+        $previousDate = $env:RUKKSH_ABOUT_DATE
+        Push-Location -LiteralPath $desktopDir
+        try {
+            $env:RUKKSH_ABOUT_VERSION = $ReleaseLabel
+            if ($Commit) { $env:RUKKSH_ABOUT_COMMIT = $Commit }
+            if ($ReleaseDate) { $env:RUKKSH_ABOUT_DATE = $ReleaseDate }
+            Invoke-BuildTool npm @("exec", "--offline", "--", "tauri", "build", "--no-bundle", "--target", $rustTarget, "--config", $config)
+        } finally {
+            Pop-Location
+            $env:RUKKSH_ABOUT_VERSION = $previousVersion
+            $env:RUKKSH_ABOUT_COMMIT = $previousCommit
+            $env:RUKKSH_ABOUT_DATE = $previousDate
+        }
+    }
+    Assert-RuntimeFile $exeSrc
     Write-Host "[package-windows] 2/5 组装免安装便携目录（$folderName）..."
     Copy-Item $exeSrc (Join-Path $bundleDir "$binName.exe") -Force
 
@@ -100,7 +214,9 @@ try {
     }
 
     $stagedRuntime = Join-Path $bundleDir "runtime"
-    Copy-Item $runtimeDir $stagedRuntime -Recurse -Force
+    New-Item -ItemType Directory -Path $stagedRuntime | Out-Null
+    Copy-Item -LiteralPath (Join-Path $runtimeDir "jre") -Destination $stagedRuntime -Recurse
+    Copy-Item -LiteralPath (Join-Path $runtimeDir $jarName) -Destination $stagedRuntime
 
     $readmeText = @"
 $productName ($ReleaseLabel) - Windows Portable ($Arch)
@@ -168,9 +284,7 @@ $productName ($ReleaseLabel) - Windows Portable ($Arch)
 
         $stagedJava = Join-Path $stagedRuntime "jre\bin\java.exe"
         $stagedJar = Join-Path $stagedRuntime "$slug-backend.jar"
-        $javaVer = (& $stagedJava -version 2>&1 | Out-String).Trim()
-        Write-Host $javaVer
-        if ($LASTEXITCODE -ne 0) { throw "内置 JRE java.exe 验证失败" }
+        Invoke-BuildTool $stagedJava @("-version")
 
         $verifyDir = Join-Path $workDir "verify-run"
         New-Item -ItemType Directory -Force -Path (Join-Path $verifyDir "article"), (Join-Path $verifyDir "logs") | Out-Null
@@ -187,6 +301,7 @@ $productName ($ReleaseLabel) - Windows Portable ($Arch)
             "RUKKSH_DB_PATH"         = (Join-Path $verifyDir "rukksh.db")
             "RUKKSH_ARTICLE_DIR"     = (Join-Path $verifyDir "article")
             "RUKKSH_LOG_FILE"        = (Join-Path $verifyDir "logs\rukksh.log")
+            "SSO_SERVER_URL"         = ""
             "SERVER_SHUTDOWN"        = "immediate"
         }
         foreach ($k in $envPairs.Keys) {
@@ -239,6 +354,13 @@ $productName ($ReleaseLabel) - Windows Portable ($Arch)
             $indexResp = Invoke-WebRequest -Uri "$baseUrl/" -UseBasicParsing -TimeoutSec 10
             if ($indexResp.Content -notlike '*<div id="root"></div>*') {
                 throw "首页 HTML 缺少 #root 挂载点"
+            }
+            if ($indexResp.Content -notmatch '<script type="module"[^>]*src="(/assets/[^" ]+\.js)"') {
+                throw "首页 HTML 未找到前端主脚本"
+            }
+            $asset = Invoke-WebRequest -Uri "$baseUrl$($Matches[1])" -UseBasicParsing -TimeoutSec 10
+            if ([string]$asset.Headers["Content-Type"] -notmatch '^(application|text)/(javascript|ecmascript)') {
+                throw "前端主脚本 MIME 异常"
             }
             $manifest = Invoke-RestMethod -Uri "$baseUrl/api/site/manifest.webmanifest" -TimeoutSec 10
             if ($manifest.display -ne "standalone" -or $manifest.icons.Count -lt 4) {

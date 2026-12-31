@@ -197,7 +197,7 @@ public class WebBrowserService {
         catch (PlaywrightException e) {
             closePlaywrightQuietly();
             throw new IllegalStateException("浏览器未就绪：请安装 Chrome / Edge 并配置 RUKKSH_WEB_EXECUTABLE_PATH，"
-                    + "或执行 backend/install-browser.ps1 安装 Chromium。" + e.getMessage(), e);
+                    + "或执行 backend/browser/install-browser.ps1 安装 Chromium。" + e.getMessage(), e);
         }
     }
 

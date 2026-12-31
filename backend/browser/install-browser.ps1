@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-Push-Location $PSScriptRoot
+Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     & .\mvnw.cmd -q dependency:build-classpath '-Dmdep.outputFile=target/browser-classpath.txt'
     if ($LASTEXITCODE -ne 0) { throw 'Unable to resolve Playwright dependencies.' }

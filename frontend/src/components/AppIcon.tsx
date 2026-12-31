@@ -38,6 +38,7 @@ const ICONS = {
   chat: MessageCircle,
   'new-chat': MessageSquarePlus,
   code: CodeXml,
+  copy: Copy,
   restore: Copy,
   center: Crosshair,
   download: Download,

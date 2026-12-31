@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # macOS 一体化打包脚本（含运行时组装）：
-# 品牌同步 → 前端构建 → 内含前端的后端 JAR → jlink JRE → 构建 Rukksh.app →
+# 前端构建 → 内含前端的后端 JAR → jlink JRE → 构建 Rukksh.app →
 # 由内而外签名内置 JRE 与应用（支持正式 Developer ID 与 Ad-hoc 渐进模式）→
 # 运行时实测冒烟 → 打包标准拖拽安装 .dmg → 可选公证与装订 → 生成 SHA256 校验。
 #
 # 用法：
 #   bash scripts/release/package-macos.sh [选项]
-#   仅组装开发运行时（替代原 desktop/assemble-runtime.sh，macOS / Linux 均可）：
+#   仅组装开发运行时（macOS / Linux 均可）：
 #   bash scripts/release/package-macos.sh --assemble-only [--skip-frontend] [--skip-jre] [--backend-jar <path>]
 #
 # 可选环境变量（全部缺省时自动走 Ad-hoc 自签模式，零 Secrets 即可跑通）：
@@ -28,7 +28,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 root_dir="$(cd -- "$script_dir/../.." && pwd)"
 desktop_dir="$root_dir/desktop"
 runtime_dir="$desktop_dir/runtime"
-entitlements="$desktop_dir/Entitlements.plist"
+entitlements="$desktop_dir/macos/Entitlements.plist"
 
 arch=""
 release_label=""
@@ -44,6 +44,7 @@ prebuilt_jar=""
 assemble_only=false
 skip_tauri_build=false
 skip_verify=false
+verify_dir=""
 
 usage() {
     cat <<'EOF'
@@ -64,10 +65,11 @@ usage() {
   --expect-version <ver>    校验 /api/health 返回的版本号（可选）
   --output-dir <dir>        产物输出目录（默认 dist/release）
   --skip-tauri-build        复用已有 target/<triple>/release/bundle/macos/*.app（同时跳过运行时组装）
+  --verify-only <dir>       仅验证指定运行时目录，可配合 --expect-version
   --skip-verify             跳过运行时启动冒烟校验
   -h, --help                显示帮助
 
-组装运行时需要 Node/npm 和完整 JDK 21+（含 jlink），JAVA_HOME 可显式选择 JDK。
+组装运行时需要 Node/npm、Maven 和完整 JDK 21+（含 jlink），JAVA_HOME 可显式选择 JDK。
 EOF
 }
 
@@ -110,6 +112,7 @@ while (($# > 0)); do
         --output-dir) shift; output_dir="${1:-}";;
         --output-dir=*) output_dir="${1#--output-dir=}";;
         --skip-tauri-build) skip_tauri_build=true;;
+        --verify-only) shift; verify_dir="${1:-}"; [[ -n "$verify_dir" ]] || fail "--verify-only 缺少目录";;
         --skip-verify) skip_verify=true;;
         -h|--help) usage; exit 0;;
         *) usage >&2; fail "未知参数：$1";;
@@ -117,14 +120,12 @@ while (($# > 0)); do
     shift
 done
 
-if "$assemble_only" && "$skip_runtime"; then
-    fail "--assemble-only 与 --skip-runtime 不能同时使用"
+if "$skip_tauri_build"; then skip_runtime=true; fi
+if "$skip_runtime" && { "$assemble_only" || "$skip_frontend" || "$skip_jre" || [[ -n "$prebuilt_jar" ]]; }; then
+    fail "复用运行时与重新组装参数不能同时使用"
 fi
-if "$assemble_only" && "$skip_tauri_build"; then
-    fail "--assemble-only 与 --skip-tauri-build 不能同时使用"
-fi
-if "$skip_tauri_build"; then
-    skip_runtime=true
+if [[ -n "$verify_dir" ]] && { "$assemble_only" || "$skip_runtime" || "$skip_verify" || "$skip_frontend" || "$skip_jre" || [[ -n "$prebuilt_jar" ]]; }; then
+    fail "--verify-only 不能与组装或跳过验证选项同时使用"
 fi
 
 # 统一退出清理：同时覆盖 jlink 暂存目录、临时签名钥匙串与打包工作目录。
@@ -133,7 +134,7 @@ work_dir=""
 keychain_path=""
 original_keychains=()
 cleanup() {
-    if [[ -n "$staging_dir" && -d "$staging_dir" ]]; then
+    if [[ -n "$staging_dir" && -d "$staging_dir" && ! -d "$staging_dir/previous-jre" ]]; then
         rm -rf -- "$staging_dir"
     fi
     if [[ -n "$keychain_path" && -f "$keychain_path" ]]; then
@@ -150,20 +151,147 @@ trap cleanup EXIT
 
 slug="$(node -e 'const b = require(process.argv[1]); if (!/^[a-z0-9][a-z0-9-]*$/.test(b.slug)) process.exit(1); process.stdout.write(b.slug)' "$root_dir/branding.json")"
 jar_name="$slug-backend.jar"
-brand_synced=false
 
-sync_brand_once() {
-    if ! "$brand_synced"; then
-        node "$root_dir/scripts/brand-sync.mjs"
-        brand_synced=true
-    fi
-}
+# 在子 shell 中运行，避免冒烟测试覆盖打包阶段的清理逻辑。
+verify_runtime() (
+    [[ -d "$1" ]] || fail "运行时目录不存在：$1"
+    runtime_dir="$(cd -- "$1" && pwd)"
+    java_bin="$runtime_dir/jre/bin/java"
+    jar_path="$runtime_dir/$slug-backend.jar"
 
-assemble_runtime() {
-    for tool in node npm; do
-        command -v "$tool" >/dev/null || fail "找不到 $tool，请先安装并加入 PATH"
+    [[ -x "$java_bin" ]] || fail "找不到可执行 JRE：$java_bin"
+    [[ -f "$jar_path" && -s "$jar_path" ]] || fail "找不到后端 JAR：$jar_path"
+
+    printf '[verify-runtime] 检查内置 JRE 版本...\n'
+    java_ver_out="$("$java_bin" -version 2>&1)"
+    printf '%s\n' "$java_ver_out"
+    printf '%s\n' "$java_ver_out" | grep -Eq 'version "2[1-9]\.|version "[3-9][0-9]\.' \
+        || fail "内置 JRE 版本不是 21+：$java_ver_out"
+
+    work_dir="$(mktemp -d "${TMPDIR:-/tmp}/rukksh-runtime-verify.XXXXXX")"
+    backend_pid=""
+    stop_backend() {
+        if [[ -n "$backend_pid" ]] && kill -0 "$backend_pid" 2>/dev/null; then
+            kill "$backend_pid" 2>/dev/null || true
+            for _ in 1 2 3 4 5; do
+                kill -0 "$backend_pid" 2>/dev/null || break
+                sleep 0.2
+            done
+            kill -9 "$backend_pid" 2>/dev/null || true
+            wait "$backend_pid" 2>/dev/null || true
+        fi
+        rm -rf -- "$work_dir"
+    }
+    trap stop_backend EXIT
+
+    mkdir -p "$work_dir/article" "$work_dir/logs"
+    log_file="$work_dir/stdout.log"
+    token="verify-$(date +%s)-$$"
+
+    printf '[verify-runtime] 启动内置后端冒烟验证...\n'
+    (
+        cd -- "$work_dir"
+        SSO_SERVER_URL= \
+        RUKKSH_DESKTOP=1 \
+        RUKKSH_DESKTOP_RUNTIME="$runtime_dir" \
+        RUKKSH_LOCAL_TOKEN="$token" \
+        RUKKSH_DB_PATH="$work_dir/rukksh.db" \
+        RUKKSH_ARTICLE_DIR="$work_dir/article" \
+        RUKKSH_LOG_FILE="$work_dir/logs/rukksh.log" \
+        SERVER_SHUTDOWN=immediate \
+        exec "$java_bin" -jar "$jar_path" --server.address=127.0.0.1 --server.port=0
+    ) >"$log_file" 2>&1 &
+    backend_pid="$!"
+
+    port=""
+    for _ in $(seq 1 120); do
+        if ! kill -0 "$backend_pid" 2>/dev/null; then
+            printf '[verify-runtime] 后端进程提前退出，日志如下：\n' >&2
+            cat "$log_file" >&2 || true
+            fail "内置后端启动失败"
+        fi
+        port="$(sed -nE 's/.*RUKKSH_READY port=([0-9]+).*/\1/p' "$log_file" | head -n 1 || true)"
+        if [[ -n "$port" ]]; then
+            break
+        fi
+        sleep 0.5
     done
 
+    if [[ -z "$port" ]]; then
+        printf '[verify-runtime] 60 秒内未收到 RUKKSH_READY 握手，日志如下：\n' >&2
+        cat "$log_file" >&2 || true
+        fail "等待后端就绪超时"
+    fi
+
+    base_url="http://127.0.0.1:$port"
+    printf '[verify-runtime] 后端已就绪：%s\n' "$base_url"
+
+    health_json="$(curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 10 \
+        -H "X-Rukksh-Token: $token" "$base_url/api/health")"
+    node -e '
+    const health = JSON.parse(process.argv[1]);
+    const expected = process.argv[2];
+    if (health.status !== "ok") {
+      console.error("健康检查状态异常:", health);
+      process.exit(1);
+    }
+    if (!health.version || health.version === "dev") {
+      console.error("打包后端版本号不应为 dev:", health);
+      process.exit(1);
+    }
+    if (expected && health.version !== expected) {
+      console.error(`版本号不匹配：期望 ${expected}，实际 ${health.version}`);
+      process.exit(1);
+    }
+    console.log(`[verify-runtime] /api/health 通过：service=${health.service} version=${health.version}`);
+    ' "$health_json" "$expect_version"
+
+    html="$(curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 10 "$base_url/")"
+    grep -Fq '<div id="root"></div>' <<< "$html" || fail "首页 HTML 缺少 #root 挂载点"
+    asset="$(sed -nE 's|.*<script type="module"[^>]*src="(/assets/[^" ]+\.js)".*|\1|p' <<< "$html" | head -n 1)"
+    [[ -n "$asset" ]] || fail "首页 HTML 未找到前端主脚本资源"
+    content_type="$(curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 10 --output /dev/null --write-out '%{content_type}' "$base_url$asset")"
+    printf '%s\n' "$content_type" | grep -Eq '^(application|text)/(javascript|ecmascript)' \
+        || fail "前端主脚本 MIME 异常：$content_type"
+
+    manifest_json="$(curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time 10 "$base_url/api/site/manifest.webmanifest")"
+    node -e '
+    const m = JSON.parse(process.argv[1]);
+    if (m.display !== "standalone" || !Array.isArray(m.icons) || m.icons.length < 4) {
+      console.error("PWA 清单异常:", m);
+      process.exit(1);
+    }
+    ' "$manifest_json"
+
+    printf '[verify-runtime] 运行时冒烟验证全部通过（%s）\n' "$runtime_dir"
+)
+
+if [[ -n "$verify_dir" ]]; then
+    verify_runtime "$verify_dir"
+    exit 0
+fi
+
+product_name="$(node -e 'const b = require(process.argv[1]); process.stdout.write(b.displayName)' "$root_dir/branding.json")"
+conf_version="$(node -e 'const c = require(process.argv[1]); process.stdout.write(c.version)' "$desktop_dir/tauri.conf.json")"
+if [[ -z "$release_label" ]]; then
+    if [[ -n "$about_version" ]]; then
+        release_label="$about_version"
+    else
+        exact_tag="$(git -C "$root_dir" describe --tags --exact-match HEAD 2>/dev/null || true)"
+        release_label="${exact_tag:-v$conf_version}"
+    fi
+fi
+[[ "$release_label" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || fail "发布标签格式无效：$release_label"
+build_version="$conf_version"
+if [[ "$release_label" =~ ^[vV]?([0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?)$ ]]; then
+    build_version="${BASH_REMATCH[1]}"
+fi
+
+ensure_dependencies() {
+    [[ -d "$1/node_modules" ]] || npm --prefix "$1" ci --no-audit --no-fund
+}
+
+select_jdk() {
     # macOS 的 /usr/bin/java 可能只是系统入口；Homebrew JDK 不一定注册到 java_home。
     # 显式 JAVA_HOME 优先，否则优先选择项目使用的 JDK 21。
     if [[ -z "${JAVA_HOME:-}" && "$(uname -s)" == Darwin ]]; then
@@ -186,7 +314,10 @@ assemble_runtime() {
     java_major="$(printf '%s\n' "$javac_version" | awk '{split($2, v, "."); print v[1]}')"
     [[ "$java_major" =~ ^[0-9]+$ ]] && (( java_major >= 21 )) || fail "需要 JDK 21+，当前为 ${javac_version}；请设置 JAVA_HOME"
     printf '[package-macos]   使用 JDK：%s（%s）\n' "${JAVA_HOME:-PATH}" "$javac_version"
+}
 
+assemble_runtime() {
+    if [[ -z "$prebuilt_jar" ]] || ! "$skip_jre"; then select_jdk; fi
     if ! "$skip_jre"; then
         command -v jlink >/dev/null || fail "找不到 jlink，请使用完整 JDK"
     elif [[ ! -x "$runtime_dir/jre/bin/java" ]]; then
@@ -199,59 +330,67 @@ assemble_runtime() {
         fail "frontend/dist 不存在，不能 --skip-frontend；去掉该开关重跑"
     fi
 
-    sync_brand_once
-
-    local backend_jar backend_version
+    local backend_jar
     if [[ -n "$prebuilt_jar" ]]; then
         printf '[package-macos]   [运行时 1/3] 复用预构建后端 JAR（跳过前端构建）\n'
         printf '[package-macos]   [运行时 2/3] 复用预构建后端 JAR：%s\n' "$prebuilt_jar"
         backend_jar="$prebuilt_jar"
     else
+        command -v mvn >/dev/null || fail "找不到 mvn，请安装 Maven 并加入 PATH"
         if "$skip_frontend"; then
             printf '[package-macos]   [运行时 1/3] 跳过前端构建（复用 frontend/dist）\n'
         else
             printf '[package-macos]   [运行时 1/3] 构建前端...\n'
-            npm --prefix "$root_dir/frontend" run build
+            ensure_dependencies "$root_dir/frontend"
+            (
+                cd -- "$root_dir/frontend"
+                npm exec --offline -- tsc -b
+                npm exec --offline -- vite build
+            )
+            [[ -s "$root_dir/frontend/dist/index.html" ]] || fail "前端构建未生成 dist/index.html"
         fi
 
         printf '[package-macos]   [运行时 2/3] 打包后端（-Pdesktop 会把前端产物拷进 JAR）...\n'
         (
             cd -- "$root_dir/backend"
-            # 仓库中的 mvnw 未设置可执行位，使用 sh 调用。
-            sh ./mvnw -q -B -Pdesktop -DskipTests package
+            mvn -q -B -Pdesktop "-Drevision=$build_version" -DskipTests package
         )
 
-        # 由 pom.xml 的固定 version 得到本次构建产物，避免误取 target 中其他版本的旧 JAR。
-        backend_version="$(node -e 'const fs = require("node:fs"); const xml = fs.readFileSync(process.argv[1], "utf8").replace(/<parent>[\s\S]*?<\/parent>/, ""); const version = xml.match(/<version>([^<]+)<\/version>/)?.[1]; if (!version) process.exit(1); process.stdout.write(version)' "$root_dir/backend/pom.xml")"
-        backend_jar="$root_dir/backend/target/$slug-backend-$backend_version.jar"
-        [[ -f "$backend_jar" ]] || fail "打包后未找到 $backend_jar"
+        backend_jar="$root_dir/backend/target/desktop-backend.jar"
+        [[ -s "$backend_jar" ]] || fail "打包后未找到 $backend_jar"
+        if [[ -z "$expect_version" ]]; then expect_version="$build_version"; fi
     fi
 
     mkdir -p -- "$runtime_dir"
+    staging_dir="$(mktemp -d "$desktop_dir/.runtime.XXXXXX")"
+    cp -- "$backend_jar" "$staging_dir/$jar_name"
 
     if "$skip_jre"; then
         printf '[package-macos]   [运行时 3/3] 跳过 jlink（保留 runtime/jre）\n'
     else
         printf '[package-macos]   [运行时 3/3] 生成 jlink 运行时...\n'
         # 与 Windows 脚本保持相同模块集。先生成再替换，jlink 失败时保留旧运行时。
-        staging_dir="$(mktemp -d "$runtime_dir/.jlink.XXXXXX")"
         local modules='java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.sql.rowset,java.transaction.xa,java.xml,java.xml.crypto,jdk.crypto.ec,jdk.jfr,jdk.unsupported,jdk.zipfs'
         jlink --add-modules "$modules" --strip-debug --no-header-files --no-man-pages \
             --compress=zip-6 --output "$staging_dir/jre"
         "$staging_dir/jre/bin/java" -version
-        rm -rf -- "$runtime_dir/jre"
-        mv -- "$staging_dir/jre" "$runtime_dir/jre"
-        rm -rf -- "$staging_dir"
-        staging_dir=""
+        # 让 Tauri 下次构建时能覆盖 jlink 生成的只读许可证文件。
+        chmod -R u+w "$staging_dir/jre"
+        if [[ -d "$runtime_dir/jre" ]]; then mv -- "$runtime_dir/jre" "$staging_dir/previous-jre"; fi
+        if ! mv -- "$staging_dir/jre" "$runtime_dir/jre"; then
+            if [[ -d "$staging_dir/previous-jre" ]]; then mv -- "$staging_dir/previous-jre" "$runtime_dir/jre"; fi
+            fail "替换 JRE 失败"
+        fi
     fi
-
-    # jlink 会保留只读许可证文件；Tauri 的资源复制沿用这些权限，下一次构建就
-    # 无法覆盖 target 中的同名文件。给运行时文件补上所有者写权限，保留执行位。
-    chmod -R u+w "$runtime_dir/jre"
-
-    if [[ "$(cd -- "$(dirname -- "$backend_jar")" && pwd)/$(basename -- "$backend_jar")" != "$runtime_dir/$jar_name" ]]; then
-        cp -- "$backend_jar" "$runtime_dir/$jar_name"
+    if ! mv -f -- "$staging_dir/$jar_name" "$runtime_dir/$jar_name"; then
+        if ! "$skip_jre"; then
+            mv -- "$runtime_dir/jre" "$staging_dir/jre"
+            if [[ -d "$staging_dir/previous-jre" ]]; then mv -- "$staging_dir/previous-jre" "$runtime_dir/jre"; fi
+        fi
+        fail "替换后端 JAR 失败"
     fi
+    rm -rf -- "$staging_dir"
+    staging_dir=""
     for old_jar in "$runtime_dir/"*-backend.jar; do
         if [[ -f "$old_jar" && "$old_jar" != "$runtime_dir/$jar_name" ]]; then
             printf '[package-macos]   清理旧名 JAR：%s\n' "$old_jar"
@@ -284,16 +423,6 @@ case "$arch" in
     *) fail "不支持的 macOS 架构：$arch（仅支持 arm64 或 x64）" ;;
 esac
 
-product_name="$(node -e 'const b = require(process.argv[1]); process.stdout.write(b.displayName)' "$root_dir/branding.json")"
-conf_version="$(node -e 'const c = require(process.argv[1]); process.stdout.write(c.version)' "$desktop_dir/tauri.conf.json")"
-if [[ -z "$release_label" ]]; then
-    if [[ -n "$about_version" ]]; then
-        release_label="$about_version"
-    else
-        exact_tag="$(git -C "$root_dir" describe --tags --exact-match HEAD 2>/dev/null || true)"
-        release_label="${exact_tag:-v$conf_version}"
-    fi
-fi
 if [[ -z "$about_version" ]]; then
     about_version="$release_label"
 fi
@@ -343,9 +472,14 @@ apple_team="${APPLE_TEAM_ID:-}"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/rukksh-macos-release.XXXXXX")"
 
 if ! "$skip_tauri_build"; then
-    printf '[package-macos] 2/6 同步品牌并构建 %s.app（target=%s）...\n' "$product_name" "$rust_target"
+    printf '[package-macos] 2/6 构建 %s.app（target=%s）...\n' "$product_name" "$rust_target"
     printf '[package-macos]   关于信息：%s | 发布于 %s\n' "$about_display_version" "$about_date"
-    sync_brand_once
+    ensure_dependencies "$desktop_dir"
+    node -e '
+        const {displayName, slug, identifier} = require(process.argv[1])
+        const mainBinaryName = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(displayName) ? displayName : slug
+        console.log(JSON.stringify({productName: displayName, identifier, mainBinaryName, version: process.argv[2]}))
+    ' "$root_dir/branding.json" "$build_version" > "$work_dir/tauri.release.json"
     (
         cd -- "$desktop_dir"
         env \
@@ -361,7 +495,7 @@ if ! "$skip_tauri_build"; then
             RUKKSH_ABOUT_VERSION="$about_version" \
             RUKKSH_ABOUT_COMMIT="$about_commit" \
             RUKKSH_ABOUT_DATE="$about_date" \
-            npm run tauri -- build --bundles app --target "$rust_target"
+            npm exec --offline -- tauri build --bundles app --target "$rust_target" --config "$work_dir/tauri.release.json"
     )
 else
     printf '[package-macos] 2/6 跳过 tauri build，复用已有 .app\n'
@@ -455,11 +589,7 @@ codesign --verify --deep --strict --verbose=2 "$app_work"
 
 if ! "$skip_verify"; then
     printf '[package-macos] 4/6 冒烟验证签名后 .app 内置运行时...\n'
-    verify_args=("$app_work/Contents/Resources/runtime")
-    if [[ -n "$expect_version" ]]; then
-        verify_args+=(--expect-version "$expect_version")
-    fi
-    bash "$script_dir/verify-desktop-runtime.sh" "${verify_args[@]}"
+    verify_runtime "$app_work/Contents/Resources/runtime"
 else
     printf '[package-macos] 4/6 已跳过运行时冒烟验证\n'
 fi

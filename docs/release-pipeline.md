@@ -22,8 +22,8 @@
 
 ## 2. 发布流程
 
-1. **同步版本号**：通过 `scripts/sync-version.mjs` 将目标版本号同步写入 `desktop/tauri.conf.json`、`desktop/Cargo.toml`、`desktop/Cargo.lock`、`desktop/package.json`、`backend/pom.xml` 和 `frontend/package.json`，确保应用包元数据与 `/api/health` 返回的 `version` 完全一致。
-2. **本地打包桌面产物**：在 macOS / Windows 对应环境中执行第 4 节的组装与打包脚本（脚本内含签名、运行时冒烟与 `.sha256` 生成）。
+1. 准备 Node.js、npm、Maven、完整 JDK 21+ 和对应平台的 Rust / Tauri 构建环境。入口在缺少 node_modules 时自动执行 npm ci，之后直接调用 TypeScript、Vite、Maven、jlink 和 Tauri CLI。
+2. 在仓库根目录运行第 4 节对应平台的一条命令。脚本直接读取 branding.json，用临时 Tauri 配置和 Maven 构建参数传入版本。传入 v0.2.0 或 v0.2.0-rc.1 时，应用版本与新构建的后端版本一致。自定义标签如 v1.0-beta.2 仅影响文件名和关于面板，构建版本沿用 tauri.conf.json。
 3. **生成统一校验文件（可选）**：
    ```bash
    cd dist/release && shasum -a 256 *.dmg *.zip > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt
@@ -36,7 +36,7 @@
 ## 3. 渐进式代码签名配置（本地环境变量）
 
 本地打包脚本默认 **零证书即可完整跑通**：
-- **macOS**：未配置证书时自动执行由内而外 **Ad-hoc 签名**（`codesign --sign -` + `Entitlements.plist`），保证 Apple Silicon / Intel 可执行内置 JRE，无签名失效崩溃。
+- **macOS**：未配置证书时自动执行由内而外 **Ad-hoc 签名**（`codesign --sign -` + `desktop/macos/Entitlements.plist`），保证 Apple Silicon / Intel 可执行内置 JRE，无签名失效崩溃。
 - **Windows**：未配置证书时产出未签名便携 `.zip`。
 - **Android**：Web PWA 通过部署实例的 HTTPS 域名直接安装，无需 Android Keystore。
 
@@ -68,10 +68,12 @@
 
 ## 4. 本地构建与验证命令
 
-### 4.1 版本同步检查
+### 4.1 可选检查
+
+打包无需预先同步。只有需要修改仓库默认值时才使用 `node scripts/project.mjs brand` 或 `node scripts/project.mjs version v0.2.0`。更新桌面图标使用 `node scripts/project.mjs icons`。
 
 ```bash
-node scripts/sync-version.mjs --dry-run v0.2.0
+node scripts/project.mjs version --dry-run v0.2.0
 node --test scripts/release/release-scripts.test.mjs
 ```
 
@@ -84,7 +86,8 @@ bash scripts/release/package-macos.sh --release-label v0.2.0 --output-dir dist/r
 # 可选：手动覆盖关于面板提交号 / 发布日期，或跳过部分阶段
 # bash scripts/release/package-macos.sh --release-label v1.0-beta.2 --commit 85695f3 --release-date 2026-12-30 --output-dir dist/release
 # bash scripts/release/package-macos.sh --skip-runtime --release-label v0.2.0 --output-dir dist/release
-# bash scripts/release/package-macos.sh --assemble-only [--skip-frontend] [--skip-jre] [--backend-jar <path>]
+# bash scripts/release/package-macos.sh --assemble-only
+# bash scripts/release/package-macos.sh --verify-only desktop/runtime --expect-version 0.2.0
 ```
 
 产物位于 `dist/release/Rukksh-v0.2.0-macos-<arm64|x64>.dmg`。
@@ -92,14 +95,24 @@ bash scripts/release/package-macos.sh --release-label v0.2.0 --output-dir dist/r
 ### 4.3 Windows 本地打包免安装便携 ZIP
 
 ```powershell
-# 1. 组装前端、后端 JAR 与 Windows x64 jlink JRE
-powershell -ExecutionPolicy Bypass -File desktop\assemble-runtime.ps1
-
-# 2. 编译免安装 Rukksh.exe → 可选签名 → 实机运行时冒烟 → 打包便携 .zip 与 .sha256
+# 默认组装运行时、构建 EXE、按需签名、验证并输出 ZIP 和校验文件
 powershell -ExecutionPolicy Bypass -File scripts\release\package-windows.ps1 -ReleaseLabel v0.2.0 -OutputDir dist\release
 ```
 
 产物位于 `dist\release\Rukksh-v0.2.0-windows-x64.zip`。
+
+| 作用 | Windows | macOS |
+| --- | --- | --- |
+| 仅更新开发运行时 | `-AssembleOnly` | `--assemble-only` |
+| 复用前端产物 | `-SkipFrontend` | `--skip-frontend` |
+| 使用已有的含前端 JAR | `-BackendJar <path>` | `--backend-jar <path>` |
+| 复用 JRE | `-SkipJre` | `--skip-jre` |
+| 复用整个运行时 | `-SkipRuntime` | `--skip-runtime` |
+| 复用已有桌面构建 | `-SkipTauriBuild` | `--skip-tauri-build` |
+| 校验后端版本 | `-ExpectVersion <version>` | `--expect-version <version>` |
+| 查看帮助 | `-Help` | `--help` |
+
+复用已有运行时或桌面构建时，已有文件保留原版本。可用版本校验参数检查实际后端版本。
 
 ### 4.4 Android Web PWA 门禁本地验证
 

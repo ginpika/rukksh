@@ -42,4 +42,4 @@
 - **作用**：
   - 写入 `desktop/tauri.conf.json` 的 `identifier`，用于识别安装包并命名应用配置/数据目录（如 Windows 的 `%APPDATA%\<identifier>`、macOS 的 `~/Library/Application Support/<identifier>`）。
 
-> 修改后运行 `node scripts/brand-sync.mjs`，同步写入 `desktop/tauri.conf.json`、`desktop/Cargo.toml`、`backend/pom.xml` 和 `docker-compose.yml`。
+> 桌面打包直接读取品牌配置。若要永久更新开发环境和 Docker 的默认值，运行 `node scripts/project.mjs brand`，写入 `desktop/tauri.conf.json`、`desktop/Cargo.toml`、`backend/pom.xml` 和 `docker-compose.yml`。

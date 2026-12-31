@@ -12,11 +12,12 @@
 
 	<groupId>cc.ginpika</groupId>
 	<artifactId>rukksh-backend</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<version>${revision}</version>
 	<name>rukksh-backend</name>
 	<description>个人站点中枢（hub-core + BFF）</description>
 
 	<properties>
+		<revision>0.0.1-SNAPSHOT</revision>
 		<java.version>21</java.version>
 		<sqlite-jdbc.version>3.47.1.0</sqlite-jdbc.version>
 		<okhttp.version>4.12.0</okhttp.version>
@@ -145,6 +146,7 @@
 		<profile>
 			<id>desktop</id>
 			<build>
+				<finalName>desktop-backend</finalName>
 				<plugins>
 					<plugin>
 						<groupId>org.apache.maven.plugins</groupId>

@@ -8,7 +8,7 @@ use tauri::{AppHandle, Wry};
 
 pub const ABOUT_MENU_ID: &str = "app-about";
 
-// 与 Info.plist 声明的语言一致。开发模式没有 .app，也交给系统匹配地区、文字和语言顺序。
+// 与 macos/Info.plist 声明的语言一致。开发模式没有 .app，也交给系统匹配地区、文字和语言顺序。
 fn preferred_language(preferences: Option<&NSArray<NSString>>) -> String {
     let supported = NSArray::from_slice(&[
         ns_string!("en"),

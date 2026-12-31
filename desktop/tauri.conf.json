@@ -32,7 +32,8 @@
       "runtime/**/*"
     ],
     "macOS": {
-      "entitlements": "Entitlements.plist",
+      "entitlements": "macos/Entitlements.plist",
+      "infoPlist": "macos/Info.plist",
       "hardenedRuntime": true,
       "minimumSystemVersion": "12.0"
     }

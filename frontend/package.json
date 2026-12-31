@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "icons:desktop": "node ../scripts/sync-desktop-icons.mjs",
+    "icons:desktop": "node ../scripts/project.mjs icons",
     "test:memory:browser": "node tests/memory-galaxy-browser-check.mjs",
     "test:memory": "node tests/run-memory-tests.mjs",
     "test:graph": "node --test tests/graph-rendering.test.mjs tests/graph-model.test.mjs",

@@ -47,7 +47,7 @@ bash scripts/release/package-macos.sh --assemble-only --skip-jre
 在 `desktop/` 目录执行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File assemble-runtime.ps1
+powershell -ExecutionPolicy Bypass -File ../scripts/release/package-windows.ps1 -AssembleOnly
 npm run dev
 ```
 
